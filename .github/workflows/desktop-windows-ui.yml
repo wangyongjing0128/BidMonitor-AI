@@ -53,9 +53,22 @@ jobs:
           python-version: "3.12"
       - name: Install desktop smoke dependencies
         run: python -m pip install -r requirements.txt
+      - name: Allocate a unique CI-only credential namespace
+        if: matrix.scale == 100
+        shell: pwsh
+        run: |
+          $namespace = "BidMonitor/Desktop/CI/Issue7/$([Guid]::NewGuid().ToString('N'))"
+          Add-Content -Path $env:GITHUB_ENV -Value "BIDMONITOR_CI_CREDENTIAL_NAMESPACE=$namespace" -Encoding utf8
       - name: Run deterministic desktop Interface tests
         id: desktop_tests
         run: python -m unittest discover -s apps/desktop/tests -v
+      - name: Verify the isolated current-user Windows Credential Manager Adapter
+        if: matrix.scale == 100
+        timeout-minutes: 2
+        shell: pwsh
+        run: |
+          python -m apps.desktop.tests.windows_credential_integration --evidence-dir artifacts\issue-7\credentials
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Request the selected per-user Windows DPI
         shell: pwsh
         env:
@@ -382,6 +395,20 @@ jobs:
           $evidence = Join-Path $env:GITHUB_WORKSPACE "artifacts\issue-6\scale-$env:SCALE"
           python -m apps.desktop.tests.windows_gui_smoke --scale $env:SCALE --evidence-dir $evidence --timeout 90
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Always delete the unique CI credential item
+        if: always() && matrix.scale == 100 && env.BIDMONITOR_CI_CREDENTIAL_NAMESPACE != ''
+        shell: pwsh
+        run: |
+          python -m apps.desktop.tests.windows_credential_integration --cleanup-only --evidence-dir artifacts\issue-7\credentials
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Upload isolated Windows credential integration evidence
+        if: always() && matrix.scale == 100
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: desktop-windows-credentials-${{ github.run_id }}-${{ github.run_attempt }}
+          if-no-files-found: error
+          retention-days: 14
+          path: artifacts/issue-7/credentials/*.json
       - name: Upload real DPI JSON and PNG evidence
         # 单测失败时不上传空 GUI 证据；单测通过后保留冒烟成功或失败的真实证据。
         if: ${{ always() && steps.desktop_tests.conclusion == 'success' }}

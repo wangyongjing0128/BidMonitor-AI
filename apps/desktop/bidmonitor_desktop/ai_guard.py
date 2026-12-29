@@ -1,6 +1,7 @@
 import json
 import logging
 from .ai_api import endpoints, uses_messages
+from .redaction import redact_text
 
 class AIGuard:
     def __init__(self, config=None, log_callback=None):
@@ -10,6 +11,7 @@ class AIGuard:
 
     def log(self, message):
         """输出日志到GUI和logger"""
+        message = redact_text(message, [getattr(self, "api_key", "")])
         if self.log_callback:
             self.log_callback(message)
         self.logger.info(message)
@@ -197,9 +199,9 @@ class AIGuard:
                 raise
             return None, "待复核：缺少 requests 库"
         except Exception as e:
-            error_msg = str(e)
+            error_msg = redact_text(str(e), [self.api_key])
             self.log(f"❌ [AI分析] 请求失败: {error_msg[:100]}")
             self.logger.error(f"AI请求失败: {error_msg}")
             if raise_on_error:
-                raise
+                raise ValueError(error_msg) from None
             return None, f"待复核：AI请求异常: {error_msg[:50]}"

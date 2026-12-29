@@ -22,6 +22,7 @@ class PortableWorkflowTest(unittest.TestCase):
         self.assertIn("integration/desktop-1.8.0", self.triggers["push"]["branches"])
         self.assertIn("issue/3-windows-portable", self.triggers["push"]["branches"])
         self.assertIn("issue/6-version-update", self.triggers["push"]["branches"])
+        self.assertIn("issue/7-credential-manager", self.triggers["push"]["branches"])
         self.assertIn("pull_request", self.triggers)
         self.assertNotIn("paths", self.triggers["push"])
         self.assertNotIn("paths", self.triggers["pull_request"])
@@ -84,6 +85,35 @@ class PortableWorkflowTest(unittest.TestCase):
         self.assertIn("*.png", upload["with"]["path"])
         self.assertIn("*.json", upload["with"]["path"])
         self.assertNotIn("artifacts/issue-5", text)
+
+    def test_ui_workflow_retains_real_isolated_windows_credential_verification(self):
+        workflow = yaml.safe_load(UI_WORKFLOW.read_text(encoding="utf-8"))
+        steps = workflow["jobs"]["gui-smoke"]["steps"]
+        names = [step.get("name") for step in steps]
+        self.assertIn("Allocate a unique CI-only credential namespace", names)
+        self.assertIn("Verify the isolated current-user Windows Credential Manager Adapter", names)
+        self.assertIn("Always delete the unique CI credential item", names)
+        commands = "\n".join(str(step.get("run", "")) for step in steps)
+        self.assertIn("windows_credential_integration", commands)
+        self.assertIn("--cleanup-only", commands)
+        self.assertIn("BIDMONITOR_CI_CREDENTIAL_NAMESPACE", commands)
+
+    def test_controlled_upload_requires_tests_and_an_actual_acceptance_attempt(self):
+        steps = self.job["steps"]
+        tests = next(step for step in steps if step.get("name") == "Run deterministic desktop tests")
+        controlled = next(step for step in steps if step.get("name") == (
+            "Accept the unpacked exe with an isolated controlled source and GUI restart"))
+        upload = next(step for step in steps if step.get("name") == (
+            "Upload controlled packaged acceptance evidence, including failures"))
+
+        self.assertEqual("desktop_tests", tests.get("id"))
+        self.assertEqual("controlled_acceptance", controlled.get("id"))
+        condition = upload.get("if", "")
+        self.assertIn("always()", condition)
+        self.assertIn("steps.desktop_tests.conclusion == 'success'", condition)
+        self.assertIn("steps.controlled_acceptance.outcome != 'skipped'", condition)
+        self.assertNotEqual(True, tests.get("continue-on-error"))
+        self.assertNotEqual(True, controlled.get("continue-on-error"))
 
     def test_desktop_workflows_use_utf8_and_ui_upload_does_not_mask_test_failure(self):
         for workflow_path in (WORKFLOW, UI_WORKFLOW):

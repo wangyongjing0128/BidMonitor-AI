@@ -7,6 +7,7 @@ from pathlib import Path
 from . import paths
 from .application import DesktopApplication
 from .notifier.email import EmailNotifier
+from .redaction import SecretRedactionFilter
 from .scheduler.runner import Scheduler
 
 
@@ -31,6 +32,9 @@ def setup_logging(config: dict, data_home=None, application=None):
                 log_file = home / log_file
         log_file.parent.mkdir(parents=True, exist_ok=True)
         handlers.append(logging.FileHandler(log_file, encoding="utf-8"))
+    if application is not None:
+        for handler in handlers:
+            handler.addFilter(SecretRedactionFilter(application.redact_sensitive))
     logging.basicConfig(
         level=level,
         format="%(asctime)s - %(name)s - %(levelname)s - %(message)s",
@@ -49,6 +53,8 @@ def _parser():
     parser.add_argument("--add-source", nargs=2, metavar=("名称", "URL"), help="登记一个自定义公开来源")
     parser.add_argument("--history", action="store_true", help="查看本机历史结果")
     parser.add_argument("--data-paths", action="store_true", help="显示实际数据目录、配置、数据库和日志路径")
+    parser.add_argument("--migrate-credentials", action="store_true", help="备份无秘密普通配置并迁移旧版明文凭据")
+    parser.add_argument("--yes", action="store_true", help="与 --migrate-credentials 合用，表示明确同意迁移")
     return parser
 
 
@@ -84,13 +90,29 @@ def main(argv=None, application=None):
     app = application
     try:
         if args.data_paths and any((
+                args.add_source, args.test_email, args.crawl_once, args.history,
+                args.migrate_credentials)):
+            raise ValueError("--data-paths 是只读诊断，不能与采集、来源、邮件、历史或迁移操作同时使用")
+        if args.yes and not args.migrate_credentials:
+            raise ValueError("--yes 只能与 --migrate-credentials 合用")
+        if args.migrate_credentials and any((
                 args.add_source, args.test_email, args.crawl_once, args.history)):
-            raise ValueError("--data-paths 是只读诊断，不能与采集、来源、邮件或历史操作同时使用")
+            raise ValueError("凭据迁移必须单独执行，不能与采集、来源、邮件或历史操作组合")
         if app is None:
             config_file = args.config if args.config is not None else paths.cli_config_path()
             app = DesktopApplication(config_file=config_file)
         if args.data_paths:
             _print_data_paths(app)
+            return 0
+
+        if args.migrate_credentials:
+            result = app.migrate_legacy_credentials(consent=args.yes)
+            if result["status"] == "consent_required":
+                print(result["message"] + " 确认后请同时传入 --yes。", file=sys.stderr)
+                return 2
+            print(result.get("message", "没有需要迁移的旧明文凭据"))
+            if result.get("backup_file"):
+                print(f"无秘密普通配置备份：{result['backup_file']}")
             return 0
 
         if args.add_source:

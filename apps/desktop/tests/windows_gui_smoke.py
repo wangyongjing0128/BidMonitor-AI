@@ -1,4 +1,4 @@
-"""Issue #6 的真实 Tk GUI 冒烟；保留 #2/#5 全流程并覆盖中文更新弹窗。
+"""Issue #6/#7 的真实 Tk GUI 冒烟；保留 #2/#3/#4/#5 全流程、更新弹窗和凭据保存。
 
 默认模式只在 Windows 10/11 上运行，并要求系统实际 DPI 与 --scale 一致。
 --functional-only 仅用于其他桌面环境调试，永远不会把结果记为 Windows 验收。
@@ -120,6 +120,22 @@ class ControlledCrawler:
             publish_date="2026-12-29",
             source=SOURCE_NAME,
         )
+
+
+class SmokeCredentialStore:
+    """Process-local test Adapter; never touches Windows or developer credentials."""
+
+    def __init__(self):
+        self.values = {}
+
+    def read(self, secret_id):
+        return self.values.get(secret_id)
+
+    def write(self, secret_id, value):
+        self.values[secret_id] = value
+
+    def delete(self, secret_id):
+        self.values.pop(secret_id, None)
 
 
 class NoNetworkNotifications:
@@ -456,7 +472,31 @@ class GuiSmoke:
         self.checkpoint("非法响应与网络失败、无新版结果不同")
         self.capture("update-invalid-response", dialog)
         self.activate(self.button("关闭", dialog))
-        self.schedule(self.run_empty_source)
+        # 先完成 #6 更新弹窗，再验证 #7 保存，随后进入既有空来源流程。
+        self.schedule(self.save_secret_through_gui, 150)
+
+    def save_secret_through_gui(self):
+        secret = "ci-gui-ai-key-not-a-real-credential"
+        entries = [widget for widget in walk_widgets(self.root)
+                   if isinstance(widget, self.ttk.Entry)
+                   and str(widget.cget("textvariable")) == str(self.view.ai_key_var)]
+        assert len(entries) == 1
+        entries[0].delete(0, self.tk.END)
+        entries[0].insert(0, secret)
+        save_button = self.button("保存 AI 配置")
+        self.reveal(save_button)
+        self.activate(save_button)
+        assert secret not in self.application.config_file.read_text(encoding="utf-8")
+        assert self.application.load_config()["ai"]["api_key"] == secret
+        derived = "ci-derived-signature-not-a-real-credential"
+        self.view.log(f"Authorization: Bearer {secret}")
+        logging.getLogger("credential-smoke").error(f"Signature={derived}")
+        log_text = self.application.log_file.read_text(encoding="utf-8")
+        assert secret not in log_text
+        assert derived not in log_text
+        self.checkpoint("GUI 新 AI Key 经 Module 进入隔离凭据 Adapter，日志保持遮蔽")
+        self.capture("credential-saved")
+        self.schedule(self.run_empty_source, 150)
 
     def run_empty_source(self):
         self.activate(self.button("🔍 立即检索"))
@@ -711,7 +751,7 @@ def main(argv=None):
     args.evidence_dir.mkdir(parents=True, exist_ok=True)
     prepare_windows_dpi_awareness()
     evidence = {
-        "schema_version": 3, "issue": 6,
+        "schema_version": 3, "issue": 6, "merged_issues": [2, 3, 4, 5, 6, 7],
         "mode": "functional_only" if args.functional_only else "windows_gui_acceptance",
         "status": "running", "windows_acceptance": "not_run",
         "requested_scale_percent": args.scale, "platform": platform.platform(),
@@ -721,7 +761,8 @@ def main(argv=None):
             "network": "none; deterministic crawler and Releases Adapters",
             "notifications": "none; in-memory no-network Adapter",
             "updates": "none; four deterministic results and in-memory page opener",
-            "credentials": "none", "ai": False,
+            "credentials": "process-local isolated Adapter only; no OS/private credential reads",
+            "ai": False,
         },
     }
     evidence_path = args.evidence_dir / f"gui-smoke-{args.scale}.json"
@@ -733,6 +774,7 @@ def main(argv=None):
         crawler = ControlledCrawler()
         notifications = NoNetworkNotifications()
         updates = ControlledUpdates()
+        credentials = SmokeCredentialStore()
         factory_calls = []
 
         def crawler_factory(config):
@@ -744,6 +786,7 @@ def main(argv=None):
         application = DesktopApplication(
             home=Path(directory), crawler_factory=crawler_factory,
             notification_factory=notifications, update_adapter=updates,
+            credential_store=credentials,
         )
         application.save_config(initial_config())
         from apps.desktop.bidmonitor_desktop.gui import MonitorGUI

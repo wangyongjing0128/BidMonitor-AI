@@ -1,4 +1,5 @@
 import json
+import ast
 import os
 import subprocess
 import sys
@@ -9,9 +10,84 @@ from pathlib import Path
 
 SCRIPT = Path(__file__).resolve().parents[1] / "packaging" / "build_portable.py"
 COMMIT = "0123456789abcdef0123456789abcdef01234567"
+ENTRY = SCRIPT.with_name("portable_entry.py")
+ROOT = SCRIPT.parents[3]
+ENTRY_MODULE = "apps.desktop.packaging.portable_entry"
+LAUNCHER_MODULE = "apps.desktop.bidmonitor_desktop.launcher"
+APPLICATION_MODULE = "apps.desktop.bidmonitor_desktop.application"
+CREDENTIALS_MODULE = "apps.desktop.bidmonitor_desktop.credentials"
+REDACTION_MODULE = "apps.desktop.bidmonitor_desktop.redaction"
+
+
+def module_path(module):
+    base = ROOT.joinpath(*module.split("."))
+    for candidate in (base.with_suffix(".py"), base / "__init__.py"):
+        if candidate.is_file():
+            return candidate
+    return None
+
+
+def repository_imports(module, path):
+    """Parse only repository modules; imported symbols are not assumed to be modules."""
+    tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+    package = module if path.name == "__init__.py" else module.rpartition(".")[0]
+    candidates = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            candidates.update(alias.name for alias in node.names)
+            continue
+        if not isinstance(node, ast.ImportFrom):
+            continue
+        if node.level:
+            parts = package.split(".") if package else []
+            drop = node.level - 1
+            if drop > len(parts):
+                continue
+            parts = parts[:len(parts) - drop] if drop else parts
+        else:
+            parts = []
+        if node.module:
+            parts.extend(node.module.split("."))
+        base = ".".join(parts)
+        candidates.add(base)
+        for alias in node.names:
+            if alias.name != "*":
+                candidates.add(".".join(part for part in (base, alias.name) if part))
+    return {
+        candidate for candidate in candidates
+        if ((candidate == "apps.desktop" or candidate.startswith("apps.desktop."))
+                and module_path(candidate) is not None)
+    }
+
+
+def repository_import_graph():
+    graph = {}
+    pending = [ENTRY_MODULE]
+    while pending:
+        module = pending.pop()
+        if module in graph:
+            continue
+        path = module_path(module)
+        if path is None:
+            raise AssertionError(f"仓库模块不存在：{module}")
+        graph[module] = repository_imports(module, path)
+        pending.extend(sorted(graph[module] - graph.keys()))
+    return graph
 
 
 class PortableBuildCommandTest(unittest.TestCase):
+    def test_entry_import_graph_includes_credential_modules(self):
+        graph = repository_import_graph()
+
+        self.assertIn(LAUNCHER_MODULE, graph[ENTRY_MODULE])
+        self.assertIn(APPLICATION_MODULE, graph[LAUNCHER_MODULE])
+        self.assertIn(CREDENTIALS_MODULE, graph[APPLICATION_MODULE])
+        self.assertIn(REDACTION_MODULE, graph[APPLICATION_MODULE])
+        self.assertTrue(all(
+            module == "apps.desktop" or module.startswith("apps.desktop.")
+            for module in graph
+        ))
+
     def test_public_build_command_invokes_onedir_and_packages_its_output(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

@@ -13,6 +13,7 @@ from urllib.parse import urlencode
 import requests
 
 from apps.desktop.bidmonitor_desktop.storage.storage import BidInfo
+from apps.desktop.bidmonitor_desktop.redaction import redact_text
 
 
 class AliyunSMS:
@@ -128,11 +129,12 @@ class AliyunSMS:
                 self.logger.info(f"阿里云短信发送成功: {phone}")
                 return True
             else:
-                self.logger.error(f"阿里云短信发送失败: {result}")
+                safe_result = redact_text(str(result), [self.access_key_id, self.access_key_secret])
+                self.logger.error(f"阿里云短信发送失败: {safe_result}")
                 return False
                 
         except Exception as e:
-            self.logger.error(f"阿里云短信发送异常: {e}")
+            self.logger.error(f"阿里云短信发送异常: {redact_text(str(e), [self.access_key_id, self.access_key_secret])}")
             return False
 
 
@@ -174,7 +176,7 @@ class TencentSMS:
             return True
                 
         except Exception as e:
-            self.logger.error(f"腾讯云短信发送异常: {e}")
+            self.logger.error(f"腾讯云短信发送异常: {redact_text(str(e), [self.secret_id, self.secret_key])}")
             return False
 
 
