@@ -11,6 +11,7 @@ from typing import List, Dict, Any
 from datetime import datetime
 
 from apps.desktop.bidmonitor_desktop.storage.storage import BidInfo
+from apps.desktop.bidmonitor_desktop.redaction import redact_text
 
 
 class EmailNotifier:
@@ -93,13 +94,13 @@ class EmailNotifier:
             return True
             
         except smtplib.SMTPAuthenticationError as e:
-            self.logger.error(f"Auth failed: {e}")
+            self.logger.error(f"Auth failed: {redact_text(str(e), [self.password])}")
             return False
         except smtplib.SMTPException as e:
-            self.logger.error(f"SMTP error: {e}")
+            self.logger.error(f"SMTP error: {redact_text(str(e), [self.password])}")
             return False
         except Exception as e:
-            self.logger.error(f"Email failed: {e}")
+            self.logger.error(f"Email failed: {redact_text(str(e), [self.password])}")
             return False
         finally:
             if server:

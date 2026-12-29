@@ -1,7 +1,9 @@
 """桌面应用 Module：GUI、CLI 与自动化测试共用的业务 Interface。"""
 import copy
 import json
+import os
 import sqlite3
+import tempfile
 import threading
 from contextlib import closing
 from dataclasses import dataclass
@@ -13,9 +15,15 @@ import yaml
 
 from . import paths
 from .browser import SystemChromeAdapter
+from .credentials import (
+    CREDENTIAL_REFS_KEY, CredentialRecoveryError, CredentialStoreError, WindowsCredentialStore,
+    contains_secret_value, get_secret, iter_secret_values, namespace_for_config, public_config,
+    remove_secret, set_secret, validate_no_embedded_credentials,
+)
 from .history import History
 from .monitor_core import MonitorCore, get_default_sites
 from .notifier.service import NotificationService
+from .redaction import redact_structure, redact_text
 from .storage.storage import Storage
 
 
@@ -43,7 +51,7 @@ class DesktopApplication:
 
     def __init__(self, home=None, config_file=None, database_file=None,
                  crawler_factory=None, notification_factory=NotificationService, clock=None,
-                 browser_adapter=None):
+                 browser_adapter=None, credential_store=None):
         paths.configured_mode()  # 即使显式 home 优先，也不能静默忽略非法模式配置。
         selected = paths.paths_for_home(home) if home is not None else paths.select_data_paths()
         self.home = selected.home
@@ -63,6 +71,9 @@ class DesktopApplication:
         self._notification_factory = notification_factory
         self._clock = clock or (lambda: datetime.now(timezone.utc).isoformat())
         self._browser_adapter = browser_adapter or SystemChromeAdapter()
+        self._credential_store = credential_store or WindowsCredentialStore(
+            namespace_for_config(self.config_file))
+        self._known_secrets = set()
         self._state_lock = threading.Lock()
         self._stop_event = threading.Event()
         self._running = False
@@ -105,21 +116,278 @@ class DesktopApplication:
     def _yaml_config(self):
         return self.config_file.suffix.lower() in (".yaml", ".yml")
 
-    def load_config(self):
+    def _load_raw_config(self):
         if not self.config_file.exists():
             return {}
         with self.config_file.open("r", encoding="utf-8") as stream:
             return (yaml.safe_load(stream) if self._yaml_config else json.load(stream)) or {}
 
+    def _safe_credential_reason(self, error, secrets=()):
+        known = set(self._known_secrets)
+        known.update(value for value in secrets if value is not None)
+        reason = redact_text(str(error), known).strip() or type(error).__name__
+        return reason[:300]
+
+    def load_config(self):
+        raw = self._load_raw_config()
+        refs = sorted(self._credential_refs(raw))
+        local_secrets = [value for _key, value in iter_secret_values(raw)]
+        try:
+            for secret_id in refs:
+                value = self._credential_store.read(secret_id)
+                if value is None:
+                    raise CredentialStoreError(
+                        f"凭据管理器中缺少已引用秘密 {secret_id}；请重新配置该项")
+                set_secret(raw, secret_id, value)
+        except Exception as error:
+            reason = self._safe_credential_reason(error, local_secrets)
+            raise CredentialStoreError(
+                f"读取凭据失败：{reason}；不会回退读取或写入明文") from None
+        self._known_secrets.update(value for _key, value in iter_secret_values(raw))
+        return public_config(raw)
+
+    def redact_sensitive(self, message):
+        """Return display/log-safe text without known or derived authentication material."""
+        return redact_text(message, self._known_secrets)
+
+    def export_diagnostics(self, destination):
+        """Export redacted configuration and paths, never credential values or blobs."""
+        configuration = self.load_config()
+        diagnostics = {
+            "data": self.data_diagnostics(),
+            "configuration": configuration,
+            "credential_storage": {
+                "adapter": type(self._credential_store).__name__,
+                "stored_count": len(self._credential_refs(self._load_raw_config())),
+                "legacy_plaintext_present": any(iter_secret_values(self._load_raw_config())),
+            },
+        }
+        safe = redact_structure(diagnostics, self._known_secrets)
+        destination = Path(destination).expanduser().resolve()
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        destination.write_text(
+            json.dumps(safe, ensure_ascii=False, indent=2), encoding="utf-8")
+        return destination
+
+    @staticmethod
+    def _credential_refs(config):
+        refs = config.get(CREDENTIAL_REFS_KEY, [])
+        if not isinstance(refs, list) or not all(isinstance(ref, str) for ref in refs):
+            raise CredentialStoreError("普通配置中的凭据引用无效；不会回退为明文")
+        return set(refs)
+
+    def _write_config_file(self, config_file, config):
+        config_file.parent.mkdir(parents=True, exist_ok=True)
+        descriptor, temporary_name = tempfile.mkstemp(
+            prefix=config_file.name + ".", suffix=".tmp", dir=config_file.parent)
+        temporary = Path(temporary_name)
+        try:
+            with os.fdopen(descriptor, "w", encoding="utf-8") as stream:
+                if config_file.suffix.lower() in (".yaml", ".yml"):
+                    yaml.safe_dump(config, stream, allow_unicode=True, sort_keys=False)
+                else:
+                    json.dump(config, stream, ensure_ascii=False, indent=2)
+                stream.flush()
+                os.fsync(stream.fileno())
+            os.replace(temporary, config_file)
+        finally:
+            temporary.unlink(missing_ok=True)
+
+    def _write_config_bytes(self, content):
+        descriptor, temporary_name = tempfile.mkstemp(
+            prefix=self.config_file.name + ".", suffix=".tmp", dir=self.config_file.parent)
+        temporary = Path(temporary_name)
+        try:
+            with os.fdopen(descriptor, "wb") as stream:
+                stream.write(content)
+                stream.flush()
+                os.fsync(stream.fileno())
+            os.replace(temporary, self.config_file)
+        finally:
+            temporary.unlink(missing_ok=True)
+
+    def _write_raw_config(self, config):
+        self._write_config_file(self.config_file, config)
+
+    def _create_credential_backup(self, ordinary, secrets=()):
+        ordinary = redact_structure(ordinary, secrets)
+        stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%fZ")
+        for counter in range(1000):
+            suffix = f"-{counter}" if counter else ""
+            backup = self.config_file.with_name(
+                f"{self.config_file.stem}.credential-migration-{stamp}{suffix}"
+                f"{self.config_file.suffix}")
+            if not backup.exists():
+                try:
+                    self._write_config_file(backup, ordinary)
+                except Exception:
+                    raise CredentialStoreError(
+                        "普通配置备份创建失败，未开始凭据迁移；旧配置保持不变") from None
+                return backup
+        raise CredentialStoreError("无法创建唯一的普通配置迁移备份；未开始凭据迁移")
+
+    def migrate_legacy_credentials(self, consent=False):
+        """Migrate legacy plaintext only after explicit consent and a secret-free backup."""
+        raw = self._load_raw_config()
+        legacy_values = dict(iter_secret_values(raw))
+        if not legacy_values:
+            return {"status": "not_required", "secret_count": 0, "backup_file": None}
+        self._known_secrets.update(legacy_values.values())
+        if consent is not True:
+            return {
+                "status": "consent_required",
+                "secret_count": len(legacy_values),
+                "backup_file": None,
+                "message": "检测到旧版明文凭据；只有明确同意后才会创建无秘密普通配置备份并迁移。",
+            }
+        self._require_writable_data()
+        validate_no_embedded_credentials(raw)
+        previous_refs = self._credential_refs(raw)
+        effective = copy.deepcopy(raw)
+        # Preserve already-migrated values if an interrupted old installation has mixed state.
+        for secret_id in sorted(previous_refs - set(legacy_values)):
+            value = self._credential_store.read(secret_id)
+            if value is None:
+                raise CredentialStoreError("旧配置引用的凭据缺失，迁移未开始；请重新配置该秘密")
+            set_secret(effective, secret_id, value)
+            legacy_values[secret_id] = value
+        ordinary = copy.deepcopy(effective)
+        for secret_id, _value in list(iter_secret_values(ordinary, include_empty=True)):
+            remove_secret(ordinary, secret_id)
+        ordinary.pop(CREDENTIAL_REFS_KEY, None)
+        ordinary = redact_structure(ordinary, legacy_values.values())
+        backup = self._create_credential_backup(ordinary, legacy_values.values())
+        with backup.open("r", encoding="utf-8") as stream:
+            backup_config = yaml.safe_load(stream) if self._yaml_config else json.load(stream)
+        if contains_secret_value(backup_config, legacy_values.values()):
+            try:
+                backup.unlink()
+            except OSError:
+                raise CredentialStoreError(
+                    "普通配置备份的无秘密验证失败，且不合格备份删除失败；请手工检查备份目录") from None
+            raise CredentialStoreError(
+                "普通配置备份的无秘密验证失败，不合格备份已删除；未开始凭据迁移")
+        ordinary[CREDENTIAL_REFS_KEY] = sorted(legacy_values)
+
+        def verify_migration():
+            # Verify through the same public read path used after a restart.
+            loaded = self.load_config()
+            for secret_id, expected in legacy_values.items():
+                if get_secret(loaded, secret_id) != expected:
+                    raise CredentialStoreError("凭据迁移后的读取验证失败")
+            cleaned = self._load_raw_config()
+            if any(iter_secret_values(cleaned)):
+                raise CredentialStoreError("旧普通配置中的明文清理验证失败")
+            if contains_secret_value(cleaned, legacy_values.values()):
+                raise CredentialStoreError("旧普通配置的自由文本秘密清理验证失败")
+
+        try:
+            self._save_with_credentials(
+                ordinary, legacy_values, previous_refs, verify=verify_migration)
+        except CredentialRecoveryError as error:
+            reason = self._safe_credential_reason(error, legacy_values.values())
+            raise CredentialStoreError(
+                f"凭据迁移失败且自动恢复未完成；请勿继续保存或采集，并检查配置与凭据存储。"
+                f"无秘密普通备份保留在 {backup}。原因：{reason}") from None
+        except CredentialStoreError as error:
+            reason = self._safe_credential_reason(error, legacy_values.values())
+            raise CredentialStoreError(
+                f"凭据迁移失败，已恢复旧配置与原凭据且未保留新明文；无秘密普通备份保留在 {backup}。"
+                f"请排除故障后重试。原因：{reason}") from None
+        return {
+            "status": "migrated", "secret_count": len(legacy_values),
+            "backup_file": str(backup),
+            "message": "凭据已迁入当前用户凭据存储，已验证读取并清理普通配置中的旧明文。",
+        }
+
+    def _save_with_credentials(self, ordinary, secret_values, previous_refs, verify=None):
+        desired_refs = set(secret_values)
+        all_refs = sorted(previous_refs | desired_refs)
+        previous = {}
+        attempted = []
+        config_existed = self.config_file.exists()
+        original_config = self.config_file.read_bytes() if config_existed else None
+        config_write_attempted = False
+        try:
+            for secret_id in all_refs:
+                previous[secret_id] = self._credential_store.read(secret_id)
+            for secret_id in all_refs:
+                desired = secret_values.get(secret_id)
+                if desired == previous[secret_id]:
+                    continue
+                # The current attempt may take effect before an Adapter raises.
+                attempted.append(secret_id)
+                if desired is None:
+                    self._credential_store.delete(secret_id)
+                else:
+                    self._credential_store.write(secret_id, desired)
+            for secret_id in all_refs:
+                if self._credential_store.read(secret_id) != secret_values.get(secret_id):
+                    raise CredentialStoreError("凭据写入后验证失败；不会保存明文配置")
+            config_write_attempted = True
+            self._write_raw_config(ordinary)
+            if verify is not None:
+                verify()
+        except Exception as error:
+            reason = self._safe_credential_reason(
+                error, list(secret_values.values()) + list(previous.values()))
+            rollback_failed = False
+            if config_write_attempted:
+                try:
+                    if config_existed:
+                        self._write_config_bytes(original_config)
+                        if self.config_file.read_bytes() != original_config:
+                            rollback_failed = True
+                    else:
+                        self.config_file.unlink(missing_ok=True)
+                        if self.config_file.exists():
+                            rollback_failed = True
+                except Exception:
+                    rollback_failed = True
+            for secret_id in reversed(attempted):
+                try:
+                    original = previous[secret_id]
+                    if original is None:
+                        self._credential_store.delete(secret_id)
+                    else:
+                        self._credential_store.write(secret_id, original)
+                    if self._credential_store.read(secret_id) != original:
+                        rollback_failed = True
+                except Exception:
+                    rollback_failed = True
+            if rollback_failed:
+                raise CredentialRecoveryError(
+                    "凭据操作失败且自动恢复未完成；请检查配置与 Windows 凭据管理器。"
+                    f"原因：{reason}") from None
+            raise CredentialStoreError(
+                "凭据操作失败，已恢复原配置与原凭据；未保留新明文，请排除故障后重试。"
+                f"原因：{reason}") from None
+
     def save_config(self, config):
         self._require_writable_data()
-        self.config_file.parent.mkdir(parents=True, exist_ok=True)
-        with self.config_file.open("w", encoding="utf-8") as stream:
-            if self._yaml_config:
-                yaml.safe_dump(config, stream, allow_unicode=True, sort_keys=False)
-            else:
-                json.dump(config, stream, ensure_ascii=False, indent=2)
-        return copy.deepcopy(config)
+        validate_no_embedded_credentials(config)
+        current = self._load_raw_config()
+        if any(iter_secret_values(current)):
+            raise CredentialStoreError(
+                "检测到旧版明文凭据；保存前必须创建无秘密备份并经明确同意迁移，未继续写入")
+        effective = public_config(copy.deepcopy(config))
+        ordinary = copy.deepcopy(effective)
+        previous_refs = self._credential_refs(current)
+        secret_values = dict(iter_secret_values(ordinary))
+        for secret_id, _value in list(iter_secret_values(ordinary, include_empty=True)):
+            remove_secret(ordinary, secret_id)
+        ordinary = redact_structure(ordinary, secret_values.values())
+        if secret_values:
+            ordinary[CREDENTIAL_REFS_KEY] = sorted(secret_values)
+        else:
+            ordinary.pop(CREDENTIAL_REFS_KEY, None)
+        self._save_with_credentials(ordinary, secret_values, previous_refs)
+        self._known_secrets.update(secret_values.values())
+        # Return the effective form of what was actually persisted, not the pre-redaction input.
+        effective = public_config(copy.deepcopy(ordinary))
+        for secret_id, value in secret_values.items():
+            set_secret(effective, secret_id, value)
+        return effective
 
     @staticmethod
     def _validate_source(name, url):

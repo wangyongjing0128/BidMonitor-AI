@@ -11,6 +11,7 @@ from unittest.mock import patch
 
 from apps.desktop.bidmonitor_desktop.application import DesktopApplication
 from apps.desktop.tests.test_application import StaticCrawler
+from apps.desktop.tests.test_credentials import IsolatedCredentialStore
 
 
 def tree_state(root):
@@ -464,6 +465,78 @@ class DesktopDataPathsTest(unittest.TestCase):
             self.assertTrue(diagnostics["migration_required"])
 
         self.assertEqual(before, tree_state(legacy))
+
+    def test_secret_migration_preserves_the_installed_legacy_write_gate(self):
+        (self.program / ".bidmonitor-installed").write_text("installed\n", encoding="utf-8")
+        legacy = self.program / "original_desktop"
+        legacy.mkdir()
+        config_file = legacy / "user_config.json"
+        config_file.write_text(
+            '{"keywords":"旧配置","ai":{"enable":false,"api_key":"ci-gated-legacy-secret"}}',
+            encoding="utf-8")
+        before = tree_state(legacy)
+        store = IsolatedCredentialStore()
+
+        with self.environment():
+            application = DesktopApplication(credential_store=store)
+            self.applications.append(application)
+            self.assertTrue(application.data_diagnostics()["migration_required"])
+            with self.assertRaisesRegex(RuntimeError, "受控迁移"):
+                application.migrate_legacy_credentials(consent=True)
+
+        self.assertEqual(before, tree_state(legacy))
+        self.assertEqual({}, store.values)
+        self.assertFalse(self.local_app_data.exists())
+
+    def test_portable_legacy_secret_migration_creates_a_secret_free_backup(self):
+        legacy = self.program / "original_desktop"
+        legacy.mkdir()
+        config_file = legacy / "user_config.json"
+        config_file.write_text(
+            '{"keywords":"便携旧配置","email_enabled":false,'
+            '"custom_sites":[{"name":"旧来源","url":"https://legacy.test/notices"}],'
+            '"ai":{"enable":false,"api_key":"ci-portable-legacy-secret"}}',
+            encoding="utf-8")
+        store = IsolatedCredentialStore()
+
+        with self.environment(mode="portable"):
+            application = DesktopApplication(credential_store=store)
+            self.applications.append(application)
+            result = application.migrate_legacy_credentials(consent=True)
+            backup_text = Path(result["backup_file"]).read_text(encoding="utf-8")
+            current_text = config_file.read_text(encoding="utf-8")
+
+        self.assertEqual("migrated", result["status"])
+        self.assertNotIn("ci-portable-legacy-secret", backup_text)
+        self.assertNotIn("ci-portable-legacy-secret", current_text)
+        self.assertIn("旧来源", backup_text)
+        self.assertIn('"email_enabled": false', backup_text)
+
+    def test_installed_home_secret_migration_creates_a_secret_free_backup(self):
+        (self.program / ".bidmonitor-installed").write_text("installed\n", encoding="utf-8")
+        home = self.local_app_data / "BidMonitor" / "Desktop"
+        home.mkdir(parents=True)
+        config_file = home / "user_config.json"
+        config_file.write_text(
+            '{"keywords":"安装旧配置","voice_enabled":true,'
+            '"sms_config":{"provider":"aliyun","access_key_secret":"ci-installed-legacy-secret"}}',
+            encoding="utf-8")
+        store = IsolatedCredentialStore()
+        program_before = tree_state(self.program)
+
+        with self.environment():
+            application = DesktopApplication(credential_store=store)
+            self.applications.append(application)
+            result = application.migrate_legacy_credentials(consent=True)
+            backup_text = Path(result["backup_file"]).read_text(encoding="utf-8")
+            current_text = config_file.read_text(encoding="utf-8")
+
+        self.assertEqual("migrated", result["status"])
+        self.assertNotIn("ci-installed-legacy-secret", backup_text)
+        self.assertNotIn("ci-installed-legacy-secret", current_text)
+        self.assertIn("安装旧配置", backup_text)
+        self.assertIn('"voice_enabled": true', backup_text)
+        self.assertEqual(program_before, tree_state(self.program))
 
 
 if __name__ == "__main__":

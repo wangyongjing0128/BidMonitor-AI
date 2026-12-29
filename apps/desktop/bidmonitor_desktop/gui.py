@@ -1,6 +1,7 @@
 """
 GUI界面模块 V3 - 支持多邮箱配置
 """
+import copy
 import os
 import threading
 import tkinter as tk
@@ -19,6 +20,7 @@ from .monitor_core import get_all_crawlers
 from .notifier.wechat import WeChatNotifier
 from .notifier.voice import VoiceNotifier
 from .utils.system import AutoStart, SystemTray, TRAY_AVAILABLE
+from .redaction import SecretRedactionFilter, redact_text
 
 # 邮箱服务商配置
 EMAIL_PROVIDERS = {
@@ -360,7 +362,8 @@ class EmailConfigDialog(tk.Toplevel):
             else:
                 messagebox.showerror("失败", "发送失败，请检查配置")
         except Exception as e:
-            messagebox.showerror("错误", f"发送异常: {e}")
+            safe = redact_text(str(e), [cfg.get("password", "")])
+            messagebox.showerror("错误", f"发送异常: {safe}")
     
     def _save(self):
         self.result = self.email_configs
@@ -553,8 +556,8 @@ class SMSConfigDialog(tk.Toplevel):
             else:
                 messagebox.showerror("失败", f"发送失败，请检查控制台日志。\n可能原因:\n1. AccessKey 无权限\n2. 签名或模板未审核通过\n3. 手机号格式错误")
         except Exception as e:
-            import traceback
-            messagebox.showerror("错误", f"发送异常:\n{e}\n\n{traceback.format_exc()}")
+            safe = redact_text(str(e), [str(value) for value in cfg.values()])
+            messagebox.showerror("错误", f"发送异常:\n{safe}")
 
 
 class WeChatConfigDialog(tk.Toplevel):
@@ -651,7 +654,8 @@ class WeChatConfigDialog(tk.Toplevel):
             else:
                 messagebox.showerror("失败", "发送失败，请检查配置。")
         except Exception as e:
-            messagebox.showerror("错误", f"发送异常: {e}")
+            safe = redact_text(str(e), [self.token_var.get(), self.webhook_var.get()])
+            messagebox.showerror("错误", f"发送异常: {safe}")
 
 
 class VoiceConfigDialog(tk.Toplevel):
@@ -770,7 +774,8 @@ class VoiceConfigDialog(tk.Toplevel):
             else:
                 messagebox.showerror("失败", "呼叫失败，请检查配置。")
         except Exception as e:
-            messagebox.showerror("错误", f"呼叫异常: {e}")
+            safe = redact_text(str(e), [self.akid_var.get(), self.aksecret_var.get()])
+            messagebox.showerror("错误", f"呼叫异常: {safe}")
 
 
 class SiteManagerDialog:
@@ -1457,6 +1462,7 @@ class MonitorGUI:
         
         # 加载配置
         self._load_config()
+        self._offer_credential_migration()
         self._refresh_source_status()
         
         # 设置窗口关闭事件
@@ -1480,6 +1486,44 @@ class MonitorGUI:
         # 启动日志队列处理器
         self._process_log_queue()
     
+    def _offer_credential_migration(self, show_status=False):
+        """Legacy plaintext is migrated only after an explicit GUI consent."""
+        try:
+            pending = self.application.migrate_legacy_credentials()
+        except Exception as error:
+            safe = self.application.redact_sensitive(str(error))
+            self.log(f"旧凭据状态检查失败：{safe}")
+            return
+        if pending["status"] != "consent_required":
+            if show_status:
+                messagebox.showinfo("秘密凭据迁移", "当前没有需要迁移的旧明文凭据。", parent=self.root)
+            return
+        consent = messagebox.askyesno(
+            "旧版秘密凭据迁移",
+            "检测到旧版普通配置中的 AI Key、邮箱授权码或通知密钥。\n\n"
+            "同意后，程序会先创建不含秘密的普通配置备份，再把秘密迁入当前 Windows 用户的凭据管理器，"
+            "验证读取后清理旧明文。迁移失败会恢复旧配置并明确提示。\n\n"
+            "是否同意现在迁移？",
+            parent=self.root,
+        )
+        if not consent:
+            self.log("旧版明文凭据尚未迁移；为避免未经同意改写，保存配置已暂停")
+            messagebox.showwarning(
+                "尚未迁移", "你尚未同意迁移。旧配置保持原样；保存新配置前需要完成迁移。",
+                parent=self.root)
+            return
+        try:
+            result = self.application.migrate_legacy_credentials(consent=True)
+        except Exception as error:
+            safe = self.application.redact_sensitive(str(error))
+            self.log(f"凭据迁移失败：{safe}")
+            messagebox.showerror("凭据迁移失败", safe, parent=self.root)
+            return
+        self.log(f"旧版秘密迁移完成；无秘密普通配置备份：{result['backup_file']}")
+        messagebox.showinfo(
+            "迁移完成", "秘密已迁入当前用户凭据存储，读取与旧配置清理均已验证。",
+            parent=self.root)
+
     def _init_log_file(self):
         try:
             with open(self.LOG_FILE, 'a', encoding='utf-8') as f:
@@ -1516,12 +1560,14 @@ class MonitorGUI:
         # 添加 GUI handler
         gui_handler = GUILogHandler(self)
         gui_handler.setFormatter(logging.Formatter('%(name)s: %(message)s'))
+        gui_handler.addFilter(SecretRedactionFilter(self.application.redact_sensitive))
         root_logger.addHandler(gui_handler)
         
         # 添加文件 handler
         try:
             file_handler = logging.FileHandler(self.LOG_FILE, encoding='utf-8')
             file_handler.setFormatter(logging.Formatter('%(asctime)s [%(levelname)s] %(name)s: %(message)s'))
+            file_handler.addFilter(SecretRedactionFilter(self.application.redact_sensitive))
             root_logger.addHandler(file_handler)
         except:
             pass
@@ -1529,13 +1575,16 @@ class MonitorGUI:
     def _configure_theme(self):
         """打开主题配置对话框"""
         dialog = ThemeConfigDialog(self.root, self.theme_config)
+        previous = copy.deepcopy(self.theme_config)
         self.root.wait_window(dialog)
         
         if dialog.result:
             self.theme_config.update(dialog.result)
             self._apply_theme()
-            # 保存配置
-            self._save_config()
+            if not self._save_config():
+                self.theme_config = previous
+                self._apply_theme()
+                return
             
     def _apply_theme(self):
         """应用当前主题配置"""
@@ -1782,9 +1831,13 @@ class MonitorGUI:
                     )
                     return
 
-            status = "启用" if self.use_selenium_var.get() else "禁用"
+            desired = self.use_selenium_var.get()
+            if not self._save_config():
+                self.use_selenium_var.set(not desired)
+                self._update_selenium_status()
+                return
+            status = "启用" if desired else "禁用"
             self.log(f"✅ Selenium浏览器模式已{status}")
-            self._save_config()
             self._update_selenium_status()
         
         self.selenium_cb = ttk.Checkbutton(
@@ -1923,6 +1976,7 @@ class MonitorGUI:
         ttk.Label(ai_frame, text="支持兼容聊天接口：根地址、/v1 或完整端点。模型列表仅表示接口可见，调用权限需测试确认。",
                   wraplength=580, foreground='#888').pack(anchor=tk.W)
         ttk.Label(ai_frame, text="测试会发送一次简短模型请求，可能消耗少量额度。", foreground='#888').pack(anchor=tk.W)
+        ttk.Button(ai_frame, text="保存 AI 配置", command=self._save_ai_config).pack(anchor=tk.W, pady=5)
         self._ai_api_busy = False
         self.ai_url_var.trace_add('write', self._invalidate_ai_models)
         self.ai_key_var.trace_add('write', self._invalidate_ai_models)
@@ -2074,6 +2128,7 @@ class MonitorGUI:
     
     def log(self, message: str):
         """直接在主线程记录日志"""
+        message = self.application.redact_sensitive(message)
         timestamp = datetime.now().strftime("%H:%M:%S")
         log_line = f"[{timestamp}] {message}"
         try:
@@ -2114,6 +2169,7 @@ class MonitorGUI:
     
     def queue_log(self, message: str):
         """从后台线程安全地记录日志（加入队列）"""
+        message = self.application.redact_sensitive(message)
         timestamp = datetime.now().strftime("%H:%M:%S")
         log_line = f"[{timestamp}] {message}"
         self.log_queue.put(log_line)
@@ -2331,9 +2387,15 @@ class MonitorGUI:
     def _toggle_contact_enabled(self, idx, var):
         """切换联系人启用状态"""
         if idx < len(self.contacts):
-            self.contacts[idx]['enabled'] = var.get()
-            self._save_config()
-            status = "启用" if var.get() else "禁用"
+            previous = self.contacts[idx].get('enabled', True)
+            desired = var.get()
+            self.contacts[idx]['enabled'] = desired
+            if not self._save_config():
+                self.contacts[idx]['enabled'] = previous
+                var.set(previous)
+                self._update_contact_listbox()
+                return
+            status = "启用" if desired else "禁用"
             self.log(f"联系人 {self.contacts[idx]['name']} 已{status}")
     
     def _on_contact_select(self, event=None):
@@ -2352,10 +2414,7 @@ class MonitorGUI:
         if contact.get('phone'):
             details.append(f"📱 {contact['phone']}")
         if contact.get('wechat_token'):
-            token = contact['wechat_token']
-            if len(token) > 8:
-                token = token[:4] + "****" + token[-4:]
-            details.append(f"💬 {token}")
+            details.append("💬 PushPlus Token：已配置（已遮蔽）")
         
         self.contact_detail.config(text="  |  ".join(details) if details else "暂无配置")
     
@@ -2366,7 +2425,10 @@ class MonitorGUI:
         if dialog.result:
             self.contacts.append(dialog.result)
             self._update_contact_listbox()
-            self._save_config()
+            if not self._save_config():
+                self.contacts.pop()
+                self._update_contact_listbox()
+                return
             self.log(f"添加联系人: {dialog.result['name']}")
     
     def _edit_contact(self):
@@ -2389,9 +2451,13 @@ class MonitorGUI:
         dialog = ContactConfigDialog(self.root, contact)
         self.root.wait_window(dialog)
         if dialog.result:
+            previous = copy.deepcopy(self.contacts[idx])
             self.contacts[idx] = dialog.result
             self._update_contact_listbox()
-            self._save_config()
+            if not self._save_config():
+                self.contacts[idx] = previous
+                self._update_contact_listbox()
+                return
             self.log(f"更新联系人: {dialog.result['name']}")
     
     def _delete_contact(self):
@@ -2414,7 +2480,10 @@ class MonitorGUI:
         if messagebox.askyesno("确认删除", f"确定要删除联系人 '{contact['name']}' 吗？"):
             del self.contacts[idx]
             self._update_contact_listbox()
-            self._save_config()
+            if not self._save_config():
+                self.contacts.insert(idx, contact)
+                self._update_contact_listbox()
+                return
             self.log(f"删除联系人: {contact['name']}")
     
     def _select_contact_dialog(self, title, names):
@@ -2461,60 +2530,79 @@ class MonitorGUI:
 
     def _configure_email(self):
         """打开邮箱配置对话框"""
+        previous = copy.deepcopy(self.email_configs)
         dialog = EmailConfigDialog(self.root, self.email_configs)
         self.root.wait_window(dialog)
         if dialog.result is not None:
             self.email_configs = dialog.result
-            self._save_config()
+            if not self._save_config():
+                self.email_configs = previous
+                self._update_notify_status()
+                return
             self._update_notify_status()
             self.log(f"邮箱配置已保存 ({len(self.email_configs)} 个邮箱)")
 
     def _configure_sms(self):
         """打开短信配置对话框"""
+        previous = copy.deepcopy(self.sms_config)
         dialog = SMSConfigDialog(self.root, self.sms_config)
         self.root.wait_window(dialog)
         if dialog.result:
             self.sms_config = dialog.result
-            self._save_config()
+            if not self._save_config():
+                self.sms_config = previous
+                self._update_notify_status()
+                return
             self._update_notify_status()
             self.log("短信配置已保存")
     
     def _configure_wechat(self):
         """打开微信配置对话框"""
+        previous = copy.deepcopy(self.wechat_config)
         dialog = WeChatConfigDialog(self.root, self.wechat_config)
         self.root.wait_window(dialog)
         if dialog.result:
             self.wechat_config = dialog.result
-            self._save_config()
+            if not self._save_config():
+                self.wechat_config = previous
+                self._update_notify_status()
+                return
             self._update_notify_status()
             self.log("微信配置已保存")
     
     def _configure_voice(self):
         """打开语音电话配置对话框"""
+        previous = copy.deepcopy(self.voice_config)
         dialog = VoiceConfigDialog(self.root, self.voice_config)
         self.root.wait_window(dialog)
         if dialog.result:
             self.voice_config = dialog.result
-            self._save_config()
+            if not self._save_config():
+                self.voice_config = previous
+                self._update_notify_status()
+                return
             self._update_notify_status()
             self.log("语音电话配置已保存")
     
     def _toggle_autostart(self):
-        """切换开机自启动"""
-        enabled = self.autostart_var.get()
-        self.auto_start_enabled = enabled
-        if enabled:
-            if AutoStart.enable():
-                self.log("✅ 已启用开机自启动")
-            else:
-                self.log("❌ 启用开机自启动失败")
-                self.autostart_var.set(False)
-        else:
-            if AutoStart.disable():
-                self.log("✅ 已禁用开机自启动")
-            else:
-                self.log("❌ 禁用开机自启动失败")
-        self._save_config()
+        """切换开机自启动；配置或系统状态失败时不展示虚假成功。"""
+        previous = self.auto_start_enabled
+        desired = self.autostart_var.get()
+        changed = AutoStart.enable() if desired else AutoStart.disable()
+        if not changed:
+            self.autostart_var.set(previous)
+            self.auto_start_enabled = previous
+            self.log("❌ 开机自启动状态修改失败")
+            return
+        self.auto_start_enabled = desired
+        if not self._save_config():
+            restored = AutoStart.disable() if desired else AutoStart.enable()
+            self.auto_start_enabled = previous
+            self.autostart_var.set(previous)
+            if not restored:
+                self.log("❌ 配置保存失败，且开机自启动系统状态恢复失败，请手工核对")
+            return
+        self.log("✅ 已启用开机自启动" if desired else "✅ 已禁用开机自启动")
     
     def _show_about_dialog(self):
         """显示关于对话框"""
@@ -2575,6 +2663,8 @@ class MonitorGUI:
         from .desktop_tools import show_history, show_rules
         self.menubar.add_command(label="历史结果", command=lambda: show_history(self))
         self.menubar.add_command(label="规则预览", command=lambda: show_rules(self))
+        self.menubar.add_command(
+            label="秘密凭据迁移", command=lambda: self._offer_credential_migration(show_status=True))
         self.menubar.add_command(label="帮助", command=self._show_help)
         self.menubar.add_command(label="关于", command=self._show_about_dialog)
         self.menubar.add_command(label="检查更新", command=self._check_update)
@@ -2613,8 +2703,12 @@ class MonitorGUI:
     
     def _toggle_tray(self):
         """切换最小化到托盘"""
+        previous = self.minimize_to_tray
         self.minimize_to_tray = self.tray_var.get()
-        self._save_config()
+        if not self._save_config():
+            self.minimize_to_tray = previous
+            self.tray_var.set(previous)
+            return
         if self.minimize_to_tray:
             self.log("✅ 关闭窗口将最小化到托盘")
         else:
@@ -2731,8 +2825,12 @@ class MonitorGUI:
             )
         
         # 自动启用
+        previous = self.use_selenium_var.get()
         self.use_selenium_var.set(True)
-        self._save_config()
+        if not self._save_config():
+            self.use_selenium_var.set(previous)
+            self.log("❌ 浏览器模式配置未保存，已恢复原选择")
+            return
         self.log("✅ 已自动勾选'启用浏览器模式'")
 
     def _on_diagnostic_fail(self, error_msg):
@@ -2773,8 +2871,13 @@ class MonitorGUI:
             self.selenium_install_btn.pack_forget()
         
         # 自动启用 Selenium
+        previous = self.use_selenium_var.get()
         self.use_selenium_var.set(True)
-        self._save_config()
+        if not self._save_config():
+            self.use_selenium_var.set(previous)
+            messagebox.showwarning(
+                "配置未保存", "环境安装已成功，但浏览器模式未保存，已恢复原选择。", parent=self.root)
+            return
         
         messagebox.showinfo(
             "安装成功", 
@@ -2906,11 +3009,11 @@ class MonitorGUI:
             if self.wechat_config and (self.wechat_config.get('token') or self.wechat_config.get('webhook_url')):
                 self.wechat_status.config(text="已配置 ✓", foreground="green")
                 provider = self.wechat_config.get('provider', 'pushplus')
-                token = self.wechat_config.get('token', '')
-                if token and len(token) > 8:
-                    token = token[:4] + "****" + token[-4:]
+                has_token = bool(self.wechat_config.get('token'))
+                detail = f"推送服务: {provider}  |  " + (
+                    "Token: 已遮蔽" if has_token else "Webhook: 已配置（已遮蔽）")
                 if hasattr(self, 'wechat_detail'):
-                    self.wechat_detail.config(text=f"推送服务: {provider}  |  Token: {token}")
+                    self.wechat_detail.config(text=detail)
             else:
                 self.wechat_status.config(text="未配置", foreground="gray")
                 if hasattr(self, 'wechat_detail'):
@@ -3028,7 +3131,16 @@ class MonitorGUI:
         try:
             self.application.save_config(config)
         except Exception as e:
-            self.log(f"保存配置失败: {e}")
+            safe_error = self.application.redact_sensitive(str(e))
+            self.log(f"保存配置失败: {safe_error}")
+            messagebox.showerror("配置未保存", safe_error, parent=self.root)
+            return False
+        return True
+
+    def _save_ai_config(self):
+        if self._save_config():
+            self.ai_status_var.set("AI 配置已保存；API Key 由当前用户凭据存储保护。")
+            self.log("AI 配置已通过桌面 Module 安全保存")
 
     def _invalidate_ai_models(self, *args):
         self.ai_model_combo.config(values=[])
@@ -3169,7 +3281,8 @@ class MonitorGUI:
             return
         if not self._validate_input():
             return
-        self._save_config()
+        if not self._save_config():
+            return
         self._capture_run_config()
         configuration_error = self.application.validate_run(self.run_config)
         if configuration_error:
@@ -3202,7 +3315,8 @@ class MonitorGUI:
             return
         if not self._validate_input():
             return
-        self._save_config()
+        if not self._save_config():
+            return
         self._capture_run_config()
         configuration_error = self.application.validate_run(self.run_config)
         if configuration_error:

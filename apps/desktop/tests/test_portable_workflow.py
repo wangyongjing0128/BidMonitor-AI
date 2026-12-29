@@ -64,6 +64,18 @@ class PortableWorkflowTest(unittest.TestCase):
         self.assertIn(".manifest.json", commands)
 
 
+    def test_ui_workflow_retains_real_isolated_windows_credential_verification(self):
+        workflow = yaml.safe_load(UI_WORKFLOW.read_text(encoding="utf-8"))
+        steps = workflow["jobs"]["gui-smoke"]["steps"]
+        names = [step.get("name") for step in steps]
+        self.assertIn("Allocate a unique CI-only credential namespace", names)
+        self.assertIn("Verify the isolated current-user Windows Credential Manager Adapter", names)
+        self.assertIn("Always delete the unique CI credential item", names)
+        commands = "\n".join(str(step.get("run", "")) for step in steps)
+        self.assertIn("windows_credential_integration", commands)
+        self.assertIn("--cleanup-only", commands)
+        self.assertIn("BIDMONITOR_CI_CREDENTIAL_NAMESPACE", commands)
+
     def test_desktop_workflows_use_utf8_and_ui_upload_does_not_mask_test_failure(self):
         for workflow_path in (WORKFLOW, UI_WORKFLOW):
             with self.subTest(workflow=workflow_path.name):

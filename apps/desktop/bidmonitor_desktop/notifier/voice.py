@@ -14,6 +14,8 @@ import logging
 import socket
 from datetime import datetime
 
+from ..redaction import redact_text
+
 
 def _pre_resolve_dns(hostname: str, timeout: float = 5.0) -> bool:
     """预先解析DNS，确保域名可解析"""
@@ -120,7 +122,9 @@ class AliyunVoiceNotifier:
                     logging.info(f"[阿里云语音] 呼叫成功: {phone}")
                     return True
                 else:
-                    logging.error(f"[阿里云语音] 呼叫失败: {result.get('Message')}")
+                    safe_message = redact_text(
+                        str(result.get('Message')), [self.access_key_id, self.access_key_secret])
+                    logging.error(f"[阿里云语音] 呼叫失败: {safe_message}")
                     return False
                     
             except (requests.exceptions.ConnectionError, requests.exceptions.Timeout) as e:
@@ -129,10 +133,10 @@ class AliyunVoiceNotifier:
                     logging.warning(f"[阿里云语音] 网络异常，{retry_delay}秒后重试 ({attempt + 1}/{max_retries})")
                     time.sleep(retry_delay)
                 else:
-                    logging.error(f"[阿里云语音] 网络异常，已重试{max_retries}次仍失败: {e}")
+                    logging.error(f"[阿里云语音] 网络异常，已重试{max_retries}次仍失败: {redact_text(str(e), [self.access_key_id, self.access_key_secret])}")
                     return False
             except Exception as e:
-                logging.error(f"[阿里云语音] 呼叫异常: {e}")
+                logging.error(f"[阿里云语音] 呼叫异常: {redact_text(str(e), [self.access_key_id, self.access_key_secret])}")
                 return False
         
         return False

@@ -1,4 +1,5 @@
 import json
+import modulefinder
 import os
 import subprocess
 import sys
@@ -9,9 +10,18 @@ from pathlib import Path
 
 SCRIPT = Path(__file__).resolve().parents[1] / "packaging" / "build_portable.py"
 COMMIT = "0123456789abcdef0123456789abcdef01234567"
+ENTRY = SCRIPT.with_name("portable_entry.py")
+ROOT = SCRIPT.parents[3]
 
 
 class PortableBuildCommandTest(unittest.TestCase):
+    def test_entry_import_graph_includes_credential_modules(self):
+        finder = modulefinder.ModuleFinder(path=[str(ROOT)] + sys.path)
+        finder.run_script(str(ENTRY))
+
+        self.assertIn("apps.desktop.bidmonitor_desktop.credentials", finder.modules)
+        self.assertIn("apps.desktop.bidmonitor_desktop.redaction", finder.modules)
+
     def test_public_build_command_invokes_onedir_and_packages_its_output(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

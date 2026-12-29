@@ -114,6 +114,22 @@ class ControlledCrawler:
         )
 
 
+class SmokeCredentialStore:
+    """Process-local test Adapter; never touches Windows or developer credentials."""
+
+    def __init__(self):
+        self.values = {}
+
+    def read(self, secret_id):
+        return self.values.get(secret_id)
+
+    def write(self, secret_id, value):
+        self.values[secret_id] = value
+
+    def delete(self, secret_id):
+        self.values.pop(secret_id, None)
+
+
 class NoNetworkNotifications:
     """保持生产通知调用边界，但绝不访问外部服务。"""
 
@@ -261,6 +277,29 @@ class GuiSmoke:
             "tk_scaling": float(self.root.tk.call("tk", "scaling")),
         }
         self.capture("ready")
+        self.schedule(self.save_secret_through_gui, 150)
+
+    def save_secret_through_gui(self):
+        secret = "ci-gui-ai-key-not-a-real-credential"
+        entries = [widget for widget in walk_widgets(self.root)
+                   if isinstance(widget, self.ttk.Entry)
+                   and str(widget.cget("textvariable")) == str(self.view.ai_key_var)]
+        assert len(entries) == 1
+        entries[0].delete(0, self.tk.END)
+        entries[0].insert(0, secret)
+        save_button = self.button("保存 AI 配置")
+        self.reveal(save_button)
+        self.activate(save_button)
+        assert secret not in self.application.config_file.read_text(encoding="utf-8")
+        assert self.application.load_config()["ai"]["api_key"] == secret
+        derived = "ci-derived-signature-not-a-real-credential"
+        self.view.log(f"Authorization: Bearer {secret}")
+        logging.getLogger("credential-smoke").error(f"Signature={derived}")
+        log_text = self.application.log_file.read_text(encoding="utf-8")
+        assert secret not in log_text
+        assert derived not in log_text
+        self.checkpoint("GUI 新 AI Key 经 Module 进入隔离凭据 Adapter，日志保持遮蔽")
+        self.capture("credential-saved")
         self.schedule(self.run_empty_source, 150)
 
     def run_empty_source(self):
@@ -523,7 +562,8 @@ def main(argv=None):
         "external_effects": {
             "network": "none; deterministic crawler",
             "notifications": "none; in-memory no-network Adapter",
-            "credentials": "none", "ai": False,
+            "credentials": "process-local isolated Adapter only; no OS/private credential reads",
+            "ai": False,
         },
     }
     evidence_path = args.evidence_dir / f"gui-smoke-{args.scale}.json"
@@ -534,6 +574,7 @@ def main(argv=None):
     with tempfile.TemporaryDirectory(prefix="isolated-data-", dir=args.evidence_dir) as directory:
         crawler = ControlledCrawler()
         notifications = NoNetworkNotifications()
+        credentials = SmokeCredentialStore()
         factory_calls = []
 
         def crawler_factory(config):
@@ -545,6 +586,7 @@ def main(argv=None):
         application = DesktopApplication(
             home=Path(directory), crawler_factory=crawler_factory,
             notification_factory=notifications,
+            credential_store=credentials,
         )
         application.save_config(initial_config())
         from apps.desktop.bidmonitor_desktop.gui import MonitorGUI

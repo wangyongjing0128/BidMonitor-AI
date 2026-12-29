@@ -8,6 +8,8 @@ import requests
 import json
 import logging
 
+from ..redaction import redact_text
+
 
 class PushPlusNotifier:
     """PushPlus 微信推送 (https://www.pushplus.plus/)"""
@@ -46,7 +48,7 @@ class PushPlusNotifier:
             result = response.json()
             
             code = result.get("code")
-            msg = result.get("msg", "未知错误")
+            msg = redact_text(str(result.get("msg", "未知错误")), [self.token])
             
             if code == 200:
                 logging.info(f"[PushPlus] 发送成功: {title}")
@@ -60,7 +62,7 @@ class PushPlusNotifier:
                 logging.error(f"[PushPlus] 发送失败 (code={code}): {msg}")
                 return False
         except Exception as e:
-            logging.error(f"[PushPlus] 发送异常: {e}")
+            logging.error(f"[PushPlus] 发送异常: {redact_text(str(e), [self.token])}")
             return False
 
 
@@ -104,10 +106,10 @@ class EnterpriseWeChatNotifier:
                 logging.info("[企业微信] 发送成功")
                 return True
             else:
-                logging.error(f"[企业微信] 发送失败: {result.get('errmsg')}")
+                logging.error(f"[企业微信] 发送失败: {redact_text(str(result.get('errmsg')), [self.webhook_url])}")
                 return False
         except Exception as e:
-            logging.error(f"[企业微信] 发送异常: {e}")
+            logging.error(f"[企业微信] 发送异常: {redact_text(str(e), [self.webhook_url])}")
             return False
     
     def send_markdown(self, content: str) -> bool:
@@ -134,10 +136,10 @@ class EnterpriseWeChatNotifier:
                 logging.info("[企业微信] Markdown 发送成功")
                 return True
             else:
-                logging.error(f"[企业微信] Markdown 发送失败: {result.get('errmsg')}")
+                logging.error(f"[企业微信] Markdown 发送失败: {redact_text(str(result.get('errmsg')), [self.webhook_url])}")
                 return False
         except Exception as e:
-            logging.error(f"[企业微信] Markdown 发送异常: {e}")
+            logging.error(f"[企业微信] Markdown 发送异常: {redact_text(str(e), [self.webhook_url])}")
             return False
 
 
