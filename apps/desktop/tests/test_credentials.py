@@ -175,7 +175,11 @@ class DesktopCredentialTest(unittest.TestCase):
 
         repeated = self.application.migrate_legacy_credentials(consent=True)
         self.assertEqual("not_required", repeated["status"])
-        self.assertEqual([backup_file], list(self.home.glob("*.credential-migration-*")))
+        backups = list(self.home.glob("*.credential-migration-*"))
+        self.assertEqual(1, len(backups))
+        # Windows may expose the same file through its 8.3 alias (RUNNER~1).
+        # Compare file identity, not path spelling; retain count/content/migration checks.
+        self.assertTrue(backup_file.samefile(backups[0]))
 
     def test_post_cleanup_read_failure_restores_legacy_configuration_and_allows_retry(self):
         legacy = self.complete_config()

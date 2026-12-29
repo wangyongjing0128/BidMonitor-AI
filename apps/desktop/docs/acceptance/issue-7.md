@@ -91,11 +91,11 @@ python -m unittest discover -s tests -q
 
 ## 明确未运行与后续边界
 
-- **GitHub Actions 全部未运行。** 本票按要求只提交、不推送；没有本 HEAD 的云端 run/job/artifact，不能宣称 Windows 100%/150%、真实 CredWrite/CredRead/CredDelete 或 GUI 云端检查通过。
+- 早期本地 HEAD 未运行云端检查；云端提交 `2b60d73` 的实际结果见下节。本次路径/触发修复的新 HEAD 尚未推送，不能把 `2b60d73` 的结果转移成新 HEAD 通过。
 - 推送后应核对 `Desktop Windows UI smoke` 中 100% 矩阵的 `Verify the isolated current-user Windows Credential Manager Adapter` 和 `desktop-windows-credentials-*` artifact；模拟 Adapter 不得替代该证据。
 - 未调用真实 AI、邮件、短信、语音或 PushPlus；所有相关测试只使用 mock 和无网络 Adapter。
 - 本票只提供凭据迁移所需的无秘密普通配置备份。#8 的便携/安装完整备份、恢复和产物内容仍需独立验收。
-- **#8 前置约束**：凭据目标绑定规范化配置文件绝对路径。便携/安装切换、数据目录迁移和备份恢复必须提供受控的凭据重绑定/重写步骤，或明确要求用户重新输入秘密；不能复制 `_credential_refs` 后宣称秘密已恢复。本分支未推送，不存在已发布旧命名空间的兼容负担。
+- **#8 前置约束**：凭据目标绑定规范化配置文件绝对路径。便携/安装切换、数据目录迁移和备份恢复必须提供受控的凭据重绑定/重写步骤，或明确要求用户重新输入秘密；不能复制 `_credential_refs` 后宣称秘密已恢复。本次修复不改变命名空间规则，不引入另一套已发布命名空间。
 - #4 的安装目录旧数据/冲突写闸门保持不变；这些状态不会因本票而自动执行秘密迁移，仍需先进入受控数据迁移流程。
 - 正常异常路径（包括操作生效后抛错）均恢复并验证。若整个进程/机器被强制终止，文件系统与 Windows 凭据库之间不存在分布式原子事务，可能留下当前用户命名空间内的孤立项；本票不枚举私人凭据，也不谎称覆盖硬断电。CI 的常规失败/超时由独立 always 清理收口。
 
@@ -106,3 +106,14 @@ python -m unittest discover -s tests -q
 - `test_entry_import_graph_includes_credential_modules` 通过 `modulefinder` 从真实 `portable_entry.py` 递归确认 `credentials` 与 `redaction` 均在导入图中，无需 hiddenimports。`test_ui_workflow_retains_real_isolated_windows_credential_verification` 防止后续合并丢失凭据步骤。
 - 合并后桌面套件实际为 **98 tests，OK**（11.216s，`ResourceWarning=error`）。actionlint 使用官方 v1.7.12，linux_amd64 资产 SHA-256 与 release checksums 一致；对全部 `.github/workflows/*.yml` 执行无错误。
 - 本次仍未推送，因此没有合并 HEAD 的 GitHub Actions、真实 Windows 打包或真实 Windows 凭据结果；既有 #3 云端记录属于其原提交，不能自动转移为本次合并结果。
+
+
+## 云端提交 2b60d73 与 Windows 8.3 路径修复
+
+- UI run [52487335039](https://github.com/wangyongjing0128/BidMonitor-AI/actions/runs/52487335039) 的 `headSha=2b60d73eb1eea21218e91f3b734c72021537a94e`。100% job `162376535136` 与 150% job `162376535407` 均只有 `test_legacy_plaintext_requires_consent_backs_up_without_secrets_and_verifies_migration` 一项失败。
+- 失败断言位于备份路径列表比较：同一文件由 `backup_file` 表示为 `C:/Users/runneradmin/...`，而 `Path.glob()` 经 Windows 8.3 别名表示为 `C:/Users/RUNNER~1/...`。文件名、目录后缀和实际内容一致；不是迁移、备份创建或清理失败。修复使用 `backup_file.samefile(backups[0])` 检查真实文件身份，同时保留 `len(backups) == 1`、备份无秘密、配置内容、来源、启用状态、读取验证及重复迁移断言。
+- 两档的确定性测试步骤均在其余测试后失败，因此后续真实 Windows Credential 和 GUI 步骤被跳过；100% 的 `Always delete the unique CI credential item` 成功。此 run **不能**作为真实 CredWrite/CredRead/CredDelete 或 Windows GUI 通过证据。
+- Workbench run [52487335171](https://github.com/wangyongjing0128/BidMonitor-AI/actions/runs/52487335171) 对同一云端提交为 **success**。
+- Portable workflow 当时 push 分支只有 `desktop`、`integration/desktop-1.8.0` 和 `issue/3-windows-portable`，所以 `issue/7-credential-manager` 的 `2b60d73` push 不会触发真实打包。现显式加入 `issue/7-credential-manager`，并由 `test_independent_windows_workflow_has_required_triggers_and_no_release` 验证；本票新 HEAD 一旦推送，将按既有步骤执行真实 PyInstaller onedir 和打包验收。未推送前仍不宣称云端打包已运行。
+
+- 修复后本地完整桌面套件为 **98 tests，OK**（14.946s，`ResourceWarning=error`）；actionlint 1.7.12 对全部 workflow 无错误。相关 25 项凭据测试及 4 项 portable workflow 测试也分别独立通过。

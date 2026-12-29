@@ -21,6 +21,7 @@ class PortableWorkflowTest(unittest.TestCase):
         self.assertIn("desktop", self.triggers["push"]["branches"])
         self.assertIn("integration/desktop-1.8.0", self.triggers["push"]["branches"])
         self.assertIn("issue/3-windows-portable", self.triggers["push"]["branches"])
+        self.assertIn("issue/7-credential-manager", self.triggers["push"]["branches"])
         self.assertIn("pull_request", self.triggers)
         self.assertNotIn("paths", self.triggers["push"])
         self.assertNotIn("paths", self.triggers["pull_request"])

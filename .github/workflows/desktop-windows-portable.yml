@@ -6,6 +6,7 @@ on:
       - desktop
       - integration/desktop-1.8.0
       - issue/3-windows-portable
+      - issue/7-credential-manager
   pull_request: {}
   workflow_dispatch:
     inputs:
