@@ -359,13 +359,13 @@ def run_core_flow(args, evidence):
                 commit=build_info["commit"],
                 development=build_info["release_channel"] == "development",
             )
-            expected_title = packaged_version.as_dict()["window_title"]
+            expected_window_title = packaged_version.as_dict()["window_title"]
             evidence["package_version_identity"] = {
                 "version": build_info["version"],
                 "base_version": build_info["base_version"],
                 "release_channel": build_info["release_channel"],
                 "commit": build_info["commit"],
-                "expected_window_title": expected_title,
+                "expected_window_title": expected_window_title,
             }
             environment, variables = isolated_environment(private)
             evidence["environment_allowlist"] = variables
@@ -380,7 +380,7 @@ def run_core_flow(args, evidence):
             if args.require_windows_gui:
                 start_and_close_windows_gui(
                     executable, environment, cwd, evidence, args.timeout, "initial",
-                    expected_title=expected_title)
+                    expected_title=expected_window_title)
             config_arguments = ["--config", str(config_file)]
             run_application(
                 executable, [*config_arguments, "--add-source", source_name, source_url],
@@ -408,8 +408,8 @@ def run_core_flow(args, evidence):
                 raise AcceptanceError("无法从重启后的构建后 CLI 确认历史总数")
             total = int(history_match.group(1))
             titles = [line.split(" | ", 1)[0] for line in history_output.splitlines()[1:] if line.strip()]
-            expected_title = NOTICE_TITLE if args.mode == "controlled" else args.keyword
-            title_found = (expected_title in titles if args.mode == "controlled"
+            expected_notice_title = NOTICE_TITLE if args.mode == "controlled" else args.keyword
+            title_found = (expected_notice_title in titles if args.mode == "controlled"
                            else any(args.keyword in title for title in titles))
             if total < 1 or not title_found:
                 raise AcceptanceError(f"重启后历史保留失败：total={total}, titles={titles}")
@@ -417,7 +417,7 @@ def run_core_flow(args, evidence):
             if args.require_windows_gui:
                 start_and_close_windows_gui(
                     executable, environment, cwd, evidence, args.timeout, "restart",
-                    expected_title=expected_title)
+                    expected_title=expected_window_title)
                 post_gui_output = run_application(
                     executable, [*config_arguments, "--history"], environment, cwd, evidence, args.timeout,
                 )
