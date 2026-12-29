@@ -1,5 +1,6 @@
 """桌面版 CLI；采集、来源和历史均通过桌面应用 Module。"""
 import argparse
+import json
 import logging
 import sys
 from pathlib import Path
@@ -9,6 +10,7 @@ from .application import DesktopApplication
 from .notifier.email import EmailNotifier
 from .redaction import SecretRedactionFilter
 from .scheduler.runner import Scheduler
+from .utils.system import tray_dependency_diagnostics
 
 
 def load_config(config_path: str) -> dict:
@@ -55,6 +57,10 @@ def _parser():
     parser.add_argument("--data-paths", action="store_true", help="显示实际数据目录、配置、数据库和日志路径")
     parser.add_argument("--migrate-credentials", action="store_true", help="备份无秘密普通配置并迁移旧版明文凭据")
     parser.add_argument("--yes", action="store_true", help="与 --migrate-credentials 合用，表示明确同意迁移")
+    parser.add_argument(
+        "--tray-dependencies", action="store_true",
+        help="只读报告本进程 pystray/Pillow 实际导入结果，不读取配置或用户数据",
+    )
     return parser
 
 
@@ -91,13 +97,21 @@ def main(argv=None, application=None):
     try:
         if args.data_paths and any((
                 args.add_source, args.test_email, args.crawl_once, args.history,
-                args.migrate_credentials)):
-            raise ValueError("--data-paths 是只读诊断，不能与采集、来源、邮件、历史或迁移操作同时使用")
+                args.migrate_credentials, args.tray_dependencies)):
+            raise ValueError("--data-paths 是只读诊断，不能与采集、来源、邮件、历史、迁移或托盘诊断同时使用")
         if args.yes and not args.migrate_credentials:
             raise ValueError("--yes 只能与 --migrate-credentials 合用")
         if args.migrate_credentials and any((
-                args.add_source, args.test_email, args.crawl_once, args.history)):
-            raise ValueError("凭据迁移必须单独执行，不能与采集、来源、邮件或历史操作组合")
+                args.add_source, args.test_email, args.crawl_once, args.history,
+                args.tray_dependencies)):
+            raise ValueError("凭据迁移必须单独执行，不能与采集、来源、邮件、历史或托盘诊断组合")
+        if args.tray_dependencies:
+            if any((args.add_source, args.test_email, args.crawl_once, args.history,
+                    args.migrate_credentials)):
+                raise ValueError("--tray-dependencies 是只读诊断，不能与其他操作同时使用")
+            diagnostics = tray_dependency_diagnostics()
+            print(json.dumps(diagnostics, ensure_ascii=False))
+            return 0 if diagnostics["importable"] else 3
         if app is None:
             config_file = args.config if args.config is not None else paths.cli_config_path()
             app = DesktopApplication(config_file=config_file)

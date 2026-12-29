@@ -31,6 +31,10 @@ def main(arguments):
         return 91
     if (Path(os.environ["HOME"]) / "user_config.json").exists():
         return 92
+    if arguments == ["--tray-dependencies"]:
+        importable = not Path(__file__).parent.joinpath("_internal", "FAIL_TRAY").exists()
+        print(json.dumps({"pystray": importable, "pillow": True, "importable": importable}))
+        return 0 if importable else 3
     if arguments[:1] != ["--config"] or len(arguments) < 3:
         return 93
     config_path = Path(arguments[1])
@@ -134,11 +138,13 @@ class PortableAcceptanceCommandTest(unittest.TestCase):
     def tearDown(self):
         self.temporary_directory.cleanup()
 
-    def archive(self, fail_crawl=False):
+    def archive(self, fail_crawl=False, fail_tray=False):
         onedir = self.root / "onedir" / "BidMonitorDesktop"
         (onedir / "_internal").mkdir(parents=True)
         (onedir / "BidMonitorDesktop.exe").write_text(FAKE_EXECUTABLE, encoding="utf-8")
         (onedir / "_internal" / "python312.dll").write_bytes(b"runtime fixture")
+        if fail_tray:
+            (onedir / "_internal" / "FAIL_TRAY").write_text("deterministic failure", encoding="utf-8")
         if fail_crawl:
             (onedir / "_internal" / "FAIL_CRAWL").write_text("deterministic failure", encoding="utf-8")
         archive = self.root / "delivery" / (
@@ -178,6 +184,10 @@ class PortableAcceptanceCommandTest(unittest.TestCase):
         self.assertEqual(0, completed.returncode, completed.stderr)
         result = json.loads((evidence / "controlled-core-flow.json").read_text(encoding="utf-8"))
         self.assertEqual("passed", result["status"])
+        self.assertEqual(
+            {"pystray": True, "pillow": True, "importable": True},
+            result["tray_dependencies"],
+        )
         self.assertEqual("not_requested", result["windows_gui_acceptance"])
         self.assertEqual("not_passed_live_pending", result["full_issue_3_acceptance"])
         self.assertEqual("not_used", result["external_network"])
@@ -189,8 +199,9 @@ class PortableAcceptanceCommandTest(unittest.TestCase):
         self.assertTrue(Path(result["resolved_config"]).is_absolute())
         self.assertEqual(Path(result["resolved_home"]), Path(result["resolved_config"]).parent)
         self.assertEqual("allowlisted_environment_and_absolute_isolated_paths", result["isolation_strategy"])
-        self.assertEqual(3, len(result["application_processes"]))
-        self.assertEqual([0, 0, 0], [item["exit_code"] for item in result["application_processes"]])
+        self.assertEqual(4, len(result["application_processes"]))
+        self.assertEqual([0, 0, 0, 0], [item["exit_code"] for item in result["application_processes"]])
+        self.assertEqual(["--tray-dependencies"], result["application_processes"][0]["arguments"])
         self.assertEqual(1, result["crawl"]["new_count"])
         self.assertEqual(1, result["history_restart"]["total"])
         self.assertIn("无人机巡检服务采购公告", result["history_restart"]["titles"])
@@ -236,6 +247,27 @@ class PortableAcceptanceCommandTest(unittest.TestCase):
             ("restart", expected_title),
         ], observed)
         self.assertNotEqual("无人机巡检服务采购公告", observed[-1][1])
+
+    def test_packaged_tray_dependency_failure_stops_acceptance_before_crawling(self):
+        archive = self.archive(fail_tray=True)
+        evidence = self.root / "dependency-failure-evidence"
+
+        completed = subprocess.run(
+            [
+                sys.executable, "-P", str(ACCEPTANCE_SCRIPT),
+                "--archive", archive, "--evidence-dir", evidence,
+                "--mode", "controlled",
+            ], capture_output=True, text=True, encoding="utf-8", timeout=30, env=utf8_environment(),
+        )
+
+        self.assertNotEqual(0, completed.returncode)
+        result = json.loads((evidence / "controlled-core-flow.json").read_text(encoding="utf-8"))
+        self.assertEqual("failed", result["status"])
+        self.assertEqual(1, len(result["application_processes"]))
+        self.assertEqual(["--tray-dependencies"], result["application_processes"][0]["arguments"])
+        self.assertEqual(3, result["application_processes"][0]["exit_code"])
+        self.assertNotIn("crawl", result)
+
 
     def test_live_source_failure_is_recorded_as_failure_not_success(self):
         archive = self.archive(fail_crawl=True)

@@ -23,6 +23,7 @@ class PortableWorkflowTest(unittest.TestCase):
         self.assertIn("issue/3-windows-portable", self.triggers["push"]["branches"])
         self.assertIn("issue/6-version-update", self.triggers["push"]["branches"])
         self.assertIn("issue/7-credential-manager", self.triggers["push"]["branches"])
+        self.assertIn("issue/13-tray-lifecycle", self.triggers["push"]["branches"])
         self.assertIn("pull_request", self.triggers)
         self.assertNotIn("paths", self.triggers["push"])
         self.assertNotIn("paths", self.triggers["pull_request"])
@@ -46,6 +47,8 @@ class PortableWorkflowTest(unittest.TestCase):
         self.assertIn("apps/desktop/packaging/check_portable.py", commands)
         self.assertIn("--mode controlled", commands)
         self.assertIn("--require-windows-gui", commands)
+        acceptance_source = (ROOT / "apps/desktop/packaging/check_portable.py").read_text(encoding="utf-8")
+        self.assertIn('"--tray-dependencies"', acceptance_source)
         self.assertIn("--mode live", commands)
         self.assertIn("--source-url", commands)
         live_steps = [step for step in steps if "--mode live" in str(step.get("run", ""))]
@@ -130,6 +133,12 @@ class PortableWorkflowTest(unittest.TestCase):
         self.assertIn("always()", upload["if"])
         self.assertIn("steps.desktop_tests.conclusion == 'success'", upload["if"])
         self.assertEqual("error", upload["with"]["if-no-files-found"])
+        commands = "\n".join(str(step.get("run", "")) for step in steps)
+        self.assertIn("apps.desktop.tests.windows_lifecycle_smoke", commands)
+        self.assertIn("artifacts\\issue-13\\scale-$env:SCALE", commands)
+        paths = upload["with"]["path"]
+        self.assertIn("artifacts/issue-13/scale-${{ matrix.scale }}/*.json", paths)
+        self.assertIn("artifacts/issue-13/scale-${{ matrix.scale }}/*.png", paths)
 
 
 if __name__ == "__main__":

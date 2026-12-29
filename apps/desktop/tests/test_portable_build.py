@@ -128,6 +128,10 @@ class PortableBuildCommandTest(unittest.TestCase):
             self.assertIn("--onedir", arguments)
             self.assertNotIn("--onefile", arguments)
             self.assertIn("apps.desktop.tests", arguments)
+            self.assertEqual("pystray._win32", arguments[arguments.index("--hidden-import") + 1])
+            self.assertNotIn("--collect-submodules", arguments)
+            requirements = (SCRIPT.parents[3] / "requirements.txt").read_text(encoding="utf-8")
+            self.assertRegex(requirements, r"(?m)^pystray(?:>=|==)")
             self.assertEqual(SCRIPT.with_name("portable_entry.py"), Path(arguments[-1]))
             archive = output / (
                 "BidMonitorDesktop-1.8.0-dev.0123456789ab-windows-x64.zip"

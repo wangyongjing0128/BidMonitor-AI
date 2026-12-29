@@ -29,6 +29,7 @@ from .updates import (
     GitHubReleasesAdapter, InvalidReleaseResponse, REPOSITORY, UpdateNetworkError,
     is_release_url_for_tag,
 )
+from .utils.system import AutoStart
 from .version import BuildVersion, is_newer_version, normalize_version
 
 
@@ -57,7 +58,7 @@ class DesktopApplication:
     def __init__(self, home=None, config_file=None, database_file=None,
                  crawler_factory=None, notification_factory=NotificationService, clock=None,
                  browser_adapter=None, build_version=None, update_adapter=None,
-                 credential_store=None):
+                 credential_store=None, autostart_adapter=None):
         paths.configured_mode()  # 即使显式 home 优先，也不能静默忽略非法模式配置。
         selected = paths.paths_for_home(home) if home is not None else paths.select_data_paths()
         self.home = selected.home
@@ -83,9 +84,14 @@ class DesktopApplication:
         self._credential_store = credential_store or WindowsCredentialStore(
             namespace_for_config(self.config_file))
         self._known_secrets = set()
+        self._autostart_adapter = autostart_adapter or AutoStart
         self._state_lock = threading.Lock()
         self._stop_event = threading.Event()
         self._running = False
+        self._monitoring = False
+        self._single_pending = None
+        self._monitor_thread = None
+        self._monitor_stop_event = None
 
     def version_info(self):
         """窗口、关于、更新检查和打包共用的只读版本身份。"""
@@ -721,8 +727,14 @@ class DesktopApplication:
             raise TypeError("run_once 需要 snapshot() 创建的运行配置快照")
         self._require_writable_data()
         with self._state_lock:
-            if self._running:
-                raise RuntimeError("已有采集任务正在运行")
+            pending_other_single = (self._single_pending is not None and
+                                    self._single_pending is not stop_event)
+            active_other_monitor = (self._monitoring and
+                                    self._monitor_stop_event is not stop_event)
+            if self._running or pending_other_single or active_other_monitor:
+                raise RuntimeError("已有采集或监控任务正在运行")
+            if self._single_pending is stop_event:
+                self._single_pending = None
             self._running = True
             # GUI 在启动请求时创建令牌；即使用户在线程进入本方法前停止，
             # 该令牌也不会被新 Event 覆盖。无令牌的独立运行仍可在 idle stop 后开始。
@@ -813,9 +825,293 @@ class DesktopApplication:
             with self._state_lock:
                 self._running = False
 
+    def autostart_status(self):
+        """读取当前用户的真实专用设置；普通配置中的旧布尔值不是事实源。"""
+        try:
+            value = self._autostart_adapter.read()
+        except Exception as error:
+            return {
+                "ok": False, "state_known": False, "enabled": None,
+                "error_code": "AUTOSTART_READ_FAILED",
+                "message": f"无法读取 Windows 实际自启动状态：{error}",
+            }
+        enabled = value is not None
+        return {
+            "ok": True, "state_known": True, "enabled": enabled,
+            "message": "当前 Windows 用户已启用 BidMonitor 自启动" if enabled
+                       else "当前 Windows 用户未启用 BidMonitor 自启动",
+        }
+
+    def set_autostart(self, enabled, user_initiated=False):
+        """只有显式用户操作才写设置；失败时恢复专用值并返回真实读回状态。"""
+        enabled = bool(enabled)
+        if user_initiated is not True:
+            result = self.autostart_status()
+            result["rolled_back"] = False
+            if result["state_known"]:
+                result.update({
+                    "ok": False, "error_code": "USER_ACTION_REQUIRED",
+                    "message": "只有用户主动操作才能修改 Windows 自启动设置",
+                })
+            return result
+        try:
+            before = self._autostart_adapter.read()
+        except Exception as error:
+            return {
+                "ok": False, "state_known": False, "enabled": None,
+                "error_code": "AUTOSTART_READ_FAILED", "rolled_back": False,
+                "message": f"无法读取 Windows 实际自启动状态，未修改设置：{error}",
+            }
+        previous_enabled = before is not None
+        if previous_enabled == enabled:
+            return {
+                "ok": True, "state_known": True, "enabled": enabled,
+                "rolled_back": False,
+                "message": "当前 Windows 用户已启用 BidMonitor 自启动" if enabled
+                           else "当前 Windows 用户未启用 BidMonitor 自启动",
+            }
+        try:
+            self._autostart_adapter.set_enabled(enabled)
+            actual = self._autostart_adapter.read()
+            if (actual is not None) != enabled:
+                raise RuntimeError("设置后的实际状态与请求不一致")
+            return {
+                "ok": True, "state_known": True, "enabled": enabled,
+                "rolled_back": False,
+                "message": "已启用当前 Windows 用户的 BidMonitor 自启动" if enabled
+                           else "已禁用当前 Windows 用户的 BidMonitor 自启动",
+            }
+        except Exception as error:
+            rollback_error = None
+            actual = None
+            state_known = False
+            try:
+                self._autostart_adapter.restore(before)
+                actual = self._autostart_adapter.read()
+                state_known = True
+            except Exception as restore_error:
+                rollback_error = restore_error
+                try:
+                    actual = self._autostart_adapter.read()
+                    state_known = True
+                except Exception:
+                    pass
+            rolled_back = state_known and actual == before
+            message = f"Windows 自启动设置失败：{error}。"
+            message += ("已恢复操作前的 BidMonitor 专用设置。" if rolled_back else
+                        "原设置恢复失败，请检查 Windows 实际状态后重试。")
+            if rollback_error is not None:
+                message += f"恢复错误：{rollback_error}"
+            return {
+                "ok": False, "state_known": state_known,
+                "enabled": (actual is not None) if state_known else None,
+                "error_code": "AUTOSTART_UPDATE_FAILED", "rolled_back": rolled_back,
+                "message": message,
+            }
+
+    @staticmethod
+    def _runtime_failure(error, stop_event, monitoring=False):
+        operation = "监控" if monitoring else "检索"
+        return {
+            "new_count": 0, "failed_sites": [], "total_crawlers": 0,
+            "error_code": "MONITOR_RUNTIME_ERROR" if monitoring else "RUN_RUNTIME_ERROR",
+            "source_error": f"{operation}异常终止：{error}",
+            "stopped": stop_event.is_set(),
+        }
+
+    def start_single_run(self, snapshot, progress_callback=None, log_callback=None,
+                         result_callback=None, finished_callback=None):
+        """异步单次运行也在创建线程前登记，关闭窗口不会遇到假空闲竞态。"""
+        if not isinstance(snapshot, RunSnapshot):
+            raise TypeError("start_single_run 需要 snapshot() 创建的运行配置快照")
+        with self._state_lock:
+            if self._monitoring or self._running or self._single_pending is not None:
+                raise RuntimeError("已有采集或监控任务正在运行")
+            stop_event = threading.Event()
+            self._single_pending = stop_event
+            self._stop_event = stop_event
+            worker = threading.Thread(
+                target=self._single_run_loop,
+                args=(snapshot, stop_event, progress_callback, log_callback,
+                      result_callback, finished_callback),
+                daemon=True,
+                name="BidMonitorSingleRun",
+            )
+            worker.start()
+
+    def _single_run_loop(self, snapshot, stop_event, progress_callback, log_callback,
+                         result_callback, finished_callback):
+        try:
+            try:
+                result = self.run_once(
+                    snapshot,
+                    progress_callback=progress_callback,
+                    log_callback=log_callback,
+                    stop_event=stop_event,
+                )
+            except Exception as error:
+                result = self._runtime_failure(error, stop_event)
+            if result_callback is not None:
+                result_callback(result)
+        finally:
+            with self._state_lock:
+                if self._single_pending is stop_event:
+                    self._single_pending = None
+            if finished_callback is not None:
+                finished_callback()
+
+    def start_monitoring(self, snapshot, progress_callback=None, log_callback=None,
+                         result_callback=None, finished_callback=None):
+        """启动持续监控；等待下一轮期间仍保持可查询、可停止的运行状态。"""
+        if not isinstance(snapshot, RunSnapshot):
+            raise TypeError("start_monitoring 需要 snapshot() 创建的运行配置快照")
+        with self._state_lock:
+            if self._monitoring or self._running or self._single_pending is not None:
+                raise RuntimeError("已有采集或监控任务正在运行")
+            stop_event = threading.Event()
+            self._monitoring = True
+            self._stop_event = stop_event
+            self._monitor_stop_event = stop_event
+            worker = threading.Thread(
+                target=self._monitoring_loop,
+                args=(snapshot, stop_event, progress_callback, log_callback,
+                      result_callback, finished_callback),
+                daemon=True,
+                name="BidMonitorMonitoring",
+            )
+            self._monitor_thread = worker
+            worker.start()
+
+    def _monitoring_loop(self, snapshot, stop_event, progress_callback, log_callback,
+                         result_callback, finished_callback):
+        try:
+            while not stop_event.is_set():
+                try:
+                    result = self.run_once(
+                        snapshot,
+                        progress_callback=progress_callback,
+                        log_callback=log_callback,
+                        stop_event=stop_event,
+                    )
+                except Exception as error:
+                    result = self._runtime_failure(error, stop_event, monitoring=True)
+                    if result_callback is not None:
+                        result_callback(result)
+                    break
+                if result_callback is not None:
+                    result_callback(result)
+                if result.get("source_error"):
+                    break
+                if stop_event.wait(snapshot.interval * 60):
+                    break
+        finally:
+            with self._state_lock:
+                self._monitoring = False
+                self._monitor_thread = None
+            if finished_callback is not None:
+                finished_callback()
+
+    def lifecycle_status(self):
+        """返回关闭决策所需的实际运行状态；空闲与持续监控严格区分。"""
+        preference_error = ""
+        try:
+            # 周期状态查询只读普通偏好；不得因 #7 的引用而访问 Windows 凭据管理器。
+            config = self._load_raw_config()
+        except Exception as error:
+            # 配置记忆损坏不能阻止用户关闭窗口；本次活动中关闭重新询问。
+            config = {}
+            preference_error = str(error)
+        if "remember_close_action" in config:
+            close_action = config.get("close_action")
+            remembered = (bool(config.get("remember_close_action")) and
+                          close_action in ("tray", "exit"))
+        elif "minimize_to_tray" in config:
+            # 旧版显式托盘偏好只映射到“监控中”的选择；空闲退出仍遵循新规格。
+            close_action = "tray" if bool(config.get("minimize_to_tray")) else "exit"
+            remembered = True
+        else:
+            close_action = None
+            remembered = False
+        with self._state_lock:
+            state = ("running" if self._running or self._single_pending is not None else
+                     "monitoring" if self._monitoring else "idle")
+        return {
+            "state": state, "busy": state != "idle",
+            "close_action": close_action if remembered else None,
+            "close_action_remembered": remembered,
+            "close_preference_error": preference_error,
+        }
+
+    def _remember_close_choice(self, result, action, remember):
+        result["remembered"] = False
+        if not remember:
+            return result
+        try:
+            config = self.load_config()
+            config["close_action"] = action
+            config["remember_close_action"] = True
+            self.save_config(config)
+            result["remembered"] = True
+        except Exception as error:
+            result["warning"] = f"关闭选择已执行，但记忆保存失败：{error}"
+        return result
+
+    def clear_close_preference(self):
+        """用户主动清除记忆；不影响其他配置或 Windows 自启动。"""
+        config = self.load_config()
+        config["close_action"] = None
+        config["remember_close_action"] = False
+        self.save_config(config)
+        return {"ok": True, "message": "已清除关闭选择记忆；监控中关闭时将重新询问"}
+
+    def request_close(self, action=None, remember=False, tray_adapter=None):
+        """处理关闭决策；空闲时始终停止并退出，不沿用托盘偏好。"""
+        if action not in (None, "tray", "exit"):
+            raise ValueError("关闭选择必须是 tray 或 exit")
+        status = self.lifecycle_status()
+        if not status["busy"]:
+            self.stop()
+            result = {"action": "exit", "message": "已退出"}
+            if action is not None:
+                # 用户在对话框停留期间任务可能结束；退出仍应保存其显式记忆。
+                return self._remember_close_choice(result, action, remember)
+            return result
+        if action is None and status["close_action_remembered"]:
+            action = status["close_action"]
+        if action == "exit":
+            self.stop()
+            return self._remember_close_choice(
+                {"action": "exit", "message": "监控已停止，应用退出"}, action, remember)
+        if action == "tray":
+            adapter = tray_adapter
+            if adapter is None:
+                return {
+                    "action": "error", "error_code": "TRAY_UNAVAILABLE",
+                    "message": "系统托盘不可用；窗口仍保持打开，监控未转入后台。",
+                }
+            try:
+                started = adapter.start()
+            except Exception as error:
+                return {
+                    "action": "error", "error_code": "TRAY_UNAVAILABLE",
+                    "message": f"系统托盘启动失败：{error}；窗口仍保持打开，监控未转入后台。",
+                }
+            if started is not True:
+                return {
+                    "action": "error", "error_code": "TRAY_UNAVAILABLE",
+                    "message": "系统托盘不可用；窗口仍保持打开，监控未转入后台。",
+                }
+            return self._remember_close_choice(
+                {"action": "background", "message": "监控已在系统托盘中继续运行"},
+                action, remember,
+            )
+        return {"action": "ask", "message": "监控正在运行，请选择后台运行或停止并退出"}
+
     def stop(self):
         with self._state_lock:
             self._stop_event.set()
+            if self._monitor_stop_event is not None:
+                self._monitor_stop_event.set()
 
     def _history(self):
         return History(
