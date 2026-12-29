@@ -63,7 +63,6 @@ def initial_config(keyword):
         "wechat_enabled": False,
         "voice_enabled": False,
         "ai": {"enable": False, "base_url": "", "api_key": "", "model": ""},
-        "minimize_to_tray": False,
     }
 
 
@@ -344,6 +343,16 @@ def run_core_flow(args, evidence):
             environment, variables = isolated_environment(private)
             evidence["environment_allowlist"] = variables
             evidence["isolation_strategy"] = "allowlisted_environment_and_absolute_isolated_paths"
+            dependency_output = run_application(
+                executable, ["--tray-dependencies"], environment, cwd, evidence, args.timeout,
+            )
+            try:
+                dependencies = json.loads(dependency_output.strip())
+            except json.JSONDecodeError as error:
+                raise AcceptanceError("构建后托盘依赖诊断没有返回 JSON") from error
+            if not all(dependencies.get(key) is True for key in ("pystray", "pillow", "importable")):
+                raise AcceptanceError(f"构建后托盘依赖实际导入失败：{dependencies}")
+            evidence["tray_dependencies"] = dependencies
             config_file = private / "user_config.json"
             evidence["resolved_home"] = str(private.resolve())
             evidence["resolved_config"] = str(config_file.resolve())

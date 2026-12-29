@@ -6,6 +6,7 @@ on:
       - desktop
       - integration/desktop-1.8.0
       - issue/3-windows-portable
+      - issue/13-tray-lifecycle
   pull_request: {}
   workflow_dispatch:
     inputs:

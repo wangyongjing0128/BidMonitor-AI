@@ -382,6 +382,17 @@ jobs:
           $evidence = Join-Path $env:GITHUB_WORKSPACE "artifacts\issue-5\scale-$env:SCALE"
           python -m apps.desktop.tests.windows_gui_smoke --scale $env:SCALE --evidence-dir $evidence --timeout 90
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Run real Windows tray, close and per-user autostart smoke
+        shell: pwsh
+        env:
+          SCALE: ${{ matrix.scale }}
+          PYTHONDONTWRITEBYTECODE: "1"
+        run: |
+          $ErrorActionPreference = "Stop"
+          $env:BIDMONITOR_DESKTOP_HOME = Join-Path $env:RUNNER_TEMP "bidmonitor-lifecycle-guard-$env:SCALE"
+          $evidence = Join-Path $env:GITHUB_WORKSPACE "artifacts\issue-13\scale-$env:SCALE"
+          python -m apps.desktop.tests.windows_lifecycle_smoke --scale $env:SCALE --evidence-dir $evidence --timeout 90
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Upload real DPI JSON and PNG evidence
         # 测试失败时 GUI 未运行，不上传空证据；原测试步骤仍使 run 失败。
         if: ${{ always() && steps.desktop_tests.conclusion == 'success' }}
@@ -393,3 +404,5 @@ jobs:
           path: |
             artifacts/issue-5/scale-${{ matrix.scale }}/*.json
             artifacts/issue-5/scale-${{ matrix.scale }}/*.png
+            artifacts/issue-13/scale-${{ matrix.scale }}/*.json
+            artifacts/issue-13/scale-${{ matrix.scale }}/*.png

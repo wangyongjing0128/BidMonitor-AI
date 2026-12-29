@@ -2,6 +2,7 @@
 GUI界面模块 V3 - 支持多邮箱配置
 """
 import os
+import queue
 import threading
 import tkinter as tk
 from tkinter import ttk, messagebox, scrolledtext, simpledialog, colorchooser, filedialog
@@ -18,7 +19,7 @@ from .application import DesktopApplication
 from .monitor_core import get_all_crawlers
 from .notifier.wechat import WeChatNotifier
 from .notifier.voice import VoiceNotifier
-from .utils.system import AutoStart, SystemTray, TRAY_AVAILABLE
+from .utils.system import SystemTray
 
 # 邮箱服务商配置
 EMAIL_PROVIDERS = {
@@ -1257,6 +1258,60 @@ class ThemeConfigDialog(tk.Toplevel):
         }
         self.destroy()
 
+class CloseDialog(tk.Toplevel):
+    """监控中关闭的三选一对话框；选择只在用户点击按钮后返回。"""
+
+    def __init__(self, parent):
+        super().__init__(parent)
+        self.title("关闭窗口")
+        self.geometry("480x360")
+        self.minsize(440, 320)
+        self.resizable(True, True)
+        self.transient(parent)
+        self.result = None
+        self.remember_var = tk.BooleanVar(value=False)
+
+        body = ttk.Frame(self, padding=20)
+        body.pack(fill=tk.BOTH, expand=True)
+        ttk.Label(
+            body,
+            text="监控正在运行。请选择转到系统托盘继续监控，或停止监控并退出。",
+            wraplength=420,
+            justify=tk.LEFT,
+        ).pack(fill=tk.X, pady=(0, 12))
+        ttk.Label(
+            body,
+            text="托盘不可用时会明确提示，窗口不会隐藏；取消则继续显示本窗口。",
+            wraplength=420,
+            justify=tk.LEFT,
+        ).pack(fill=tk.X, pady=(0, 12))
+        ttk.Checkbutton(
+            body, text="记住本次关闭选择", variable=self.remember_var,
+        ).pack(anchor=tk.W, pady=(0, 12))
+        ttk.Button(
+            body, text="后台到托盘", command=lambda: self._choose("tray"),
+        ).pack(fill=tk.X, pady=4)
+        ttk.Button(
+            body, text="停止并退出", command=lambda: self._choose("exit"),
+        ).pack(fill=tk.X, pady=4)
+        ttk.Button(body, text="取消", command=self._cancel).pack(fill=tk.X, pady=4)
+        self.protocol("WM_DELETE_WINDOW", self._cancel)
+        self.grab_set()
+        self.focus_set()
+
+    def _choose(self, action):
+        self.result = {"action": action, "remember": self.remember_var.get()}
+        self.destroy()
+
+    def _cancel(self):
+        self.result = None
+        self.destroy()
+
+    def show(self):
+        self.wait_window()
+        return self.result
+
+
 class MonitorGUI:
     """招投标监控系统GUI - V3 多邮箱支持"""
     
@@ -1265,7 +1320,7 @@ class MonitorGUI:
     DEFAULT_MUST_CONTAIN = "无人机"
     DEFAULT_INTERVAL = 20
     
-    def __init__(self, application=None):
+    def __init__(self, application=None, tray_adapter=None):
         self.application = application or DesktopApplication()
         self.CONFIG_FILE = self.application.config_file
         self.LOG_FILE = self.application.log_file
@@ -1374,13 +1429,13 @@ class MonitorGUI:
         self.root.configure(bg=BG_DARK)
         
         # 状态变量
-        self.is_running = False
-        self.monitor_thread = None
-        self.stop_event = threading.Event()
+        self._stop_requested = False
+        self._closing = False
+        self._background = False
         
-        # 日志队列 (用于线程安全的日志显示)
-        import queue
+        # 日志与 UI 回调队列 (用于线程安全的显示)
         self.log_queue = queue.Queue()
+        self.ui_queue = queue.Queue()
         
         # 邮箱列表 (默认空，需用户配置)
         self.email_configs: List[Dict] = []
@@ -1412,8 +1467,8 @@ class MonitorGUI:
         }
         
         # 系统配置
+        # 自启动以 Windows 当前用户的专用值为准；配置只保留兼容快照。
         self.auto_start_enabled = False
-        self.minimize_to_tray = True
         
         # 网站配置 - 默认启用所有内置网站
         self.enabled_sites = [
@@ -1437,14 +1492,12 @@ class MonitorGUI:
         self.notify_wechat = True
         self.notify_voice = True
         
-        # 系统托盘
-        self.tray = None
-        if TRAY_AVAILABLE:
-            self.tray = SystemTray(
-                app_name="招标监控",
-                on_show=self._show_window,
-                on_quit=self._quit_app
-            )
+        # 托盘回调切回 Tk 主线程；业务关闭/停止仍由桌面 Module 决策。
+        self.tray = tray_adapter or SystemTray(app_name="招标监控")
+        self.tray.set_callbacks(
+            on_show=lambda: self._post_to_ui(self._show_window),
+            on_quit=lambda: self._post_to_ui(self._quit_app),
+        )
         
         # 初始化日志文件
         self._init_log_file()
@@ -1457,6 +1510,8 @@ class MonitorGUI:
         
         # 加载配置
         self._load_config()
+        self._sync_autostart_from_system()
+        self._update_close_preference()
         self._refresh_source_status()
         
         # 设置窗口关闭事件
@@ -1501,8 +1556,8 @@ class MonitorGUI:
             def emit(self, record):
                 try:
                     msg = self.format(record)
-                    # 使用 after 确保线程安全
-                    self.gui.root.after(0, lambda m=msg: self.gui.log(m))
+                    # 退出后不再触碰 Tk；其余时候由统一入口切回主线程。
+                    self.gui._post_to_ui(self.gui.log, msg)
                 except:
                     pass
         
@@ -1874,16 +1929,32 @@ class MonitorGUI:
         sys_frame = ttk.LabelFrame(main_frame, text="⚙️ 系统设置", padding="15")
         sys_frame.pack(fill=tk.X, pady=10)
         
-        # 开机自启动
+        # 开机自启动：只显示 Windows 当前用户实际状态。
         self.autostart_var = tk.BooleanVar(value=False)
-        ttk.Checkbutton(sys_frame, text="开机自动启动", variable=self.autostart_var, 
-                        command=self._toggle_autostart).pack(anchor=tk.W)
-        
-        # 最小化到托盘
-        self.tray_var = tk.BooleanVar(value=True)
-        ttk.Checkbutton(sys_frame, text="关闭时最小化到系统托盘 (后台运行)", variable=self.tray_var,
-                        command=self._toggle_tray).pack(anchor=tk.W)
-                        
+        ttk.Checkbutton(
+            sys_frame, text="开机自动启动", variable=self.autostart_var,
+            command=self._toggle_autostart,
+        ).pack(anchor=tk.W)
+        self.autostart_status_var = tk.StringVar(value="正在读取 Windows 实际状态…")
+        ttk.Label(
+            sys_frame, textvariable=self.autostart_status_var,
+            wraplength=600, foreground="#666666",
+        ).pack(anchor=tk.W, pady=(2, 8))
+
+        self.close_preference_var = tk.StringVar(value="监控中关闭窗口：每次询问")
+        ttk.Label(
+            sys_frame, textvariable=self.close_preference_var,
+            wraplength=600,
+        ).pack(anchor=tk.W)
+        ttk.Button(
+            sys_frame, text="清除关闭选择记忆", command=self._clear_close_preference,
+        ).pack(anchor=tk.W, pady=(4, 4))
+        self.lifecycle_message_var = tk.StringVar(value="")
+        ttk.Label(
+            sys_frame, textvariable=self.lifecycle_message_var,
+            wraplength=600, foreground="#b42318",
+        ).pack(anchor=tk.W, pady=(2, 4))
+
         # 主题设置
         ttk.Button(sys_frame, text="🎨 主题设置", command=self._configure_theme).pack(anchor=tk.W, pady=(5, 0))
         
@@ -2055,8 +2126,10 @@ class MonitorGUI:
         
         # 更新时钟
         def update_clock():
+            if self._closing:
+                return
             self.clock_var.set(datetime.now().strftime("TIME: %Y-%m-%d %H:%M:%S"))
-            self.root.after(1000, update_clock)
+            self._clock_after = self.root.after(1000, update_clock)
         update_clock()
         
         # 中间分隔符
@@ -2126,6 +2199,18 @@ class MonitorGUI:
     
     def _process_log_queue(self):
         """处理日志队列，在主线程中显示日志"""
+        if self._closing:
+            return
+        try:
+            while True:
+                callback, args = self.ui_queue.get_nowait()
+                if not self._closing:
+                    callback(*args)
+        except queue.Empty:
+            pass
+        except Exception:
+            # 单个界面回调异常不能中止日志队列或停止后续生命周期通知。
+            pass
         try:
             while True:
                 try:
@@ -2161,8 +2246,8 @@ class MonitorGUI:
                     break
         except:
             pass
-        # 每100ms检查一次队列
-        self.root.after(100, self._process_log_queue)
+        # 每100ms检查一次队列；退出时由 _quit_app 明确取消。
+        self._queue_after = self.root.after(100, self._process_log_queue)
     
     def _update_email_listbox(self):
         self.email_listbox.delete(0, tk.END)
@@ -2499,22 +2584,38 @@ class MonitorGUI:
             self._update_notify_status()
             self.log("语音电话配置已保存")
     
+    def _sync_autostart_from_system(self):
+        status = self.application.autostart_status()
+        if status["state_known"]:
+            self.auto_start_enabled = status["enabled"]
+            self.autostart_var.set(status["enabled"])
+        self.autostart_status_var.set(status["message"])
+        if not status["ok"]:
+            self.log(f"❌ {status['message']}")
+        return status
+
     def _toggle_autostart(self):
-        """切换开机自启动"""
-        enabled = self.autostart_var.get()
-        self.auto_start_enabled = enabled
-        if enabled:
-            if AutoStart.enable():
-                self.log("✅ 已启用开机自启动")
-            else:
-                self.log("❌ 启用开机自启动失败")
-                self.autostart_var.set(False)
+        """仅在用户点击后修改；失败按真实读回值恢复复选框并提示。"""
+        requested = self.autostart_var.get()
+        previous = self.auto_start_enabled
+        try:
+            result = self.application.set_autostart(requested, user_initiated=True)
+        except Exception as error:
+            result = {
+                "ok": False, "state_known": False, "enabled": None,
+                "message": f"Windows 自启动操作异常，复选框已恢复；请检查实际状态：{error}",
+            }
+        actual = result["enabled"] if result["state_known"] else previous
+        self.auto_start_enabled = actual
+        self.autostart_var.set(actual)
+        self.autostart_status_var.set(result["message"])
+        if result["ok"]:
+            self.log(f"✅ {result['message']}")
+            self.lifecycle_message_var.set("")
         else:
-            if AutoStart.disable():
-                self.log("✅ 已禁用开机自启动")
-            else:
-                self.log("❌ 禁用开机自启动失败")
-        self._save_config()
+            self.log(f"❌ {result['message']}")
+            self.lifecycle_message_var.set(result["message"])
+            messagebox.showerror("开机自启动未更改", result["message"], parent=self.root)
     
     def _show_about_dialog(self):
         """显示关于对话框"""
@@ -2611,14 +2712,31 @@ class MonitorGUI:
             "该功能将在后续版本中完善。"
         )
     
-    def _toggle_tray(self):
-        """切换最小化到托盘"""
-        self.minimize_to_tray = self.tray_var.get()
-        self._save_config()
-        if self.minimize_to_tray:
-            self.log("✅ 关闭窗口将最小化到托盘")
+    def _update_close_preference(self):
+        status = self.application.lifecycle_status()
+        if not status["close_action_remembered"]:
+            message = "监控中关闭窗口：每次询问"
+        elif status["close_action"] == "tray":
+            message = "已记住：监控中关闭窗口转到系统托盘"
         else:
-            self.log("⚠️ 关闭窗口将直接退出程序")
+            message = "已记住：监控中关闭窗口停止并退出"
+        self.close_preference_var.set(message)
+        if status.get("close_preference_error"):
+            self.lifecycle_message_var.set(
+                "关闭选择记忆读取失败；本次监控中关闭将重新询问：" +
+                status["close_preference_error"])
+
+    def _clear_close_preference(self):
+        try:
+            result = self.application.clear_close_preference()
+        except Exception as error:
+            message = f"清除关闭选择记忆失败：{error}"
+            self.lifecycle_message_var.set(message)
+            messagebox.showerror("关闭选择记忆", message, parent=self.root)
+            return
+        self._update_close_preference()
+        self.lifecycle_message_var.set("")
+        self.log(result["message"])
     
     def _check_chrome_installed(self) -> bool:
         """兼容旧界面调用；真实检测由桌面 Module 的系统 Chrome Adapter 完成。"""
@@ -2943,8 +3061,6 @@ class MonitorGUI:
                 self.sms_config = config.get('sms_config', self.sms_config)
                 self.wechat_config = config.get('wechat_config', self.wechat_config)
                 self.voice_config = config.get('voice_config', self.voice_config)
-                self.auto_start_enabled = config.get('auto_start', False)
-                self.minimize_to_tray = config.get('minimize_to_tray', True)
                 # 默认启用所有内置网站
                 from apps.desktop.bidmonitor_desktop.monitor_core import get_default_sites
                 all_site_keys = list(get_default_sites().keys())
@@ -2983,11 +3099,6 @@ class MonitorGUI:
                     self.wechat_enabled.set(config.get('wechat_enabled', True))
                 if hasattr(self, 'voice_enabled'):
                     self.voice_enabled.set(config.get('voice_enabled', False))
-                # 同步UI复选框
-                if hasattr(self, 'autostart_var'):
-                    self.autostart_var.set(self.auto_start_enabled)
-                if hasattr(self, 'tray_var'):
-                    self.tray_var.set(self.minimize_to_tray)
                 # 更新通知状态
                 self._update_notify_status()
                 # 更新联系人列表
@@ -2998,6 +3109,7 @@ class MonitorGUI:
                 self.log(f"加载配置失败: {e}")
     
     def _save_config(self):
+        lifecycle = self.application.lifecycle_status()
         config = {
             'keywords': self.keywords_var.get(),
             'exclude': self.exclude_var.get(),
@@ -3007,8 +3119,8 @@ class MonitorGUI:
             'sms_config': self.sms_config,
             'wechat_config': self.wechat_config,
             'voice_config': self.voice_config,
-            'auto_start': self.auto_start_enabled,
-            'minimize_to_tray': self.minimize_to_tray,
+            'close_action': lifecycle['close_action'],
+            'remember_close_action': lifecycle['close_action_remembered'],
             'enabled_sites': self.enabled_sites,
             'custom_sites': self.custom_sites,
             'email_enabled': self.email_enabled.get() if hasattr(self, 'email_enabled') else True,
@@ -3157,15 +3269,19 @@ class MonitorGUI:
         self.log("本次使用启动时的配置；修改规则、来源或通知设置后，请停止并重新启动。")
 
     def _finish_monitor(self):
-        self.is_running = False
         self.once_btn.config(state=tk.NORMAL)
         self.start_btn.config(state=tk.NORMAL)
         self.stop_btn.config(state=tk.DISABLED)
-        if self.stop_event.is_set():
+        if self._stop_requested:
             self.status_var.set("已停止")
 
+    def _post_to_ui(self, callback, *args):
+        """工作线程只写队列；Tk createcommand/after 只能由主线程执行。"""
+        if not self._closing:
+            self.ui_queue.put((callback, args))
+
     def _start_monitor(self):
-        if self.monitor_thread and self.monitor_thread.is_alive():
+        if self.application.lifecycle_status()["busy"]:
             return
         if not self._validate_input():
             return
@@ -3177,28 +3293,38 @@ class MonitorGUI:
             self._show_run_configuration_error(configuration_error['source_error'])
             self.queue_log(f"检索未执行：{configuration_error['source_error']}")
             return
-        self.is_running = True
-        self.stop_event = threading.Event()
+        self._stop_requested = False
         self.start_btn.config(state=tk.DISABLED)
         self.stop_btn.config(state=tk.NORMAL)
         self.once_btn.config(state=tk.DISABLED)
         self.log("开始监控...")
         self.status_var.set("监控中...")
-        self.monitor_thread = threading.Thread(target=self._monitor_loop, daemon=True)
-        self.monitor_thread.start()
-    
+        try:
+            self.application.start_monitoring(
+                self.run_config,
+                progress_callback=self._report_progress,
+                log_callback=self.queue_log,
+                result_callback=self._handle_run_result,
+                finished_callback=self._monitor_finished,
+            )
+        except Exception as error:
+            self._finish_monitor()
+            messagebox.showerror("监控未启动", str(error), parent=self.root)
+
+    def _monitor_finished(self):
+        self._post_to_ui(self._finish_monitor)
+
     def _stop_monitor(self):
-        self.is_running = False
+        self._stop_requested = True
         self.application.stop()
-        self.stop_event.set()
         self.start_btn.config(state=tk.DISABLED)
         self.stop_btn.config(state=tk.DISABLED)
         self.once_btn.config(state=tk.DISABLED)
         self.log("⏹️ 用户已手动停止检索/监控")
         self.status_var.set("正在停止，等待当前请求结束...")
-    
+
     def _crawl_once(self):
-        if self.monitor_thread and self.monitor_thread.is_alive():
+        if self.application.lifecycle_status()["busy"]:
             return
         if not self._validate_input():
             return
@@ -3210,52 +3336,28 @@ class MonitorGUI:
             self._show_run_configuration_error(configuration_error['source_error'])
             self.queue_log(f"检索未执行：{configuration_error['source_error']}")
             return
-        # 清除停止标志，确保可以正常执行
-        self.stop_event = threading.Event()
-        # 禁用按钮防止重复点击
+        self._stop_requested = False
         self.once_btn.config(state=tk.DISABLED)
         self.start_btn.config(state=tk.DISABLED)
         self.stop_btn.config(state=tk.NORMAL)
         self.log("开始立即检索...")
-        self.monitor_thread = threading.Thread(target=self._do_crawl_with_cleanup, daemon=True)
-        self.monitor_thread.start()
-    
-    def _do_crawl_with_cleanup(self):
-        """执行爬取并在结束后恢复按钮状态"""
+        self.status_var.set("🔄 正在准备采集...")
         try:
-            self._do_crawl()
-        finally:
-            # 恢复按钮状态
-            self.root.after(0, self._finish_monitor)
-    
-    def _monitor_loop(self):
-        try:
-            while self.is_running and not self.stop_event.is_set():
-                self._do_crawl()
-                if self.is_running and not self.stop_event.is_set():
-                    interval = self.run_config.interval * 60
-                    next_time = datetime.now() + timedelta(seconds=interval)
-                    self._countdown_to_next(interval, next_time)
-        finally:
-            self.root.after(0, self._finish_monitor)
-    
-    def _countdown_to_next(self, total_seconds, next_time):
-        """倒计时到下次检索"""
-        remaining = total_seconds
-        while remaining > 0 and self.is_running and not self.stop_event.is_set():
-            minutes, seconds = divmod(remaining, 60)
-            next_str = next_time.strftime('%H:%M:%S')
-            self.root.after(0, lambda m=minutes, s=seconds, n=next_str: 
-                self.status_var.set(f"⏳ 下次检索: {n} (剩余 {m}分{s}秒)")
+            self.application.start_single_run(
+                self.run_config,
+                progress_callback=self._report_progress,
+                log_callback=self.queue_log,
+                result_callback=self._handle_run_result,
+                finished_callback=self._monitor_finished,
             )
-            self.stop_event.wait(1)
-            remaining -= 1
-    
+        except Exception as error:
+            self._finish_monitor()
+            messagebox.showerror("检索未启动", str(error), parent=self.root)
 
 
     def _clear_history(self):
         """清除历史数据"""
-        if self.monitor_thread and self.monitor_thread.is_alive():
+        if self.application.lifecycle_status()["busy"]:
             messagebox.showinfo("提示", "请先停止检索，等待当前任务结束后再清空历史。")
             return
         if messagebox.askyesno("确认", "确定要清除所有历史数据吗？\n清除后，下次检索将重新抓取所有信息并发送通知。"):
@@ -3267,89 +3369,167 @@ class MonitorGUI:
                 self.log(f"清除失败: {e}")
                 messagebox.showerror("错误", f"清除失败: {e}")
 
-    def _do_crawl(self):
-        try:
-            if self.stop_event.is_set():
-                self.queue_log("检索已取消")
-                return
+    def _report_progress(self, current, total, site_name):
+        self._post_to_ui(
+            lambda c=current, t=total, n=site_name: self.status_var.set(
+                f"🔍 正在检索 ({c}/{t}) - {n}"))
 
-            config = self.run_config.config()
-            use_selenium = config['use_selenium']
-            self.queue_log(f"[配置] Selenium模式: {'✅ 启用' if use_selenium else '❌ 禁用'}")
-            if config.get('ai', {}).get('enable'):
-                self.queue_log("[配置] AI智能过滤: ✅ 启用")
-            self.root.after(0, lambda: self.status_var.set("🔄 正在准备采集..."))
-
-            def progress_callback(current, total, site_name):
-                self.root.after(0, lambda c=current, t=total, n=site_name:
-                    self.status_var.set(f"🔍 正在检索 ({c}/{t}) - {n}")
-                )
-
-            result = self.application.run_once(
-                self.run_config,
-                progress_callback=progress_callback,
-                log_callback=self.queue_log,
-                stop_event=self.stop_event,
-            )
-            new_count = result.get('new_count', 0)
-            self.root.after(0, self._refresh_source_status)
-            if result.get('source_error'):
-                self.is_running = False
-                self.queue_log(f"检索未执行：{result['source_error']}")
-                if result.get('error_code') in ('NO_VALID_SOURCES', 'BROWSER_UNAVAILABLE'):
-                    self.root.after(0, lambda m=result['source_error']: self._show_run_configuration_error(m))
-                else:
-                    self.root.after(0, lambda: self.status_var.set(
-                        "来源加载失败：请查看网站源状态；修正后可直接重试"))
-                return
-            if result.get('stopped'):
-                self.queue_log(f"检索已停止，已保存 {new_count} 条新信息，待下次运行通知")
-                return
-
-            self.queue_log(f"检索完成，发现 {new_count} 条新信息")
-            if result.get('failed_sites'):
-                self.root.after(0, lambda: self.status_var.set(
-                    f"⚠️ 来源失败或部分采集 | 发现 {new_count} 条新信息；请查看网站源状态"
-                ))
+    def _handle_run_result(self, result):
+        """单次与持续监控共用同一 Module 结果的界面呈现。"""
+        if self._closing:
+            return
+        new_count = result.get('new_count', 0)
+        self._post_to_ui(self._refresh_source_status)
+        if result.get('source_error'):
+            self.queue_log(f"检索未执行：{result['source_error']}")
+            if result.get('error_code') in ('NO_VALID_SOURCES', 'BROWSER_UNAVAILABLE'):
+                self._post_to_ui(self._show_run_configuration_error, result['source_error'])
+            elif result.get('error_code') == 'RUN_RUNTIME_ERROR':
+                self._post_to_ui(lambda: self.status_var.set(
+                    "❌ 检索失败，请查看实时日志；修正后可直接重新检索"))
+            elif result.get('error_code') == 'MONITOR_RUNTIME_ERROR':
+                self._post_to_ui(lambda: self.status_var.set(
+                    "❌ 监控异常结束；请查看实时日志，修正后可直接重试"))
             else:
-                self.root.after(0, lambda: self.status_var.set(
-                    f"最后检索: {datetime.now().strftime('%H:%M')} | 发现 {new_count} 条新信息"
-                ))
-        except Exception as e:
-            self.queue_log(f"检索出错: {e}")
-            self.root.after(0, lambda: self.status_var.set(
-                "❌ 检索失败，请查看实时日志；修正后可直接重新检索"
+                self._post_to_ui(lambda: self.status_var.set(
+                    "来源加载失败：请查看网站源状态；修正后可直接重试"))
+            return
+        if result.get('stopped'):
+            self.queue_log(f"检索已停止，已保存 {new_count} 条新信息，待下次运行通知")
+            return
+        self.queue_log(f"检索完成，发现 {new_count} 条新信息")
+        if result.get('failed_sites'):
+            self._post_to_ui(lambda: self.status_var.set(
+                f"⚠️ 来源失败或部分采集 | 发现 {new_count} 条新信息；请查看网站源状态"
             ))
-    
-    def _on_close(self):
-        """窗口关闭事件处理"""
-        if self.minimize_to_tray and self.tray and TRAY_AVAILABLE:
-            # 最小化到托盘
-            self.root.withdraw()
-            if not hasattr(self, '_tray_started'):
-                self.tray.start()
-                self._tray_started = True
-            self.log("程序已最小化到系统托盘")
         else:
-            self._quit_app()
-    
+            self._post_to_ui(lambda: self.status_var.set(
+                f"最后检索: {datetime.now().strftime('%H:%M')} | 发现 {new_count} 条新信息"
+            ))
+        if self.application.lifecycle_status()["state"] == "monitoring":
+            interval = self.run_config.interval * 60
+            self._post_to_ui(
+                self._countdown_to_next, interval,
+                datetime.now() + timedelta(seconds=interval),
+            )
+
+    def _countdown_to_next(self, remaining, next_time):
+        """仅呈现 Module 的等待状态；是否运行始终由 Interface 判定。"""
+        if (self._closing or self._stop_requested or
+                self.application.lifecycle_status()["state"] != "monitoring"):
+            return
+        minutes, seconds = divmod(max(0, remaining), 60)
+        next_str = next_time.strftime("%H:%M:%S")
+        self.status_var.set(f"⏳ 下次检索: {next_str} (剩余 {minutes}分{seconds}秒)")
+        self._countdown_after = self.root.after(
+            1000, lambda: self._countdown_to_next(remaining - 1, next_time))
+
+    def _on_close(self):
+        """把关闭决策交给 Module；仅在后端真实启动后隐藏窗口。"""
+        if self._closing:
+            return
+        result = self.application.request_close(tray_adapter=self.tray)
+        if result["action"] == "ask":
+            choice = CloseDialog(self.root).show()
+            if choice is None:
+                return
+            result = self.application.request_close(
+                choice["action"], remember=choice["remember"], tray_adapter=self.tray)
+        self._apply_close_result(result)
+
+    def _apply_close_result(self, result):
+        if result.get("warning"):
+            self.log(f"⚠️ {result['warning']}")
+        if result["action"] == "exit":
+            self._quit_app(close_result=result)
+            return
+        if result["action"] == "background":
+            try:
+                self.root.withdraw()
+            except Exception as error:
+                self.tray.stop()
+                result = {
+                    "action": "error", "error_code": "WINDOW_HIDE_FAILED",
+                    "message": f"窗口无法隐藏，已停止托盘并保持监控窗口：{error}",
+                }
+            else:
+                self._background = True
+                self.status_var.set("后台运行；可通过系统托盘显示窗口或退出")
+                self.tray.update_title("招标监控 · 后台运行")
+                self._tray_watch_after = self.root.after(500, self._watch_tray)
+                self.log("程序已进入真实系统托盘后台；停止和退出仍可通过托盘操作")
+                self.lifecycle_message_var.set("")
+                if result.get("warning"):
+                    messagebox.showwarning("关闭选择未记住", result["warning"], parent=self.root)
+                return
+        if result.get("error_code"):
+            self._background = False
+            self.root.deiconify()
+            self.status_var.set("窗口保持打开；未转入后台")
+            self.lifecycle_message_var.set(result["message"])
+            self.log(f"❌ {result['message']}")
+            messagebox.showerror("无法转到系统托盘", result["message"], parent=self.root)
+
+    def _watch_tray(self):
+        """后台期持续核验后端；消失时恢复可见窗口，绝不保留假后台。"""
+        if (self._closing or not self._background or
+                getattr(self.tray, "stopping", False)):
+            return
+        if not getattr(self.tray, "running", False):
+            self._background = False
+            self.root.deiconify()
+            self.root.lift()
+            busy = self.application.lifecycle_status()["busy"]
+            message = "系统托盘后端已停止，窗口已恢复；不再显示为后台运行。"
+            self.status_var.set("监控中；托盘不可用，窗口已恢复" if busy else "已就绪；托盘已退出")
+            self.lifecycle_message_var.set(message)
+            self.log(f"❌ {message}")
+            messagebox.showerror("系统托盘已不可用", message, parent=self.root)
+            return
+        self._tray_watch_after = self.root.after(1000, self._watch_tray)
+
     def _show_window(self):
-        """显示窗口"""
+        """托盘“显示窗口”：保留监控状态，不将显示当成停止。"""
+        if self._closing:
+            return
+        self._background = False
+        callback = getattr(self, "_tray_watch_after", None)
+        if callback is not None:
+            try:
+                self.root.after_cancel(callback)
+            except (tk.TclError, RuntimeError):
+                pass
+        self.tray.stop()
         self.root.deiconify()
         self.root.lift()
         self.root.focus_force()
-    
-    def _quit_app(self):
-        """退出应用"""
+        busy = self.application.lifecycle_status()["busy"]
+        self.status_var.set("监控中..." if busy else "已就绪")
+        self._sync_autostart_from_system()
+        self._update_close_preference()
+
+    def _quit_app(self, close_result=None):
+        """真正退出：经 Module 停止任务，再停止托盘并销毁主循环。"""
+        if self._closing:
+            return
+        self._closing = True
+        if close_result is None:
+            close_result = self.application.request_close("exit", tray_adapter=self.tray)
+        self._stop_requested = True
         if self.tray:
             self.tray.stop()
-        self.is_running = False
-        self.application.stop()
-        self.stop_event.set()
+        for name in ("_clock_after", "_queue_after", "_tray_watch_after", "_countdown_after"):
+            callback = getattr(self, name, None)
+            if callback is not None:
+                try:
+                    self.root.after_cancel(callback)
+                except (tk.TclError, RuntimeError):
+                    pass
         self.root.destroy()
-    
+
     def run(self):
         self.root.mainloop()
+        return 0
 
 
 def main(application=None):

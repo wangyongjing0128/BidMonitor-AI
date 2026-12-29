@@ -1,6 +1,7 @@
 import contextlib
 import hashlib
 import io
+import json
 import logging
 import os
 import sys
@@ -311,6 +312,25 @@ class DesktopCliTest(unittest.TestCase):
             self.assertNotIn("Desktop/config/config.yaml", output.getvalue())
             self.assertIn("受控迁移", output.getvalue())
             self.assertFalse((root / "local-app-data").exists())
+
+    def test_tray_dependency_diagnostic_is_read_only_and_reports_failure(self):
+        for importable, expected in ((True, 0), (False, 3)):
+            with self.subTest(importable=importable):
+                output = io.StringIO()
+                diagnostic = {
+                    "pystray": importable, "pillow": True,
+                    "importable": importable,
+                }
+                with patch(
+                        "apps.desktop.bidmonitor_desktop.main.tray_dependency_diagnostics",
+                        return_value=diagnostic) as probe, patch(
+                        "apps.desktop.bidmonitor_desktop.main.DesktopApplication",
+                        side_effect=AssertionError("诊断不得创建应用或读取用户数据")),                         contextlib.redirect_stdout(output):
+                    status = main(["--tray-dependencies"])
+
+                self.assertEqual(expected, status)
+                self.assertEqual(diagnostic, json.loads(output.getvalue()))
+                probe.assert_called_once_with()
 
 
 if __name__ == "__main__":

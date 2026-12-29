@@ -51,6 +51,7 @@ def main(argv=None):
             "--specpath", str(spec),
             "--contents-directory", "_internal",
             "--paths", str(ROOT),
+            "--hidden-import", "pystray._win32",
             "--exclude-module", "apps.desktop.tests",
             "--exclude-module", "pytest",
             str(ENTRY),
