@@ -146,6 +146,29 @@ class DesktopApplicationTest(unittest.TestCase):
         self.assertTrue(outcome["result"]["stopped"])
         self.assertEqual(0, outcome["result"]["new_count"])
 
+    def test_adapter_initialization_failure_does_not_block_a_later_run(self):
+        attempts = []
+
+        def factory(config):
+            attempts.append(config)
+            if len(attempts) == 1:
+                raise RuntimeError("确定性 Adapter 初始化失败")
+            return [StaticCrawler()]
+
+        application = self.application(crawler_factory=factory)
+        application.save_config(self.config())
+        application.register_source("异常恢复来源", "https://recovery.test/notices")
+
+        with self.assertRaisesRegex(RuntimeError, "确定性 Adapter 初始化失败"):
+            application.run_once(application.snapshot())
+        result = application.run_once(application.snapshot())
+        total, rows = application.query_history()
+
+        self.assertEqual(2, len(attempts))
+        self.assertEqual(1, result["new_count"])
+        self.assertEqual(1, total)
+        self.assertEqual("无人机巡检服务采购公告", rows[0]["title"])
+
     def test_storage_initialization_failure_does_not_block_a_later_run(self):
         application = self.application()
         application.save_config(self.config())

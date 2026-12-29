@@ -3246,6 +3246,9 @@ class MonitorGUI:
             ))
         except Exception as e:
             self.queue_log(f"检索出错: {e}")
+            self.root.after(0, lambda: self.status_var.set(
+                "❌ 检索失败，请查看实时日志；修正后可直接重新检索"
+            ))
     
     def _on_close(self):
         """窗口关闭事件处理"""
