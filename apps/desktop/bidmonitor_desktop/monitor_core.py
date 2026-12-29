@@ -1,6 +1,7 @@
 """
 监控核心模块 - 整合爬虫、匹配、通知功能
 """
+import copy
 import logging
 from typing import List, Dict, Any, Optional, Callable
 from datetime import datetime
@@ -98,7 +99,10 @@ class MonitorCore:
                  email_config: Dict[str, Any] = None,
                  sms_config: Dict[str, Any] = None,
                  log_callback: Callable[[str], None] = None,
-                 ai_config: Dict[str, Any] = None):
+                 ai_config: Dict[str, Any] = None,
+                 storage=None,
+                 config: Dict[str, Any] = None,
+                 crawler_factory=None):
         """
         初始化监控核心
         
@@ -112,6 +116,9 @@ class MonitorCore:
             email_config: 邮件配置
             sms_config: 短信配置
             log_callback: 日志回调函数
+            storage: 桌面 Module 为本轮提供的存储；旧调用者可省略
+            config: 桌面 Module 冻结快照对应的配置副本
+            crawler_factory: 内部采集 Adapter 工厂；生产默认使用现有来源加载器
         """
         self.keywords = keywords
         self.exclude_keywords = exclude_keywords or []
@@ -121,12 +128,12 @@ class MonitorCore:
         self.phone = phone
         self.log_callback = log_callback or (lambda x: None)
         
-        # 初始化组件
-        self.storage = Storage()
+        # 初始化组件。桌面 Module 可注入本轮快照对应的存储和配置。
+        self.storage = storage if storage is not None else Storage()
         self.matcher = KeywordMatcher(keywords, exclude_keywords, must_contain_keywords)
         
-        # 加载配置文件
-        self.config = self._load_config()
+        # 兼容旧调用者；新调用者由桌面 Module 显式提供运行配置。
+        self.config = copy.deepcopy(config) if config is not None else self._load_config()
         
         # 初始化通知器
         if email_config:
@@ -156,8 +163,12 @@ class MonitorCore:
             except Exception as e:
                 self.log(f"[WARN] AI初始化失败: {e}")
         
-        # 初始化爬虫
-        self.crawlers = self._init_crawlers()
+        # 初始化爬虫。测试 Adapter 只替换外部采集，不替换业务处理。
+        self.crawler_load_errors = []
+        if crawler_factory is None:
+            self.crawlers = self._init_crawlers()
+        else:
+            self.crawlers = crawler_factory(copy.deepcopy(self.config))
     
     def clear_data(self):
         """清空所有历史数据"""

@@ -2,9 +2,7 @@
 GUI界面模块 V3 - 支持多邮箱配置
 """
 import os
-import json
 import threading
-import copy
 import tkinter as tk
 from tkinter import ttk, messagebox, scrolledtext, simpledialog, colorchooser, filedialog
 from datetime import datetime, timedelta
@@ -16,8 +14,8 @@ except ImportError:
     PIL_AVAILABLE = False
 
 from . import paths
-from .monitor_core import MonitorCore, get_all_crawlers
-from .storage.storage import BidInfo
+from .application import DesktopApplication
+from .monitor_core import get_all_crawlers
 from .notifier.wechat import WeChatNotifier
 from .notifier.voice import VoiceNotifier
 from .utils.system import AutoStart, SystemTray, TRAY_AVAILABLE
@@ -1266,9 +1264,10 @@ class MonitorGUI:
     DEFAULT_MUST_CONTAIN = "无人机"
     DEFAULT_INTERVAL = 20
     
-    def __init__(self):
-        self.CONFIG_FILE = paths.config_path()
-        self.LOG_FILE = paths.runtime_home() / 'output_log.txt'
+    def __init__(self, application=None):
+        self.application = application or DesktopApplication()
+        self.CONFIG_FILE = self.application.config_file
+        self.LOG_FILE = self.application.home / 'output_log.txt'
         self.CONFIG_FILE.parent.mkdir(parents=True, exist_ok=True)
         self.root = tk.Tk()
         self.root.title("招标信息监控系统 · 原版修复版 1.7.6")
@@ -1301,14 +1300,13 @@ class MonitorGUI:
             'opacity': 0.9
         }
         
-        # 尝试从配置文件加载主题
-        if os.path.exists(self.CONFIG_FILE):
+        # 主题与业务配置均从桌面 Module 读取。
+        if self.CONFIG_FILE.exists():
             try:
-                with open(self.CONFIG_FILE, 'r', encoding='utf-8') as f:
-                    cfg = json.load(f)
-                    if 'theme' in cfg:
-                        self.theme_config.update(cfg['theme'])
-            except:
+                cfg = self.application.load_config()
+                if 'theme' in cfg:
+                    self.theme_config.update(cfg['theme'])
+            except Exception:
                 pass
         
         # 颜色方案 - 白色主题
@@ -2887,69 +2885,68 @@ class MonitorGUI:
                     self.voice_detail.config(text="")
 
     def _load_config(self):
-        if os.path.exists(self.CONFIG_FILE):
+        if self.CONFIG_FILE.exists():
             try:
-                with open(self.CONFIG_FILE, 'r', encoding='utf-8') as f:
-                    config = json.load(f)
-                    self.keywords_var.set(config.get('keywords', self.DEFAULT_KEYWORDS))
-                    self.exclude_var.set(config.get('exclude', self.DEFAULT_EXCLUDE))
-                    self.must_contain_var.set(config.get('must_contain', self.DEFAULT_MUST_CONTAIN))
-                    self.interval_var.set(str(config.get('interval', self.DEFAULT_INTERVAL)))
-                    self.email_configs = config.get('email_configs', self.email_configs)
-                    self.sms_config = config.get('sms_config', self.sms_config)
-                    self.wechat_config = config.get('wechat_config', self.wechat_config)
-                    self.voice_config = config.get('voice_config', self.voice_config)
-                    self.auto_start_enabled = config.get('auto_start', False)
-                    self.minimize_to_tray = config.get('minimize_to_tray', True)
-                    # 默认启用所有内置网站
-                    from apps.desktop.bidmonitor_desktop.monitor_core import get_default_sites
-                    all_site_keys = list(get_default_sites().keys())
-                    self.enabled_sites = config.get('enabled_sites', all_site_keys)
-                    self.custom_sites = config.get('custom_sites', [])
-                    # 加载联系人列表
-                    self.contacts = config.get('contacts', self.contacts)
-                    # 加载 AI 配置
-                    if 'ai' in config:
-                        if hasattr(self, 'ai_enable_var'):
-                            self.ai_enable_var.set(config['ai'].get('enable', False))
-                        if hasattr(self, 'ai_url_var'):
-                            self.ai_url_var.set(config['ai'].get('base_url', 'https://api.deepseek.com'))
-                        if hasattr(self, 'ai_key_var'):
-                            self.ai_key_var.set(config['ai'].get('api_key', ''))
-                        if hasattr(self, 'ai_model_var'):
-                            self.ai_model_var.set(config['ai'].get('model', ''))
-                            self.ai_model_combo.config(values=[self.ai_model_var.get()] if self.ai_model_var.get() else [])
-                            self.ai_status_var.set('已加载保存的模型；可重新获取列表并测试。' if self.ai_model_var.get() else '填写 URL 和 Key 后获取模型，再选择模型测试。')
-                    # 加载Selenium设置（只有在Selenium可用时才根据配置启用）
-                    if hasattr(self, 'use_selenium_var'):
-                        saved_selenium = config.get('use_selenium', True)
-                        # 只有 Selenium 可用时才使用保存的设置
-                        if self._check_selenium_available()['status']:
-                            self.use_selenium_var.set(saved_selenium)
-                        else:
-                            self.use_selenium_var.set(False)
-                        # 更新状态显示
-                        self._update_selenium_status()
-                    # 加载通知启用状态
-                    if hasattr(self, 'email_enabled'):
-                        self.email_enabled.set(config.get('email_enabled', True))
-                    if hasattr(self, 'sms_enabled'):
-                        self.sms_enabled.set(config.get('sms_enabled', True))
-                    if hasattr(self, 'wechat_enabled'):
-                        self.wechat_enabled.set(config.get('wechat_enabled', True))
-                    if hasattr(self, 'voice_enabled'):
-                        self.voice_enabled.set(config.get('voice_enabled', False))
-                    # 同步UI复选框
-                    if hasattr(self, 'autostart_var'):
-                        self.autostart_var.set(self.auto_start_enabled)
-                    if hasattr(self, 'tray_var'):
-                        self.tray_var.set(self.minimize_to_tray)
-                    # 更新通知状态
-                    self._update_notify_status()
-                    # 更新联系人列表
-                    if hasattr(self, 'contact_listbox'):
-                        self._update_contact_listbox()
-                    self.log("已加载上次的配置")
+                config = self.application.load_config()
+                self.keywords_var.set(config.get('keywords', self.DEFAULT_KEYWORDS))
+                self.exclude_var.set(config.get('exclude', self.DEFAULT_EXCLUDE))
+                self.must_contain_var.set(config.get('must_contain', self.DEFAULT_MUST_CONTAIN))
+                self.interval_var.set(str(config.get('interval', self.DEFAULT_INTERVAL)))
+                self.email_configs = config.get('email_configs', self.email_configs)
+                self.sms_config = config.get('sms_config', self.sms_config)
+                self.wechat_config = config.get('wechat_config', self.wechat_config)
+                self.voice_config = config.get('voice_config', self.voice_config)
+                self.auto_start_enabled = config.get('auto_start', False)
+                self.minimize_to_tray = config.get('minimize_to_tray', True)
+                # 默认启用所有内置网站
+                from apps.desktop.bidmonitor_desktop.monitor_core import get_default_sites
+                all_site_keys = list(get_default_sites().keys())
+                self.enabled_sites = config.get('enabled_sites', all_site_keys)
+                self.custom_sites = config.get('custom_sites', [])
+                # 加载联系人列表
+                self.contacts = config.get('contacts', self.contacts)
+                # 加载 AI 配置
+                if 'ai' in config:
+                    if hasattr(self, 'ai_enable_var'):
+                        self.ai_enable_var.set(config['ai'].get('enable', False))
+                    if hasattr(self, 'ai_url_var'):
+                        self.ai_url_var.set(config['ai'].get('base_url', 'https://api.deepseek.com'))
+                    if hasattr(self, 'ai_key_var'):
+                        self.ai_key_var.set(config['ai'].get('api_key', ''))
+                    if hasattr(self, 'ai_model_var'):
+                        self.ai_model_var.set(config['ai'].get('model', ''))
+                        self.ai_model_combo.config(values=[self.ai_model_var.get()] if self.ai_model_var.get() else [])
+                        self.ai_status_var.set('已加载保存的模型；可重新获取列表并测试。' if self.ai_model_var.get() else '填写 URL 和 Key 后获取模型，再选择模型测试。')
+                # 加载Selenium设置（只有在Selenium可用时才根据配置启用）
+                if hasattr(self, 'use_selenium_var'):
+                    saved_selenium = config.get('use_selenium', True)
+                    # 只有 Selenium 可用时才使用保存的设置
+                    if self._check_selenium_available()['status']:
+                        self.use_selenium_var.set(saved_selenium)
+                    else:
+                        self.use_selenium_var.set(False)
+                    # 更新状态显示
+                    self._update_selenium_status()
+                # 加载通知启用状态
+                if hasattr(self, 'email_enabled'):
+                    self.email_enabled.set(config.get('email_enabled', True))
+                if hasattr(self, 'sms_enabled'):
+                    self.sms_enabled.set(config.get('sms_enabled', True))
+                if hasattr(self, 'wechat_enabled'):
+                    self.wechat_enabled.set(config.get('wechat_enabled', True))
+                if hasattr(self, 'voice_enabled'):
+                    self.voice_enabled.set(config.get('voice_enabled', False))
+                # 同步UI复选框
+                if hasattr(self, 'autostart_var'):
+                    self.autostart_var.set(self.auto_start_enabled)
+                if hasattr(self, 'tray_var'):
+                    self.tray_var.set(self.minimize_to_tray)
+                # 更新通知状态
+                self._update_notify_status()
+                # 更新联系人列表
+                if hasattr(self, 'contact_listbox'):
+                    self._update_contact_listbox()
+                self.log("已加载上次的配置")
             except Exception as e:
                 self.log(f"加载配置失败: {e}")
     
@@ -2982,8 +2979,7 @@ class MonitorGUI:
             },
         }
         try:
-            with open(self.CONFIG_FILE, 'w', encoding='utf-8') as f:
-                json.dump(config, f, ensure_ascii=False, indent=2)
+            self.application.save_config(config)
         except Exception as e:
             self.log(f"保存配置失败: {e}")
 
@@ -3088,16 +3084,16 @@ class MonitorGUI:
         return True
     
     def _capture_run_config(self):
-        """Read Tk variables on the UI thread before starting a worker."""
-        self.run_config = copy.deepcopy({
-            'keywords': self.keywords_var.get(),
+        """在 UI 线程读取 Tk 变量，并冻结为 Module 运行快照。"""
+        self.run_config = self.application.snapshot({
+            'keywords': self.keywords_var.get() or self.DEFAULT_KEYWORDS,
             'exclude': self.exclude_var.get(),
             'must_contain': self.must_contain_var.get(),
             'interval': int(self.interval_var.get()),
             'enabled_sites': self.enabled_sites,
             'custom_sites': self.custom_sites,
             'use_selenium': self.use_selenium_var.get(),
-            'ai_config': {
+            'ai': {
                 'enable': self.ai_enable_var.get(),
                 'base_url': self.ai_url_var.get().strip(),
                 'api_key': self.ai_key_var.get().strip(),
@@ -3140,6 +3136,7 @@ class MonitorGUI:
     
     def _stop_monitor(self):
         self.is_running = False
+        self.application.stop()
         self.stop_event.set()
         self.start_btn.config(state=tk.DISABLED)
         self.stop_btn.config(state=tk.DISABLED)
@@ -3177,7 +3174,7 @@ class MonitorGUI:
             while self.is_running and not self.stop_event.is_set():
                 self._do_crawl()
                 if self.is_running and not self.stop_event.is_set():
-                    interval = self.run_config['interval'] * 60
+                    interval = self.run_config.interval * 60
                     next_time = datetime.now() + timedelta(seconds=interval)
                     self._countdown_to_next(interval, next_time)
         finally:
@@ -3204,13 +3201,7 @@ class MonitorGUI:
             return
         if messagebox.askyesno("确认", "确定要清除所有历史数据吗？\n清除后，下次检索将重新抓取所有信息并发送通知。"):
             try:
-                # 直接使用 Storage 类清除数据，避免初始化不必要的组件
-                from apps.desktop.bidmonitor_desktop.storage.storage import Storage
-                storage = Storage()
-                try:
-                    storage.clear_all()
-                finally:
-                    storage.close()
+                self.application.clear_history()
                 self.log("历史数据已清除")
                 messagebox.showinfo("成功", "历史数据已清除！\n请点击'立即检索'重新抓取。")
             except Exception as e:
@@ -3218,291 +3209,43 @@ class MonitorGUI:
                 messagebox.showerror("错误", f"清除失败: {e}")
 
     def _do_crawl(self):
-        core = None
         try:
-            # 检查是否已停止
             if self.stop_event.is_set():
                 self.queue_log("检索已取消")
                 return
-            
-            config = copy.deepcopy(self.run_config)
-            keywords = [kw.strip() for kw in config['keywords'].replace('，', ',').split(',') if kw.strip()]
-            exclude = [kw.strip() for kw in config['exclude'].replace('，', ',').split(',') if kw.strip()]
-            must_contain = [kw.strip() for kw in config['must_contain'].replace('，', ',').split(',') if kw.strip()]
-            
-            if not keywords:
-                keywords = [kw.strip() for kw in self.DEFAULT_KEYWORDS.split(',') if kw.strip()]
-            
-            # 显示正在初始化
-            self.root.after(0, lambda: self.status_var.set("🔄 正在初始化爬虫..."))
-            
-            # 获取 Selenium 设置（在创建 MonitorCore 之前）
+
+            config = self.run_config.config()
             use_selenium = config['use_selenium']
             self.queue_log(f"[配置] Selenium模式: {'✅ 启用' if use_selenium else '❌ 禁用'}")
-            
-            # 获取 AI 配置
-            ai_config = None
-            if config['ai_config']['enable']:
-                ai_config = config['ai_config']
-                self.queue_log(f"[配置] AI智能过滤: ✅ 启用")
-            
-            core = MonitorCore(
-                keywords=keywords,
-                exclude_keywords=exclude,
-                must_contain_keywords=must_contain,
-                notify_method=None,
-                email="",
-                phone="",
-                log_callback=lambda msg: self.queue_log(msg),
-                ai_config=ai_config
-            )
-            
-            # 重要：在 _init_crawlers 之前设置好配置
-            if 'crawler' not in core.config:
-                core.config['crawler'] = {}
-            core.config['crawler']['enabled_sites'] = config['enabled_sites']
-            core.config['crawler']['use_selenium'] = use_selenium  # 使用已获取的值
-            core.config['custom_sites'] = config['custom_sites']
-            
-            # 重新初始化爬虫（使用新配置）
-            self.queue_log(f"[初始化] 正在加载爬虫，Selenium模式={'启用' if use_selenium else '禁用'}...")
-            core.crawlers = core._init_crawlers()
-            
-            # 统计爬虫类型
-            selenium_count = sum(1 for c in core.crawlers if use_selenium and (c.__class__.__name__ == 'SeleniumCrawler' or c.config.get('use_selenium')))
-            normal_count = len(core.crawlers) - selenium_count
-            self.queue_log(f"[爬虫] 已加载: {selenium_count} 个Selenium爬虫, {normal_count} 个普通爬虫")
-            
-            # 如果启用了 Selenium 但没有加载 Selenium 爬虫，警告用户
-            if use_selenium and core.crawlers and selenium_count == 0:
-                self.queue_log("[警告] Selenium已启用但未加载任何Selenium爬虫，请检查Selenium是否正确安装")
-            
-            # 显示检索进度
-            total_sites = len(core.crawlers)
-            self.root.after(0, lambda t=total_sites: self.status_var.set(f"🔍 正在检索 (0/{t})..."))
-            
-            # 设置进度回调
+            if config.get('ai', {}).get('enable'):
+                self.queue_log("[配置] AI智能过滤: ✅ 启用")
+            self.root.after(0, lambda: self.status_var.set("🔄 正在准备采集..."))
+
             def progress_callback(current, total, site_name):
-                self.root.after(0, lambda c=current, t=total, n=site_name: 
+                self.root.after(0, lambda c=current, t=total, n=site_name:
                     self.status_var.set(f"🔍 正在检索 ({c}/{t}) - {n}")
                 )
-            
-            result = core.run_once(progress_callback=progress_callback, stop_event=self.stop_event)
+
+            result = self.application.run_once(
+                self.run_config,
+                progress_callback=progress_callback,
+                log_callback=self.queue_log,
+            )
             new_count = result.get('new_count', 0)
             if result.get('source_error'):
                 self.queue_log(f"检索未执行：{result['source_error']}")
                 self.root.after(0, lambda: self.status_var.set('来源配置错误：未抓取网站，请检查网站源管理'))
                 return
-            
-            # 记录是否被停止
-            was_stopped = self.stop_event.is_set()
-            
-            # 检查是否有新发现的数据
-            new_count = result.get('new_count', 0)
-            
-            if was_stopped:
+            if result.get('stopped'):
                 self.queue_log(f"检索已停止，已保存 {new_count} 条新信息，待下次运行通知")
                 return
-            
-            try:
-                from .notifier.service import NotificationService
-            except ImportError:
-                from apps.desktop.bidmonitor_desktop.notifier.service import NotificationService
-            NotificationService(core.storage, self.queue_log).send_pending(config, self.stop_event)
-            
+
             self.queue_log(f"检索完成，发现 {new_count} 条新信息")
             self.root.after(0, lambda: self.status_var.set(
                 f"最后检索: {datetime.now().strftime('%H:%M')} | 发现 {new_count} 条新信息"
             ))
-            
         except Exception as e:
             self.queue_log(f"检索出错: {e}")
-        finally:
-            if core:
-                core.storage.close()
-    
-    def _send_to_all_emails(self, bids):
-        if not bids:
-            return
-        
-        from apps.desktop.bidmonitor_desktop.notifier.email import EmailNotifier
-        
-        for cfg in self.email_configs:
-            try:
-                notifier = EmailNotifier(cfg)
-                result = notifier.send(list(bids))
-                if result:
-                    self.queue_log(f"✅ 邮件已发送到 {cfg['receiver']}")
-                else:
-                    self.queue_log(f"❌ 发送失败 {cfg['receiver']}")
-            except Exception as e:
-                self.queue_log(f"❌ 发送失败 {cfg['receiver']}: {e}")
-    
-    def _send_sms_to_phone(self, bids):
-        """发送短信通知 (发送到配置中的所有手机号)"""
-        phone_list = self.sms_config.get('phone_list', [])
-        if not bids or not phone_list:
-            return
-        try:
-            from apps.desktop.bidmonitor_desktop.notifier.sms import SMSNotifier
-            notifier = SMSNotifier(self.sms_config)
-            sources = list(set([b.source for b in bids]))
-            source_str = "、".join(sources[:2])
-            if len(sources) > 2:
-                source_str += "等"
-            summary = {'count': len(bids), 'source': source_str}
-            
-            for phone in phone_list[:5]:
-                if notifier.send(phone, bids, summary):
-                    self.queue_log(f"✅ 短信已发送: {phone}")
-                else:
-                    self.queue_log(f"❌ 短信发送失败: {phone}")
-        except Exception as e:
-            self.queue_log(f"❌ 短信发送异常: {e}")
-    
-    def _send_wechat_notification(self, bids):
-        """发送微信通知"""
-        if not bids or not self.wechat_config:
-            return
-        try:
-            notifier = WeChatNotifier(self.wechat_config)
-            if notifier.send(bids):
-                self.queue_log("✅ 微信通知已发送")
-            else:
-                self.queue_log("❌ 微信通知发送失败")
-        except Exception as e:
-            self.queue_log(f"❌ 微信通知异常: {e}")
-    
-    def _send_voice_call(self, bids):
-        """发送语音电话通知 (呼叫配置中的所有手机号)"""
-        phone_list = self.voice_config.get('phone_list', [])
-        if not bids or not phone_list or not self.voice_config.get('tts_code'):
-            return
-        try:
-            # 等待3秒，让网络栈在爬虫完成后恢复
-            import time
-            time.sleep(3)
-            
-            notifier = VoiceNotifier(self.voice_config)
-            sources = list(set([b.source for b in bids]))
-            # 简化来源描述：只显示第一个网站名称 + "等X个网站"
-            if len(sources) == 1:
-                source_str = sources[0][:6]  # 单个来源取前6字符
-            elif len(sources) > 1:
-                source_str = f"{sources[0][:4]}等{len(sources)}个网站"
-            else:
-                source_str = "招标网站"
-            
-            for phone in phone_list[:5]:  # 最多5个
-                if notifier.call(phone, count=len(bids), source=source_str):
-                    self.queue_log(f"✅ 语音呼叫已发起: {phone}")
-                else:
-                    self.queue_log(f"❌ 语音呼叫失败: {phone}")
-        except Exception as e:
-            self.queue_log(f"❌ 语音呼叫异常: {e}")
-    
-    def _send_email_to_contact(self, contact, bids):
-        """发送邮件给指定联系人 - 使用联系人自己的邮箱配置"""
-        email_cfg = contact.get('email')
-        if not email_cfg or not bids:
-            return
-        
-        # 获取联系人邮箱地址
-        email_addr = email_cfg.get('address')
-        if not email_addr:
-            return
-        
-        # 检查是否有发送配置（密码/授权码）
-        password = email_cfg.get('password')
-        if not password:
-            self.queue_log(f"❌ 邮件发送失败: {contact['name']} 未配置授权码")
-            return
-        
-        from apps.desktop.bidmonitor_desktop.notifier.email import EmailNotifier
-        
-        try:
-            # 使用联系人自己的邮箱配置，发给自己
-            cfg = {
-                'smtp_server': email_cfg.get('smtp_server', 'smtp.qq.com'),
-                'smtp_port': email_cfg.get('smtp_port', 465),
-                'sender': email_addr,  # 发件人=联系人邮箱
-                'password': password,
-                'receiver': email_addr,  # 收件人=联系人邮箱（发给自己）
-                'use_ssl': email_cfg.get('use_ssl', True)
-            }
-            notifier = EmailNotifier(cfg)
-            if notifier.send(list(bids)):
-                self.queue_log(f"✅ 邮件已发送: {contact['name']} ({email_addr})")
-            else:
-                self.queue_log(f"❌ 邮件发送失败: {contact['name']}")
-        except Exception as e:
-            self.queue_log(f"❌ 邮件发送异常 {contact['name']}: {e}")
-    
-    def _send_sms_to_contact(self, contact, bids):
-        """发送短信给指定联系人"""
-        phone = contact.get('phone')
-        if not phone or not bids:
-            return
-        
-        try:
-            from apps.desktop.bidmonitor_desktop.notifier.sms import SMSNotifier
-            notifier = SMSNotifier(self.sms_config)
-            sources = list(set([b.source for b in bids]))
-            source_str = "、".join(sources[:2])
-            if len(sources) > 2:
-                source_str += "等"
-            summary = {'count': len(bids), 'source': source_str}
-            
-            if notifier.send(phone, bids, summary):
-                self.queue_log(f"✅ 短信已发送: {contact['name']} ({phone})")
-            else:
-                self.queue_log(f"❌ 短信发送失败: {contact['name']}")
-        except Exception as e:
-            self.queue_log(f"❌ 短信发送异常 {contact['name']}: {e}")
-    
-    def _send_wechat_to_contact(self, contact, bids):
-        """发送微信通知给指定联系人"""
-        token = contact.get('wechat_token')
-        if not token or not bids:
-            return
-        
-        try:
-            config = {'provider': 'pushplus', 'token': token}
-            notifier = WeChatNotifier(config)
-            if notifier.send(bids):
-                self.queue_log(f"✅ 微信已发送: {contact['name']}")
-            else:
-                self.queue_log(f"❌ 微信发送失败: {contact['name']}")
-        except Exception as e:
-            self.queue_log(f"❌ 微信发送异常 {contact['name']}: {e}")
-    
-    def _send_voice_to_contact(self, contact, bids):
-        """发送语音呼叫给指定联系人"""
-        phone = contact.get('phone')
-        if not phone or not bids or not self.voice_config.get('tts_code'):
-            return
-        
-        try:
-            # 等待3秒，让网络栈在爬虫完成后恢复
-            import time
-            time.sleep(3)
-            
-            notifier = VoiceNotifier(self.voice_config)
-            sources = list(set([b.source for b in bids]))
-            # 简化来源描述：只显示第一个网站名称 + "等X个网站"
-            if len(sources) == 1:
-                source_str = sources[0][:6]  # 单个来源取前6字符
-            elif len(sources) > 1:
-                source_str = f"{sources[0][:4]}等{len(sources)}个网站"
-            else:
-                source_str = "招标网站"
-            
-            if notifier.call(phone, count=len(bids), source=source_str):
-                self.queue_log(f"✅ 语音呼叫: {contact['name']} ({phone})")
-            else:
-                self.queue_log(f"❌ 语音呼叫失败: {contact['name']}")
-        except Exception as e:
-            self.queue_log(f"❌ 语音呼叫异常 {contact['name']}: {e}")
     
     def _on_close(self):
         """窗口关闭事件处理"""
@@ -3527,6 +3270,7 @@ class MonitorGUI:
         if self.tray:
             self.tray.stop()
         self.is_running = False
+        self.application.stop()
         self.stop_event.set()
         self.root.destroy()
     
@@ -3534,8 +3278,8 @@ class MonitorGUI:
         self.root.mainloop()
 
 
-def main():
-    app = MonitorGUI()
+def main(application=None):
+    app = MonitorGUI(application=application)
     app.run()
 
 

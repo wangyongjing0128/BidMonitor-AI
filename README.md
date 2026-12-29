@@ -87,6 +87,14 @@ python -m venv .venv
 # 也可使用包入口：python -m apps.desktop.bidmonitor_desktop
 ```
 
+桌面 CLI 与 GUI 共用同一个应用 Module。CLI 默认读取所选运行目录的 `config/config.yaml`，也可用 `--config` 指定旧配置：
+
+```powershell
+python -m apps.desktop.bidmonitor_desktop.main --add-source "公开来源名称" "https://example.com/notices"
+python -m apps.desktop.bidmonitor_desktop.main --crawl-once
+python -m apps.desktop.bidmonitor_desktop.main --history
+```
+
 支持自定义网站、普通/浏览器采集、AI模型列表与实际调用检测、历史结果查询和CSV导出、规则预览及通知重试。至少启用一个有效来源；填写 AI 信息本身不会配置采集来源。模型列表不保证每个模型都有调用权限，调用检测可能消耗接口额度。
 
 团队工作台：

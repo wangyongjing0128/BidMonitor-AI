@@ -1,201 +1,123 @@
-"""
-无人机招投标监控系统 - 主程序入口
-"""
-import os
-import sys
+"""桌面版 CLI；采集、来源和历史均通过桌面应用 Module。"""
 import argparse
 import logging
-from datetime import datetime
-
-import yaml
+import sys
 from pathlib import Path
+
 from . import paths
-
-
-from apps.desktop.bidmonitor_desktop.storage.storage import Storage, BidInfo
-from apps.desktop.bidmonitor_desktop.crawler.ccgp import CCGPCrawler
-from apps.desktop.bidmonitor_desktop.crawler.chinabidding import ChinaBiddingCrawler
-from apps.desktop.bidmonitor_desktop.crawler.ebnew import EbnewCrawler
-from apps.desktop.bidmonitor_desktop.crawler.plap import PLAPCrawler
-from apps.desktop.bidmonitor_desktop.matcher.keyword import KeywordMatcher
-from apps.desktop.bidmonitor_desktop.notifier.email import EmailNotifier
-from apps.desktop.bidmonitor_desktop.scheduler.runner import Scheduler
-
-
-# 爬虫注册表
-CRAWLER_REGISTRY = {
-    'ccgp': CCGPCrawler,
-    'chinabidding': ChinaBiddingCrawler,
-    'ebnew': EbnewCrawler,
-    'plap': PLAPCrawler,
-}
+from .application import DesktopApplication
+from .notifier.email import EmailNotifier
+from .scheduler.runner import Scheduler
 
 
 def load_config(config_path: str) -> dict:
-    """加载配置文件"""
-    with open(config_path, 'r', encoding='utf-8') as f:
-        return yaml.safe_load(f)
+    """保留旧配置读取入口，格式判断与桌面 Module 一致。"""
+    return DesktopApplication(config_file=config_path).load_config()
 
 
 def setup_logging(config: dict):
-    """配置日志"""
-    log_config = config.get('logging', {})
-    level = getattr(logging, log_config.get('level', 'INFO').upper())
-    log_file = log_config.get('file')
-    
+    """配置日志。"""
+    log_config = config.get("logging", {})
+    level = getattr(logging, log_config.get("level", "INFO").upper())
+    log_file = log_config.get("file")
     handlers = [logging.StreamHandler()]
-    
     if log_file:
         log_file = Path(log_file)
         if not log_file.is_absolute():
             log_file = paths.runtime_home() / log_file
         log_file.parent.mkdir(parents=True, exist_ok=True)
-        handlers.append(logging.FileHandler(log_file, encoding='utf-8'))
-    
+        handlers.append(logging.FileHandler(log_file, encoding="utf-8"))
     logging.basicConfig(
         level=level,
-        format='%(asctime)s - %(name)s - %(levelname)s - %(message)s',
-        handlers=handlers
+        format="%(asctime)s - %(name)s - %(levelname)s - %(message)s",
+        handlers=handlers,
     )
 
 
-class BidMonitor:
-    """招标监控器主类"""
-    
-    def __init__(self, config: dict):
-        self.config = config
-        self.logger = logging.getLogger("monitor")
-        
-        # 初始化组件
-        self.storage = Storage()
-        self.matcher = KeywordMatcher(
-            include_keywords=config['keywords']['include'],
-            exclude_keywords=config['keywords'].get('exclude', [])
+def _parser():
+    parser = argparse.ArgumentParser(description="招标信息监控系统桌面版 CLI")
+    parser.add_argument(
+        "--config", "-c", default=str(paths.runtime_home() / "config" / "config.yaml"),
+        help="配置文件路径（默认：config/config.yaml）",
+    )
+    parser.add_argument("--crawl-once", action="store_true", help="使用启动时的配置快照执行一次采集")
+    parser.add_argument("--test-email", action="store_true", help="发送测试邮件")
+    parser.add_argument("--add-source", nargs=2, metavar=("名称", "URL"), help="登记一个自定义公开来源")
+    parser.add_argument("--history", action="store_true", help="查看本机历史结果")
+    return parser
+
+
+def _print_history(application):
+    total, rows = application.query_history()
+    print(f"历史结果共 {total} 条" + (f"，当前显示前 {len(rows)} 条" if total > len(rows) else ""))
+    for row in rows:
+        print(
+            f"{row['title']} | {row['publish_date'] or '未知日期'} | "
+            f"{row['source']} | {row['url']}"
         )
-        self.notifier = EmailNotifier(config['email'])
-        
-        # 初始化爬虫
-        self.crawlers = []
-        crawler_config = config.get('crawler', {})
-        enabled_sites = crawler_config.get('enabled_sites', ['ccgp', 'chinabidding', 'ebnew'])
-        
-        for site in enabled_sites:
-            if site in CRAWLER_REGISTRY:
-                crawler_class = CRAWLER_REGISTRY[site]
-                crawler = crawler_class({
-                    **crawler_config,
-                    'search_keywords': config['keywords']['include'][:3]  # 使用前3个关键字搜索
-                })
-                self.crawlers.append(crawler)
-                self.logger.info(f"已启用爬虫: {site}")
-    
-    def run_once(self):
-        """执行一次监控任务"""
-        self.logger.info("=" * 50)
-        self.logger.info(f"开始监控任务 - {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}")
-        
-        all_matched_bids = []
-        
-        # 遍历所有爬虫
-        for crawler in self.crawlers:
-            try:
-                self.logger.info(f"正在爬取: {crawler.name}")
-                bids = crawler.crawl()
-                
-                # 匹配关键字
-                for bid in bids:
-                    match_result = self.matcher.match_any(bid.title, bid.content)
-                    
-                    if match_result.matched:
-                        # 检查是否已存在
-                        if not self.storage.exists(bid):
-                            self.storage.save(bid, notified=False)
-                            all_matched_bids.append(bid)
-                            self.logger.info(f"[新] 匹配招标: {bid.title[:50]}... 关键字: {match_result.matched_keywords}")
-                    elif match_result.excluded_by:
-                        self.logger.debug(f"排除: {bid.title[:30]}... (包含排除词: {match_result.excluded_by})")
-                        
-            except Exception as e:
-                self.logger.error(f"爬虫 {crawler.name} 执行失败: {e}")
-        
-        # 发送通知
-        if all_matched_bids:
-            self.logger.info(f"发现 {len(all_matched_bids)} 条新招标信息，准备发送通知...")
-            success = self.notifier.send(all_matched_bids)
-            
-            if success:
-                # 标记为已通知
-                for bid in all_matched_bids:
-                    self.storage.mark_notified(bid)
-                self.logger.info("邮件发送成功")
-            else:
-                self.logger.error("邮件发送失败，下次将重新发送")
-        else:
-            self.logger.info("本次检查没有发现新的匹配招标信息")
-        
-        self.logger.info(f"监控任务完成 - 数据库共 {self.storage.count_all()} 条记录")
-        self.logger.info("=" * 50)
-    
-    def test_email(self):
-        """测试邮件发送"""
-        self.logger.info("发送测试邮件...")
-        success = self.notifier.send_test()
-        if success:
-            self.logger.info("测试邮件发送成功，请检查收件箱")
-        else:
-            self.logger.error("测试邮件发送失败，请检查邮件配置")
-        return success
+    return 0
 
 
-def main():
-    """主函数"""
-    parser = argparse.ArgumentParser(description='Drone Bidding Monitor System')
-    parser.add_argument('--config', '-c', default=str(paths.runtime_home() / 'config' / 'config.yaml'),
-                        help='Config file path (default: config/config.yaml)')
-    parser.add_argument('--crawl-once', action='store_true',
-                        help='Crawl once without starting scheduler')
-    parser.add_argument('--test-email', action='store_true',
-                        help='Send a test email')
-    
-    args = parser.parse_args()
-    
-    # 加载配置
+def main(argv=None, application=None):
+    args = _parser().parse_args(argv)
+    app = application or DesktopApplication(config_file=args.config)
     try:
-        config = load_config(args.config)
-    except FileNotFoundError:
-        print(f"错误: 配置文件不存在 - {args.config}")
-        print("请复制 config/config.yaml.example 并配置您的邮箱信息")
-        sys.exit(1)
-    
-    # 配置日志
-    setup_logging(config)
-    logger = logging.getLogger("main")
-    
-    logger.info("=" * 60)
-    logger.info("  无人机招投标监控系统 启动")
-    logger.info("=" * 60)
-    
-    # 创建监控器
-    monitor = BidMonitor(config)
-    
-    # 根据参数执行不同操作
-    if args.test_email:
-        monitor.test_email()
-    elif args.crawl_once:
-        monitor.run_once()
-    else:
-        # 启动定时任务
-        schedule_config = config.get('schedule', {})
-        scheduler = Scheduler(
-            interval_minutes=schedule_config.get('interval_minutes', 30),
-            run_immediately=schedule_config.get('run_immediately', True)
-        )
-        
-        logger.info(f"启动定时监控，间隔 {schedule_config.get('interval_minutes', 30)} 分钟")
-        logger.info("按 Ctrl+C 停止程序")
-        
-        scheduler.start(monitor.run_once)
+        if args.add_source:
+            name, url = args.add_source
+            app.register_source(name, url)
+            print(f"已登记来源：{name} | {url}")
+
+        if args.test_email:
+            config = app.load_config()
+            setup_logging(config)
+            email_config = config.get("email")
+            if not email_config:
+                print("错误：尚未配置邮件参数", file=sys.stderr)
+                return 1
+            success = EmailNotifier(email_config).send_test()
+            print("测试邮件请求已完成" if success else "测试邮件发送失败")
+            if not success:
+                return 1
+
+        if args.crawl_once:
+            config = app.load_config()
+            setup_logging(config)
+            result = app.run_once(app.snapshot(config))
+            print(f"本次新增 {result['new_count']} 条；已登记采集器 {result['total_crawlers']} 个")
+            if result.get("source_error"):
+                print(result["source_error"], file=sys.stderr)
+                return 2
+            for site in result.get("failed_sites", []):
+                print(f"来源失败：{site['name']}：{site['error']}", file=sys.stderr)
+            if result.get("stopped"):
+                print("采集已停止")
+            elif result.get("failed_sites"):
+                return 1
+
+        if args.history:
+            return _print_history(app)
+
+        if not any((args.add_source, args.test_email, args.crawl_once, args.history)):
+            config = app.load_config()
+            setup_logging(config)
+            snapshot = app.snapshot(config)
+            schedule_config = config.get("schedule", {})
+            scheduler = Scheduler(
+                interval_minutes=schedule_config.get("interval_minutes", snapshot.interval),
+                run_immediately=schedule_config.get("run_immediately", True),
+            )
+            logging.getLogger("main").info("定时监控已启动，按 Ctrl+C 停止")
+            try:
+                scheduler.start(lambda: app.run_once(snapshot))
+            finally:
+                app.stop()
+        return 0
+    except (OSError, ValueError, TypeError, RuntimeError) as error:
+        print(f"错误：{error}", file=sys.stderr)
+        return 1
+    finally:
+        app.close()
 
 
-if __name__ == '__main__':
-    main()
+if __name__ == "__main__":
+    raise SystemExit(main())

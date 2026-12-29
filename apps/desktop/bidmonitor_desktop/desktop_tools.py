@@ -1,82 +1,10 @@
 """History browsing and explainable keyword rules for the original desktop app."""
-import csv
 import sqlite3
 import webbrowser
-from contextlib import closing
-from datetime import date
-from pathlib import Path
 import tkinter as tk
 from tkinter import ttk, filedialog, messagebox, scrolledtext
+from .history import History  # 兼容旧导入；实现位于无 Tkinter 依赖的 history.py。
 from .matcher.keyword import KeywordMatcher
-from . import paths
-
-
-class History:
-    def __init__(self, path=None):
-        self.path = Path(paths.database_path() if path is None else path).resolve()
-
-    def connect(self):
-        from .crawler.listing import is_notice_noise
-        db = sqlite3.connect(self.path.as_uri() + '?mode=ro', uri=True, timeout=10)
-        db.create_function('notice_noise', 2, is_notice_noise, deterministic=True)
-        return db
-
-    def sources(self):
-        if not self.path.exists():
-            return []
-        with closing(self.connect()) as db:
-            return [r[0] for r in db.execute("SELECT DISTINCT source FROM bids WHERE source<>'' AND NOT notice_noise(title,url) ORDER BY source")]
-
-    def query(self, keyword='', source='', notified='', start='', end='', limit=100, offset=0):
-        for value in (start, end):
-            if value:
-                date.fromisoformat(value)
-        if start and end and start > end:
-            raise ValueError('开始日期不能晚于结束日期')
-        clauses, args = ['NOT notice_noise(title,url)'], []
-        for term in keyword.split():
-            term = term.replace('\\', '\\\\').replace('%', '\\%').replace('_', '\\_')
-            clauses.append(r"(title LIKE ? ESCAPE '\' OR content LIKE ? ESCAPE '\' OR purchaser LIKE ? ESCAPE '\')")
-            args.extend(['%' + term + '%'] * 3)
-        if source:
-            clauses.append('source=?')
-            args.append(source)
-        if notified != '':
-            if str(notified) not in ('0', '1'):
-                raise ValueError('未知通知状态')
-            clauses.append('notified=?')
-            args.append(int(notified))
-        if start or end:
-            clauses.append("substr(publish_date,1,10) GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]'")
-        for value, operator in ((start, '>='), (end, '<=')):
-            if value:
-                clauses.append('substr(publish_date,1,10)' + operator + '?')
-                args.append(value)
-        if not self.path.exists():
-            return 0, []
-        where = ' WHERE ' + ' AND '.join(clauses) if clauses else ''
-        with closing(self.connect()) as db:
-            db.row_factory = sqlite3.Row
-            db.execute('BEGIN')
-            total = db.execute('SELECT COUNT(*) FROM bids' + where, args).fetchone()[0]
-            sql = 'SELECT title,publish_date,source,purchaser,notified,url,created_at FROM bids' + where + ' ORDER BY created_at DESC,id DESC'
-            if limit is not None:
-                sql += ' LIMIT ? OFFSET ?'
-                args.extend([max(1, int(limit)), max(0, int(offset))])
-            return total, [dict(r) for r in db.execute(sql, args)]
-
-    def export(self, path, **filters):
-        total, rows = self.query(**filters, limit=None)
-        def safe(value):
-            value = str(value or '')
-            return "'" + value if value.lstrip().startswith(('=', '+', '-', '@')) else value
-        with open(path, 'w', encoding='utf-8-sig', newline='') as stream:
-            writer = csv.writer(stream)
-            writer.writerow(['标题', '发布日期', '来源', '采购单位', '通知状态', '原文链接', '入库时间'])
-            for row in rows:
-                row['notified'] = '已完成通知' if row['notified'] else '待通知'
-                writer.writerow([safe(row[k]) for k in ('title', 'publish_date', 'source', 'purchaser', 'notified', 'url', 'created_at')])
-        return total
 
 
 def explain(include, exclude, must, title, content):
@@ -97,7 +25,7 @@ def show_history(gui):
     win = tk.Toplevel(gui.root)
     win.title('历史结果 · 查询与导出')
     win.geometry('1100x620')
-    history, variables, offset = History(), {}, [0]
+    history, variables, offset = gui.application, {}, [0]
     fields = ttk.Frame(win, padding=10)
     fields.pack(fill='x')
     for col, (key, label, width) in enumerate([('keyword','关键词（空格表示同时匹配）',24), ('source','来源',16), ('notified','通知状态',12), ('start','发布起始 YYYY-MM-DD',16), ('end','发布截止 YYYY-MM-DD',16)]):
@@ -106,7 +34,7 @@ def show_history(gui):
         ttk.Label(box, text=label).pack(anchor='w')
         variables[key] = tk.StringVar()
         if key in ('source', 'notified'):
-            values = ['全部来源'] + history.sources() if key == 'source' else ['全部状态','待通知','已完成通知']
+            values = ['全部来源'] + history.history_sources() if key == 'source' else ['全部状态','待通知','已完成通知']
             variables[key].set(values[0])
             widget = ttk.Combobox(box, textvariable=variables[key], values=values, state='readonly', width=width)
         else:
@@ -141,10 +69,10 @@ def show_history(gui):
         try:
             values = filters()
             position = 0 if reset else offset[0]
-            total, rows = history.query(**values, offset=position)
+            total, rows = history.query_history(**values, offset=position)
             if position >= total and position:
                 position = max(0, ((total - 1) // 100) * 100)
-                total, rows = history.query(**values, offset=position)
+                total, rows = history.query_history(**values, offset=position)
             offset[0], active[0] = position, values
             for item in tree.get_children(): tree.delete(item)
             for row in rows:
@@ -161,10 +89,10 @@ def show_history(gui):
     def export():
         try:
             values = filters()
-            history.query(**values,limit=1)
+            history.query_history(**values,limit=1)
             path = filedialog.asksaveasfilename(parent=win,title='导出全部符合条件的结果',defaultextension='.csv',filetypes=[('CSV文件','*.csv')])
             if path:
-                count = history.export(path,**values)
+                count = history.export_history(path,**values)
                 messagebox.showinfo('导出完成',f'已导出 {count} 条符合当前条件的记录。',parent=win)
         except (ValueError,sqlite3.Error,OSError) as error:
             messagebox.showerror('导出失败',str(error),parent=win)
