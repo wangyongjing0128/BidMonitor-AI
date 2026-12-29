@@ -1,8 +1,22 @@
-"""Desktop GUI launch entry point."""
+"""桌面版统一入口：无参数启动 GUI，有参数时提供同一应用的 CLI。"""
 import sys
 
 
-def main():
+def _configure_standard_streams():
+    """冻结 Windows 程序不能仅依赖环境变量；在任一入口输出中文前固定 UTF-8。"""
+    for stream in (sys.stdout, sys.stderr):
+        reconfigure = getattr(stream, "reconfigure", None)
+        if callable(reconfigure):
+            reconfigure(encoding="utf-8", errors="strict")
+
+
+def main(argv=None):
+    _configure_standard_streams()
+    arguments = list(argv or [])
+    if arguments:
+        from .main import main as cli_main
+        return cli_main(arguments)
+
     try:
         # 路径选择在创建任何 Tk 根窗口之前完成；主循环异常不在这里误标为启动失败。
         from .application import DesktopApplication

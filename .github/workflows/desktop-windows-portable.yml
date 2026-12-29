@@ -1,0 +1,138 @@
+name: Desktop Windows portable development build
+
+on:
+  push:
+    branches:
+      - desktop
+      - integration/desktop-1.8.0
+      - issue/3-windows-portable
+  pull_request: {}
+  workflow_dispatch:
+    inputs:
+      live_public_source:
+        description: "额外执行真实公开 HTTPS 来源；失败会使本次 workflow 失败"
+        type: boolean
+        default: false
+      source_url:
+        description: "仅勾选实时验收时使用的公开列表页；不填写账号或秘密参数"
+        type: string
+        default: "https://www.dsf.gov.mo/zh-hans/about/tenderInfo"
+      source_keyword:
+        description: "实时验收关键词；必须实际新增并在重启历史中可见"
+        type: string
+        default: "开标"
+
+permissions:
+  contents: read
+
+env:
+  PYTHONUTF8: "1"
+  PYTHONIOENCODING: "utf-8"
+
+jobs:
+  portable:
+    name: "Windows x64 · test + onedir + packaged acceptance"
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1
+        with:
+          python-version: "3.12"
+      - name: Install desktop test and pinned build dependencies
+        run: |
+          python -m pip install -r requirements.txt "pyinstaller==6.16.0"
+          python -c "import PyInstaller; print('PyInstaller', PyInstaller.__version__)"
+      - name: Run deterministic desktop tests
+        run: python -m unittest discover -s apps/desktop/tests -v
+      - name: Build a real PyInstaller onedir and verified development ZIP
+        shell: pwsh
+        env:
+          COMMIT: ${{ github.sha }}
+          RUN_ID: ${{ github.run_id }}
+          RUN_ATTEMPT: ${{ github.run_attempt }}
+        run: |
+          $ErrorActionPreference = "Stop"
+          $epoch = git log -1 --format=%ct $env:COMMIT
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python apps/desktop/packaging/build_portable.py `
+            --output-dir dist/issue-3/delivery `
+            --work-dir build/issue-3 `
+            --commit $env:COMMIT `
+            --run-id $env:RUN_ID `
+            --run-attempt $env:RUN_ATTEMPT `
+            --source-date-epoch $epoch
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Accept the unpacked exe with an isolated controlled source and GUI restart
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $archives = @(Get-ChildItem -LiteralPath "dist/issue-3/delivery" -Filter "*.zip" -File)
+          if ($archives.Count -ne 1) { throw "Expected exactly one portable .zip, found $($archives.Count)" }
+          $archive = $archives[0].FullName
+          $checksum = "$archive.sha256"
+          $manifest = "$archive.manifest.json"
+          python apps/desktop/packaging/check_portable.py `
+            --archive $archive --checksum $checksum --manifest $manifest `
+            --evidence-dir dist/issue-3/evidence/controlled `
+            --mode controlled --require-windows-gui
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Upload the verified development package, SHA-256 and manifest
+        if: success()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: desktop-windows-portable-development-${{ github.run_id }}-${{ github.run_attempt }}
+          if-no-files-found: error
+          retention-days: 14
+          path: |
+            dist/issue-3/delivery/*.zip
+            dist/issue-3/delivery/*.zip.sha256
+            dist/issue-3/delivery/*.zip.manifest.json
+      - name: Upload controlled packaged acceptance evidence, including failures
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: desktop-windows-portable-controlled-evidence-${{ github.run_id }}-${{ github.run_attempt }}
+          if-no-files-found: warn
+          retention-days: 14
+          path: dist/issue-3/evidence/controlled/*.json
+      - name: Record whether this run requested real public source acceptance
+        if: always()
+        shell: pwsh
+        env:
+          LIVE_REQUESTED: ${{ github.event_name == 'workflow_dispatch' && inputs.live_public_source }}
+        run: |
+          if ($env:LIVE_REQUESTED -eq "true") {
+            $message = "实时公开来源：本 run 已显式请求；必须查看 live step 的实际结果，controlled 通过不等于实时通过。"
+          } else {
+            $message = "实时公开来源：not_requested；本 run 未执行 Issue #3 的实时公开来源验收。"
+          }
+          Add-Content -Path $env:GITHUB_STEP_SUMMARY -Value $message -Encoding utf8
+      - name: Explicitly requested real public source acceptance using the same packed exe
+        id: live_acceptance
+        if: ${{ github.event_name == 'workflow_dispatch' && inputs.live_public_source }}
+        shell: pwsh
+        env:
+          LIVE_SOURCE_URL: ${{ inputs.source_url }}
+          LIVE_SOURCE_KEYWORD: ${{ inputs.source_keyword }}
+        run: |
+          $ErrorActionPreference = "Stop"
+          $archives = @(Get-ChildItem -LiteralPath "dist/issue-3/delivery" -Filter "*.zip" -File)
+          if ($archives.Count -ne 1) { throw "Expected exactly one portable .zip, found $($archives.Count)" }
+          $archive = $archives[0].FullName
+          python apps/desktop/packaging/check_portable.py `
+            --archive $archive --checksum "$archive.sha256" --manifest "$archive.manifest.json" `
+            --evidence-dir dist/issue-3/evidence/live `
+            --mode live --source-url $env:LIVE_SOURCE_URL --keyword $env:LIVE_SOURCE_KEYWORD `
+            --require-windows-gui
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Upload real public source evidence with its actual pass/fail status
+        if: ${{ always() && github.event_name == 'workflow_dispatch' && inputs.live_public_source && steps.live_acceptance.outcome != 'skipped' }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: desktop-windows-portable-live-evidence-${{ github.run_id }}-${{ github.run_attempt }}
+          if-no-files-found: error
+          retention-days: 14
+          path: dist/issue-3/evidence/live/live-public-source.json
