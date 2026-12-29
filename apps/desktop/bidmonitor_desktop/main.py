@@ -56,7 +56,15 @@ def _parser():
     parser.add_argument("--history", action="store_true", help="查看本机历史结果")
     parser.add_argument("--data-paths", action="store_true", help="显示实际数据目录、配置、数据库和日志路径")
     parser.add_argument("--migrate-credentials", action="store_true", help="备份无秘密普通配置并迁移旧版明文凭据")
-    parser.add_argument("--yes", action="store_true", help="与 --migrate-credentials 合用，表示明确同意迁移")
+    parser.add_argument("--export-diagnostics", metavar="JSON", help="导出遮蔽秘密的诊断；不清理历史公告")
+    parser.add_argument("--backup", metavar="ZIP", help="创建并验证不含 Windows 凭据的普通配置和数据库备份")
+    parser.add_argument("--verify-backup", metavar="ZIP", help="独立验证备份清单、SHA-256、普通配置和 SQLite 完整性")
+    parser.add_argument("--restore-backup", metavar="ZIP", help="恢复普通配置和数据库；必须同时传入 --yes")
+    parser.add_argument(
+        "--delete-all-data", metavar="确认短语",
+        help="彻底删除选定桌面数据目录；确认短语必须是：彻底删除桌面数据",
+    )
+    parser.add_argument("--yes", action="store_true", help="与 --migrate-credentials 或 --restore-backup 合用，表示明确同意")
     parser.add_argument(
         "--tray-dependencies", action="store_true",
         help="只读报告本进程 pystray/Pillow 实际导入结果，不读取配置或用户数据",
@@ -95,19 +103,30 @@ def main(argv=None, application=None):
     args = _parser().parse_args(argv)
     app = application
     try:
+        data_protection_actions = [
+            args.export_diagnostics is not None,
+            args.backup is not None, args.verify_backup is not None,
+            args.restore_backup is not None, args.delete_all_data is not None,
+        ]
+        if any(data_protection_actions) and (
+                sum(data_protection_actions) != 1 or any((
+                    args.data_paths, args.add_source, args.test_email, args.crawl_once,
+                    args.history, args.migrate_credentials, args.tray_dependencies,
+                ))):
+            raise ValueError("诊断、备份、验证、恢复和彻底删除必须分别单独执行，不能与其他操作组合")
         if args.data_paths and any((
                 args.add_source, args.test_email, args.crawl_once, args.history,
                 args.migrate_credentials, args.tray_dependencies)):
             raise ValueError("--data-paths 是只读诊断，不能与采集、来源、邮件、历史、迁移或托盘诊断同时使用")
-        if args.yes and not args.migrate_credentials:
-            raise ValueError("--yes 只能与 --migrate-credentials 合用")
+        if args.yes and not (args.migrate_credentials or args.restore_backup):
+            raise ValueError("--yes 只能与 --migrate-credentials 或 --restore-backup 合用")
         if args.migrate_credentials and any((
                 args.add_source, args.test_email, args.crawl_once, args.history,
                 args.tray_dependencies)):
             raise ValueError("凭据迁移必须单独执行，不能与采集、来源、邮件、历史或托盘诊断组合")
         if args.tray_dependencies:
             if any((args.add_source, args.test_email, args.crawl_once, args.history,
-                    args.migrate_credentials)):
+                    args.migrate_credentials, *data_protection_actions)):
                 raise ValueError("--tray-dependencies 是只读诊断，不能与其他操作同时使用")
             diagnostics = tray_dependency_diagnostics()
             print(json.dumps(diagnostics, ensure_ascii=False))
@@ -117,6 +136,41 @@ def main(argv=None, application=None):
             app = DesktopApplication(config_file=config_file)
         if args.data_paths:
             _print_data_paths(app)
+            return 0
+
+        if args.export_diagnostics is not None:
+            destination = app.export_diagnostics(args.export_diagnostics)
+            print(f"诊断已导出并遮蔽秘密：{destination}；未自动清理历史公告。")
+            return 0
+        if args.backup is not None:
+            result = app.create_backup(args.backup)
+            print(f"备份已创建并验证：{result['backup_file']}")
+            print("备份不含 Windows 凭据或认证材料；恢复后需要重新授权秘密。")
+            return 0
+        if args.verify_backup is not None:
+            result = app.verify_backup(args.verify_backup)
+            print(
+                f"备份有效：{result['backup_file']}；公告 {result['database']['notice_count']} 条；"
+                "不含 Windows 凭据，恢复后需重新授权秘密。"
+            )
+            return 0
+        if args.restore_backup is not None:
+            result = app.restore_backup(args.restore_backup, confirmed=args.yes)
+            if result["status"] == "confirmation_required":
+                print(result["message"] + " 确认后请同时传入 --yes。", file=sys.stderr)
+                return 2
+            print(result["message"])
+            return 0
+        if args.delete_all_data is not None:
+            result = app.delete_all_data(confirmation=args.delete_all_data)
+            if result["status"] == "confirmation_required":
+                print(result["message"], file=sys.stderr)
+                print(
+                    f"如确认仅彻底删除 {result['data_home']}，请使用确认短语："
+                    + result["required_confirmation"], file=sys.stderr,
+                )
+                return 2
+            print(result["message"])
             return 0
 
         if args.migrate_credentials:

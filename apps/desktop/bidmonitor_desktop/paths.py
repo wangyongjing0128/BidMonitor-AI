@@ -75,6 +75,25 @@ def paths_for_home(home, selection='explicit', config_format='json') -> DataPath
     )
 
 
+def prefer_existing_config_file(config_file) -> Path:
+    """Give GUI and CLI one effective file: existing JSON, otherwise existing YAML."""
+    config_file = Path(config_file).expanduser().resolve()
+    if config_file.suffix.lower() == '.json' and config_file.name == 'user_config.json':
+        json_file = config_file
+        yaml_file = config_file.parent / 'config' / 'config.yaml'
+    elif (config_file.suffix.lower() in ('.yaml', '.yml')
+          and config_file.name == 'config.yaml' and config_file.parent.name == 'config'):
+        yaml_file = config_file
+        json_file = config_file.parent.parent / 'user_config.json'
+    else:
+        return config_file
+    if json_file.is_file():
+        return json_file
+    if yaml_file.is_file():
+        return yaml_file
+    return config_file
+
+
 def configured_mode() -> str:
     configured = os.environ.get('BIDMONITOR_DESKTOP_MODE', '').strip().lower()
     if configured and configured not in ('portable', 'installed'):
@@ -166,4 +185,5 @@ def config_path() -> Path:
 
 
 def cli_config_path() -> Path:
-    return select_data_paths(config_format='yaml').config_file
+    selected = select_data_paths(config_format='yaml')
+    return prefer_existing_config_file(selected.config_file)

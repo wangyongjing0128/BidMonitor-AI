@@ -37,6 +37,7 @@ apps/
     storage/                  桌面SQLite数据存储
     notifier/                 邮件、短信、微信、语音
     paths.py                  桌面私有数据路径
+    data_protection.py        桌面本机备份、恢复与删除实现
   workbench/bidmonitor_workbench/
     api.py                    工作台HTTP接口
     collectors/               全国与省级来源采集
@@ -87,7 +88,7 @@ python -m venv .venv
 # 也可使用包入口：python -m apps.desktop.bidmonitor_desktop
 ```
 
-桌面 CLI 与 GUI 共用同一个应用 Module。CLI 默认读取所选运行目录的 `config/config.yaml`，也可用 `--config` 指定旧配置：
+桌面 CLI 与 GUI 共用同一个应用 Module。CLI 在全新目录默认使用 `config/config.yaml`，GUI 默认使用 `user_config.json`；一旦目录中已有配置，两个入口统一选择现有 JSON（优先）或 YAML，不会再分别备份/恢复不同文件。也可用 `--config` 显式指定配置：
 
 ```powershell
 python -m apps.desktop.bidmonitor_desktop.main --add-source "公开来源名称" "https://example.com/notices"
@@ -96,6 +97,26 @@ python -m apps.desktop.bidmonitor_desktop.main --history
 ```
 
 支持自定义网站、普通/浏览器采集、AI模型列表与实际调用检测、历史结果查询和CSV导出、规则预览及通知重试。至少启用一个有效来源；填写 AI 信息本身不会配置采集来源。模型列表不保证每个模型都有调用权限，调用检测可能消耗接口额度。
+
+### 桌面本机备份、恢复与彻底删除
+
+GUI 的「数据管理」菜单提供创建并验证备份、验证并恢复备份、导出诊断和彻底删除数据。CLI 使用同一桌面 Module：
+
+```powershell
+python -m apps.desktop.bidmonitor_desktop.main --backup "D:\SafeLocation\desktop.zip"
+python -m apps.desktop.bidmonitor_desktop.main --verify-backup "D:\SafeLocation\desktop.zip"
+python -m apps.desktop.bidmonitor_desktop.main --export-diagnostics "D:\SafeLocation\diagnostics.json"
+# 恢复会替换当前普通配置和数据库，必须单独明确确认：
+python -m apps.desktop.bidmonitor_desktop.main --restore-backup "D:\SafeLocation\desktop.zip" --yes
+# 删除不复用恢复确认；以下完整短语才会执行：
+python -m apps.desktop.bidmonitor_desktop.main --delete-all-data "彻底删除桌面数据"
+```
+
+备份 ZIP 固定包含无秘密普通配置、经 SQLite 一致性快照生成的数据库和逐项 SHA-256 清单。普通配置必须实际存在且非空，不能把缺失配置静默包装成有效备份。创建后会重新打开归档并验证 JSON、清单、哈希、SQLite 完整性和公告表。已存在的目标不会被直接覆盖。Windows 凭据管理器中的值、凭据引用及认证材料不进入备份或清单。GUI 恢复成功后会关闭仍持有旧内存配置的窗口，防止后续保存把恢复结果覆盖；请重新启动应用，确认公告和普通设置，再在 AI、邮箱及各通知设置中重新输入并保存秘密。CLI 恢复后同样应重启。复制备份不会复制或重绑定 Windows 凭据。当前旧凭据缺失或不可读时，仍允许恢复经过严格结构/秘密校验的备份；归档不会导入这些秘密。
+
+恢复前先完整验证备份、暂存新文件并生成现有数据库的保护副本。替换或恢复后校验失败会回滚已尝试的配置和数据库；如果回滚本身失败，界面会明确报告并保留保护副本，不能继续写入。安装模式的旧目录/冲突写闸门仍然有效；旧样本可以先做只读备份，但带非空 WAL 时须先关闭旧程序并进入受控迁移，备份不会创建 sidecar。
+
+彻底删除只作用于界面和 `--data-paths` 所示的当前桌面数据目录，必须独立输入完整确认短语；GUI 会先关闭指向该目录的常驻日志句柄、停止应用和托盘，再调用 Module，避免 Windows 文件占用。共享 `runtime`、程序目录、其他上下文及其上级目录会拒绝删除；其他桌面目录、工作台、历史 Web 和 Windows 凭据均不被操作。位于该目录内的备份也会删除，需保留时请先把备份放到目录外。诊断导出继续按凭据规则遮蔽秘密及认证材料；创建、验证、导出诊断和检查更新均不会自动清理历史公告。
 
 团队工作台：
 
@@ -162,7 +183,7 @@ PYTHONPATH=. .venv/bin/python scripts/verify_source_catalogue.py
 - 桌面 JSON 为所选目录的 `user_config.json`，YAML 为 `config/config.yaml`，数据库为 `data/bids.db`，默认 GUI 日志为 `output_log.txt`；不会读取工作台的父目录配置。
 - 桌面没有安装标记时默认便携模式。程序目录中的 `.bidmonitor-installed` 标记表示安装模式；也可用 `BIDMONITOR_DESKTOP_MODE=portable` 或 `installed` 明确选择。安装器应在安装目录写入该标记，便携包不得包含它。
 - `BIDMONITOR_DESKTOP_HOME` 优先于模式、安装标记和旧目录识别。启动程序前设置变量，不要在运行中切换路径。
-- 安装模式检测到程序目录中的旧配置或数据库时，可以读取配置和历史；旧目录只有 JSON 或 YAML 其中一种时，GUI 与 CLI 都会回退读取实际存在的那一份。保存、采集与清除历史会提示先进入受控迁移；默认日志仍写入 LOCALAPPDATA，配置日志若指向安装目录会被拒绝。若旧库带尚未检查点的非空 WAL，只读查询会在连接前停止并提示关闭旧程序和受控迁移，不会为读取而创建 SHM。若旧目录与已有安装数据并存，则显示冲突诊断、读取安装数据并暂停写入，绝不自动合并。
+- GUI 与 CLI 对同目录配置使用一致选择：已有 `user_config.json` 时共同使用 JSON，否则使用已有 `config/config.yaml`；两者都缺失时才保留 GUI JSON / CLI YAML 的各自初始默认。双文件并存因此明确由 JSON 优先，需要继续使用旧 YAML 时须显式 `--config`。秘密命名空间随实际选择的配置文件路径确定，切换格式可能需要重新授权。`--config` 或 Module 显式 `config_file` 始终优先。安装模式检测到程序目录中的旧配置或数据库时，可以读取配置和历史；旧目录只有 JSON 或 YAML 其中一种时，GUI 与 CLI 都会回退读取实际存在的那一份。保存、采集与清除历史会提示先进入受控迁移；默认日志仍写入 LOCALAPPDATA，配置日志若指向安装目录会被拒绝。若旧库带尚未检查点的非空 WAL，只读查询会在连接前停止并提示关闭旧程序和受控迁移，不会为读取而创建 SHM。若旧目录与已有安装数据并存，则显示冲突诊断、读取安装数据并暂停写入，绝不自动合并。
 - 非法 `BIDMONITOR_DESKTOP_MODE` 即使同时设置显式目录也会明确报错；GUI 对这类启动路径错误提供中文控制台信息，并在显示服务可用时弹出中文提示。
 - GUI 启动日志显示实际数据目录。CLI 可执行 `python -m apps.desktop.bidmonitor_desktop.main --data-paths` 查看模式、配置、数据库、默认日志和迁移状态；该命令只读，不启动采集，也不能与采集、来源、邮件或历史动作组合。
 - CLI 的相对 `logging.file` 同样相对实际桌面数据目录；工作台显式传入的数据库路径优先，其次是 `BIDMONITOR_DB`，再根据所选运行目录确定路径。

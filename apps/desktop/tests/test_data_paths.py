@@ -250,6 +250,13 @@ class DesktopDataPathsTest(unittest.TestCase):
                 application.run_once(snapshot)
             with self.assertRaisesRegex(RuntimeError, "受控迁移"):
                 application.clear_history()
+            with self.assertRaisesRegex(RuntimeError, "受控迁移"):
+                application.restore_backup(self.root / "unused.zip", confirmed=True)
+            with self.assertRaisesRegex(RuntimeError, "受控迁移"):
+                application.delete_all_data(confirmation="彻底删除桌面数据")
+            backup = self.root / "installed-legacy-read-only.zip"
+            application.create_backup(backup)
+            self.assertEqual(1, application.verify_backup(backup)["database"]["notice_count"])
             application.close()
 
             restarted = self.application()
@@ -360,6 +367,9 @@ class DesktopDataPathsTest(unittest.TestCase):
             self.assertGreater((source / "bids.db-wal").stat().st_size, 0)
 
             legacy = self.program / "original_desktop"
+            legacy.mkdir(parents=True, exist_ok=True)
+            (legacy / "user_config.json").write_text(
+                '{"keywords":"旧配置","custom_sites":[]}', encoding="utf-8")
             database_file = legacy / "data" / "bids.db"
             database_file.parent.mkdir(parents=True)
             shutil.copyfile(source_db, database_file)
@@ -374,7 +384,9 @@ class DesktopDataPathsTest(unittest.TestCase):
             outcomes = {}
             for name, action in (
                     ("history", application.query_history),
-                    ("source_status", application.source_status)):
+                    ("source_status", application.source_status),
+                    ("backup", lambda: application.create_backup(
+                        self.root / "pending-wal.zip"))):
                 try:
                     action()
                     outcomes[name] = None
@@ -388,6 +400,7 @@ class DesktopDataPathsTest(unittest.TestCase):
                 self.assertIsInstance(outcome, RuntimeError)
                 self.assertIn("WAL", str(outcome))
                 self.assertIn("受控迁移", str(outcome))
+        self.assertFalse((self.root / "pending-wal.zip").exists())
 
 
     def test_invalid_mode_is_rejected_even_with_explicit_home(self):
