@@ -194,6 +194,7 @@ class DesktopApplicationTest(unittest.TestCase):
         database_file = self.home / "data" / "bids.db"
         database_file.parent.mkdir(parents=True)
         with sqlite3.connect(database_file) as connection:
+            connection.execute("PRAGMA journal_mode=WAL")
             connection.execute("""
                 CREATE TABLE bids (
                     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -213,9 +214,14 @@ class DesktopApplicationTest(unittest.TestCase):
                 VALUES ('legacy-1', '旧版无人机采购公告', 'https://legacy.test/1',
                         '2026-12-01', '旧来源', '', '旧采购单位')
             """)
+        connection.close()
         before = {
             path: hashlib.sha256(path.read_bytes()).digest()
             for path in (config_file, database_file)
+        }
+        before_files = {
+            path.relative_to(self.home): hashlib.sha256(path.read_bytes()).digest()
+            for path in self.home.rglob("*") if path.is_file()
         }
         application = self.application(config_file=config_file)
 
@@ -229,6 +235,10 @@ class DesktopApplicationTest(unittest.TestCase):
         self.assertEqual(before, {
             path: hashlib.sha256(path.read_bytes()).digest()
             for path in (config_file, database_file)
+        })
+        self.assertEqual(before_files, {
+            path.relative_to(self.home): hashlib.sha256(path.read_bytes()).digest()
+            for path in self.home.rglob("*") if path.is_file()
         })
 
 

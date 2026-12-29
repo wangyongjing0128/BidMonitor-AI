@@ -14,7 +14,19 @@ class History:
 
     def connect(self):
         from .crawler.listing import is_notice_noise
-        db = sqlite3.connect(self.path.as_uri() + '?mode=ro', uri=True, timeout=10)
+        uri = self.path.as_uri() + '?mode=ro'
+        wal_path = self.path.with_name(self.path.name + '-wal')
+        # A dormant/checkpointed database must remain a truly read-only sample:
+        # plain mode=ro can still create WAL/SHM sidecars beside an old WAL DB.
+        # A non-empty WAL needs normal read-only WAL processing so recent commits
+        # remain visible while the application is collecting.
+        try:
+            has_pending_wal = wal_path.stat().st_size > 0
+        except FileNotFoundError:
+            has_pending_wal = False
+        if not has_pending_wal:
+            uri += '&immutable=1'
+        db = sqlite3.connect(uri, uri=True, timeout=10)
         db.create_function('notice_noise', 2, is_notice_noise, deterministic=True)
         return db
 
