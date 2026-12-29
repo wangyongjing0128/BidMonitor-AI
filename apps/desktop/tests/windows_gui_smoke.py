@@ -257,6 +257,10 @@ class GuiSmoke:
 
     def complete_source_manager(self):
         dialog = find_toplevel(self.root, "网站源管理")
+        # 保留原有操作和断言，同时记录同弹窗其他关键操作的真实几何。
+        self.reveal(self.button("✅ 全选", dialog))
+        self.reveal(self.button("❌ 取消全选", dialog))
+        self.reveal(self.button("取消", dialog))
         notebooks = [w for w in walk_widgets(dialog) if isinstance(w, self.ttk.Notebook)]
         assert len(notebooks) == 1
         notebook = notebooks[0]
@@ -267,6 +271,8 @@ class GuiSmoke:
         else:
             raise AssertionError("找不到“自定义网站”页")
         self.root.update_idletasks()
+        self.reveal(self.button("✏️ 编辑", dialog))
+        self.reveal(self.button("❌ 删除", dialog))
         self.schedule(self.complete_custom_source, 150)
         self.activate(self.button("➕ 添加", dialog))
         self.activate(self.button("保存并关闭", dialog))
@@ -278,6 +284,7 @@ class GuiSmoke:
         for entry, value in zip(entries, (SOURCE_NAME, SOURCE_URL)):
             entry.delete(0, self.tk.END)
             entry.insert(0, value)
+        self.reveal(self.button("取消", dialog))
         self.activate(self.button("确定", dialog))
 
     def run_success(self):
