@@ -1,4 +1,4 @@
-"""Issue #2 的真实 Tk GUI 冒烟与 Windows 缩放证据采集。
+"""Issue #5 的真实 Tk GUI 冒烟；保留 Issue #2 全流程与 Windows 缩放证据。
 
 默认模式只在 Windows 10/11 上运行，并要求系统实际 DPI 与 --scale 一致。
 --functional-only 仅用于其他桌面环境调试，永远不会把结果记为 Windows 验收。
@@ -94,7 +94,15 @@ class ControlledCrawler:
             if stop_event is not None:
                 stop_event.wait(10)
             return []
-        return [self.notice(2)]
+        if self.calls == 3:
+            return [self.notice(2)]
+        if self.calls == 4:
+            self.last_status = "partial"
+            self.last_error = "只读取到部分公告"
+            return []
+        self.last_status = "fetch_failed"
+        self.last_error = "确定性 UI 实时失败"
+        return None
 
     @staticmethod
     def notice(number):
@@ -203,6 +211,16 @@ class GuiSmoke:
     def button(self, text, parent=None):
         return find_by_text(parent or self.root, text, (self.tk.Button, self.ttk.Button))
 
+    def visible_label(self, *fragments):
+        matches = [
+            widget for widget in walk_widgets(self.root)
+            if isinstance(widget, (self.tk.Label, self.ttk.Label)) and
+            all(fragment in visible_text(widget, self.root) for fragment in fragments)
+        ]
+        if len(matches) != 1:
+            raise AssertionError(f"状态文本 {fragments!r} 应恰好有一个可见标签，实际 {len(matches)} 个")
+        return self.reveal(matches[0])
+
     def capture(self, name):
         from PIL import ImageGrab
         self.root.update_idletasks()
@@ -243,7 +261,20 @@ class GuiSmoke:
             "tk_scaling": float(self.root.tk.call("tk", "scaling")),
         }
         self.capture("ready")
-        self.schedule(self.open_source_manager, 150)
+        self.schedule(self.run_empty_source, 150)
+
+    def run_empty_source(self):
+        self.activate(self.button("🔍 立即检索"))
+        self.wait_until(
+            lambda: str(self.button("🔍 立即检索").cget("state")) == "normal",
+            self.empty_source_finished, "空来源配置错误已显示且控件恢复")
+
+    def empty_source_finished(self):
+        assert self.crawler.calls == 0
+        self.visible_label("没有有效的采集来源", "网站源管理")
+        self.checkpoint("GUI 空来源启动前配置错误可见", crawler_calls=self.crawler.calls)
+        self.capture("empty-source-error")
+        self.schedule(self.open_source_manager)
 
     def open_source_manager(self):
         self.schedule(self.complete_source_manager, 150)
@@ -251,7 +282,11 @@ class GuiSmoke:
         config = self.application.load_config()
         assert config["custom_sites"] == [{"name": SOURCE_NAME, "url": SOURCE_URL}]
         assert config["enabled_sites"] == []
-        self.checkpoint("GUI 保存一个来源", source=SOURCE_URL)
+        source_status = self.application.source_status()
+        assert source_status["registered_count"] == 1
+        assert source_status["verified_count"] == 0
+        self.visible_label("已登记来源 1 个", "已验证来源 0 个")
+        self.checkpoint("GUI 保存一个来源并区分未验证状态", source=SOURCE_URL)
         self.capture("source-saved")
         self.schedule(self.run_success)
 
@@ -296,7 +331,12 @@ class GuiSmoke:
     def success_finished(self):
         total, rows = self.application.query_history()
         assert total == 1 and rows[0]["title"] == NOTICE_TITLES[0]
-        self.checkpoint("GUI 单次采集并由 Interface 查看结果", history_total=total)
+        status = self.application.source_status()
+        assert status["verified_count"] == 1
+        self.first_verified_at = status["sources"][0]["last_verified_at"]
+        assert self.first_verified_at
+        self.visible_label("最近验证：", self.first_verified_at)
+        self.checkpoint("GUI 单次采集、最近验证时间可见并由 Interface 查看结果", history_total=total)
         self.capture("first-result")
         self.schedule(self.run_stop)
 
@@ -343,7 +383,43 @@ class GuiSmoke:
     def recovery_finished(self):
         total, _ = self.application.query_history()
         assert total == 2
+        self.latest_verified_at = self.application.source_status()["sources"][0]["last_verified_at"]
+        assert self.latest_verified_at
         self.checkpoint("异常后无需重启即可再次采集", history_total=total)
+        self.schedule(self.run_partial)
+
+    def run_partial(self):
+        self.activate(self.button("🔍 立即检索"))
+        self.wait_until(
+            lambda: self.crawler.calls == 4 and str(self.button("🔍 立即检索").cget("state")) == "normal",
+            self.partial_finished, "部分采集状态已显示")
+
+    def partial_finished(self):
+        status = self.application.source_status()
+        assert status["collection_state"] == "partial"
+        assert status["verified_count"] == 1
+        assert status["sources"][0]["last_verified_at"] == self.latest_verified_at
+        self.visible_label("最近部分采集 1 个")
+        self.visible_label("只读取到部分公告")
+        self.checkpoint("GUI 部分采集及不完整结果提示可见")
+        self.capture("partial-source")
+        self.schedule(self.run_source_failure)
+
+    def run_source_failure(self):
+        self.activate(self.button("🔍 立即检索"))
+        self.wait_until(
+            lambda: self.crawler.calls == 5 and str(self.button("🔍 立即检索").cget("state")) == "normal",
+            self.source_failure_finished, "实时来源失败状态已显示")
+
+    def source_failure_finished(self):
+        status = self.application.source_status()
+        assert status["collection_state"] == "failed"
+        assert status["verified_count"] == 1
+        assert status["sources"][0]["last_verified_at"] == self.latest_verified_at
+        self.visible_label("最近来源失败 1 个")
+        self.visible_label("确定性 UI 实时失败", self.latest_verified_at)
+        self.checkpoint("GUI 实时失败可见且不刷新最近验证时间")
+        self.capture("source-failure")
         self.schedule(self.open_history)
 
     def open_history(self):
@@ -438,7 +514,7 @@ def main(argv=None):
     args.evidence_dir.mkdir(parents=True, exist_ok=True)
     prepare_windows_dpi_awareness()
     evidence = {
-        "schema_version": 1, "issue": 2,
+        "schema_version": 2, "issue": 5,
         "mode": "functional_only" if args.functional_only else "windows_gui_acceptance",
         "status": "running", "windows_acceptance": "not_run",
         "requested_scale_percent": args.scale, "platform": platform.platform(),

@@ -231,9 +231,12 @@ class BaseCrawler(ABC):
         if not all_bids:
             self.last_status, self.last_error = 'no_announcements', '未提取到公告，需检查列表入口或页面结构'
             return None
-        self.last_status = 'partial' if failed_count else 'ok'
         if failed_count:
+            self.last_status = 'partial'
             self.last_error = f'{len(urls)}个列表页中有{failed_count}页失败，可能漏采'
+        elif self.last_status not in ('partial', 'partial_load'):
+            # 浏览器侧已确认的部分加载不能被专用 Adapter 改写成完整成功。
+            self.last_status = 'ok'
         return all_bids
     
     def _is_blocked(self, html: str) -> bool:

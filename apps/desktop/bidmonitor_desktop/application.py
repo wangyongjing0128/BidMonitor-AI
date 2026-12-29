@@ -1,15 +1,19 @@
 """桌面应用 Module：GUI、CLI 与自动化测试共用的业务 Interface。"""
 import copy
 import json
+import sqlite3
 import threading
+from contextlib import closing
 from dataclasses import dataclass
+from datetime import datetime, timezone
 from pathlib import Path
 from urllib.parse import urlsplit
 
 import yaml
 
+from .browser import SystemChromeAdapter
 from .history import History
-from .monitor_core import MonitorCore
+from .monitor_core import MonitorCore, get_default_sites
 from .notifier.service import NotificationService
 from .storage.storage import Storage
 
@@ -37,7 +41,8 @@ class DesktopApplication:
     """通过一个小型 Interface 组合配置、采集、存储、历史和通知。"""
 
     def __init__(self, home=None, config_file=None, database_file=None,
-                 crawler_factory=None, notification_factory=NotificationService):
+                 crawler_factory=None, notification_factory=NotificationService, clock=None,
+                 browser_adapter=None):
         from . import paths
 
         self.home = Path(home).expanduser().resolve() if home is not None else paths.runtime_home()
@@ -45,6 +50,8 @@ class DesktopApplication:
         self.database_file = Path(database_file) if database_file is not None else self.home / "data" / "bids.db"
         self._crawler_factory = crawler_factory
         self._notification_factory = notification_factory
+        self._clock = clock or (lambda: datetime.now(timezone.utc).isoformat())
+        self._browser_adapter = browser_adapter or SystemChromeAdapter()
         self._state_lock = threading.Lock()
         self._stop_event = threading.Event()
         self._running = False
@@ -122,6 +129,158 @@ class DesktopApplication:
         config["custom_sites"] = sources
         return self.save_config(config)
 
+    def browser_status(self):
+        """返回可选浏览器环境；此检测不影响普通采集，也不等于来源验证。"""
+        return copy.deepcopy(self._browser_adapter.detect())
+
+    def open_chrome_download(self, consent=False):
+        """只有调用者传入用户明确同意时才打开系统 Chrome 官方下载页。"""
+        if consent is not True:
+            return False
+        return bool(self._browser_adapter.open_download_page())
+
+    def _registered_sources(self, config):
+        """保留全部已登记条目及其有效性；有效性与实际验证严格分离。"""
+        sources = []
+        enabled = config.get("enabled_sites", [])
+        if not isinstance(enabled, list):
+            enabled = []
+        defaults = get_default_sites()
+        for raw_key in enabled:
+            key = str(raw_key)
+            if key in defaults:
+                site = defaults[key]
+                sources.append({
+                    "source_id": f"builtin:{key}", "name": site["name"],
+                    "url": site["url"], "valid": True, "configuration_error": "",
+                })
+            else:
+                sources.append({
+                    "source_id": f"builtin:{key}", "name": key or "未命名内置来源",
+                    "url": "", "valid": False,
+                    "configuration_error": "未识别的网站标识，请重新选择来源",
+                })
+        custom_sites = config.get("custom_sites", [])
+        if not isinstance(custom_sites, list):
+            custom_sites = []
+        for index, site in enumerate(custom_sites, 1):
+            if not isinstance(site, dict):
+                sources.append({
+                    "source_id": f"custom:index:{index}", "name": f"自定义网站 {index}",
+                    "url": "", "valid": False,
+                    "configuration_error": "来源配置格式错误，请重新添加",
+                })
+                continue
+            raw_url = str(site.get("url") or "").strip()
+            name = str(site.get("name") or "").strip() or f"自定义网站 {index}"
+            try:
+                name, url = self._validate_source(site.get("name"), site.get("url"))
+            except ValueError as error:
+                sources.append({
+                    "source_id": f"custom:{raw_url}" if raw_url else f"custom:index:{index}",
+                    "name": name, "url": raw_url, "valid": False,
+                    "configuration_error": str(error),
+                })
+                continue
+            sources.append({
+                "source_id": f"custom:{url}", "name": name, "url": url,
+                "valid": True, "configuration_error": "",
+            })
+        return sources
+
+    def _read_source_states(self):
+        if not self.database_file.exists():
+            return {}
+        try:
+            # 与历史查询共用只读 WAL/immutable 策略，不为旧样本创建 sidecar。
+            with closing(History(self.database_file).connect()) as connection:
+                rows = connection.execute("""
+                    SELECT source_id, state, last_attempt_at, last_verified_at, last_error
+                    FROM source_states
+                """).fetchall()
+        except sqlite3.OperationalError as error:
+            if "no such table" in str(error).lower():
+                return {}
+            raise
+        return {row[0]: {
+            "state": row[1], "last_attempt_at": row[2],
+            "last_verified_at": row[3], "last_error": row[4],
+        } for row in rows}
+
+    def source_status(self):
+        """公开已登记、配置有效性、实际验证及最近结果，不暗示完整覆盖。"""
+        sources = self._registered_sources(self.snapshot().config())
+        states = self._read_source_states()
+        for source in sources:
+            state = states.get(source["source_id"], {})
+            raw_state = state.get("state", "unverified")
+            last_verified = state.get("last_verified_at")
+            last_error = state.get("last_error", "")
+            public_state = raw_state if raw_state in (
+                "unverified", "verified", "partial", "stopped") else (
+                    "failed" if raw_state else "unverified")
+            source.update({
+                "state": public_state,
+                "last_attempt_at": state.get("last_attempt_at"),
+                "last_verified_at": last_verified,
+                "last_error": last_error,
+            })
+            verification = f"最近验证：{last_verified}" if last_verified else "尚无验证成功记录"
+            if not source["valid"]:
+                source["state"] = "invalid"
+                source["message"] = f"来源配置无效：{source['configuration_error']}"
+            elif public_state == "failed":
+                source["message"] = f"最近采集失败：{last_error or '未知错误'}；{verification}"
+            elif public_state == "partial":
+                source["message"] = f"最近仅完成部分采集：{last_error or '结果可能不完整'}；{verification}"
+            elif public_state == "stopped":
+                source["message"] = f"最近采集已停止，未记为验证成功；{verification}"
+            elif public_state == "verified":
+                source["message"] = f"最近采集成功；{verification}。不代表以后持续可用或完整覆盖"
+            else:
+                source["message"] = "已登记，尚未通过实际采集验证"
+        valid_count = sum(source["valid"] for source in sources)
+        verified_count = sum(
+            source["valid"] and bool(source["last_verified_at"]) for source in sources)
+        invalid_count = sum(not source["valid"] for source in sources)
+        failed_count = sum(source["state"] == "failed" for source in sources)
+        partial_count = sum(source["state"] == "partial" for source in sources)
+        summary = (
+            f"已登记来源 {len(sources)} 个（有效 {valid_count} 个）；"
+            f"已验证来源 {verified_count} 个。登记不代表实际可用或完整覆盖。"
+        )
+        if invalid_count:
+            summary += f"无效登记 {invalid_count} 个，请按来源明细修正。"
+        if failed_count:
+            summary += f"最近来源失败 {failed_count} 个，结果可能不完整。"
+        if partial_count:
+            summary += f"最近部分采集 {partial_count} 个，结果可能不完整。"
+        current_successes = sum(source["state"] == "verified" for source in sources)
+        stopped_count = sum(source["state"] == "stopped" for source in sources)
+        attempted_valid = any(
+            source["valid"] and source["last_attempt_at"] for source in sources)
+        if invalid_count and not attempted_valid:
+            collection_state = "invalid"
+        elif invalid_count or partial_count or (failed_count and current_successes):
+            collection_state = "partial"
+        elif failed_count:
+            collection_state = "failed"
+        elif stopped_count:
+            collection_state = "stopped"
+        elif current_successes:
+            collection_state = "verified"
+        else:
+            collection_state = "unverified"
+        return {
+            "registered_count": len(sources),
+            "selected_count": len(sources),
+            "valid_count": valid_count,
+            "verified_count": verified_count,
+            "collection_state": collection_state,
+            "sources": sources,
+            "summary": summary,
+        }
+
     def snapshot(self, config=None):
         config = copy.deepcopy(self.load_config() if config is None else config)
         keyword_config = config.get("keywords", {})
@@ -138,6 +297,35 @@ class DesktopApplication:
             "use_selenium", crawler_config.get("use_selenium", False))
         return RunSnapshot.capture(config, legacy_email_enabled)
 
+    def validate_run(self, snapshot):
+        """启动前返回结构化配置错误；有效配置返回 None，且不启动 Adapter/存储。"""
+        if not isinstance(snapshot, RunSnapshot):
+            raise TypeError("validate_run 需要 snapshot() 创建的运行配置快照")
+        config = snapshot.config()
+        sources = self._registered_sources(config)
+        if not any(source["valid"] for source in sources):
+            invalid_details = "；".join(
+                f"{source['name']}：{source['configuration_error']}"
+                for source in sources if not source["valid"]
+            )
+            message = "没有有效的采集来源，本轮未抓取网站。"
+            if invalid_details:
+                message += f"无效登记：{invalid_details}。"
+            message += "请在网站源管理中添加并保存自定义网站，或启用内置网站；已登记不代表已验证或完整覆盖。"
+            return {
+                "error_code": "NO_VALID_SOURCES",
+                "source_error": message,
+            }
+        if config.get("use_selenium"):
+            browser = self.browser_status()
+            if not browser["available"]:
+                return {
+                    "error_code": "BROWSER_UNAVAILABLE",
+                    "source_error": browser["message"] + "请完成环境检测，或关闭浏览器模式后使用普通采集。",
+                    "browser": browser,
+                }
+        return None
+
     def run_once(self, snapshot, progress_callback=None, log_callback=None, stop_event=None):
         if not isinstance(snapshot, RunSnapshot):
             raise TypeError("run_once 需要 snapshot() 创建的运行配置快照")
@@ -151,8 +339,18 @@ class DesktopApplication:
             stop_event = self._stop_event
         storage = None
         try:
-            storage = Storage(self.database_file)
             config = snapshot.config()
+            configuration_error = self.validate_run(snapshot)
+            if configuration_error:
+                return {
+                    "new_count": 0,
+                    "failed_sites": [],
+                    "total_crawlers": 0,
+                    **configuration_error,
+                    "ai_stats": {},
+                    "stopped": stop_event.is_set(),
+                }
+            storage = Storage(self.database_file)
             keywords = self._words(config.get("keywords", ""))
             exclude = self._words(config.get("exclude", ""))
             must_contain = self._words(config.get("must_contain", ""))
@@ -179,6 +377,41 @@ class DesktopApplication:
                 progress_callback=progress_callback,
                 stop_event=stop_event,
             )
+            configured_sources = self._registered_sources(config)
+            by_name = {}
+            for source in configured_sources:
+                by_name.setdefault(source["name"], []).append(source)
+                if source["source_id"].startswith("builtin:"):
+                    # 旧的专用 Adapter 以来源键作为 name；公共状态仍使用稳定来源 ID。
+                    key = source["source_id"].split(":", 1)[1]
+                    by_name.setdefault(key, []).append(source)
+            used = set()
+            states = []
+            attempted_at = str(self._clock())
+            for source_result in result.get("source_results", []):
+                source = next((item for item in configured_sources
+                               if item["source_id"] == source_result.get("source_id")
+                               and item["source_id"] not in used), None)
+                if source is None and source_result.get("url"):
+                    source = next((item for item in configured_sources
+                                   if item["url"] == source_result["url"]
+                                   and item["source_id"] not in used), None)
+                if source is None:
+                    # 旧测试/第三方 Adapter 没有来源 ID 时保留名称兼容路径。
+                    source = next((item for item in by_name.get(source_result["name"], [])
+                                   if item["source_id"] not in used), None)
+                if source is None:
+                    continue
+                used.add(source["source_id"])
+                state = copy.deepcopy(source)
+                state.update({
+                    "state": source_result["state"],
+                    "last_attempt_at": attempted_at,
+                    "last_verified_at": attempted_at if source_result["verified"] else None,
+                    "last_error": source_result.get("error", ""),
+                })
+                states.append(state)
+            storage.record_source_states(states)
             if not stop_event.is_set() and not legacy_email:
                 self._notification_factory(storage, log_callback).send_pending(config, stop_event)
             result["stopped"] = stop_event.is_set()

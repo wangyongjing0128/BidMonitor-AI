@@ -45,7 +45,13 @@ class SharedBrowserManager:
     def _create_driver(cls, timeout):
         if not SELENIUM_AVAILABLE:
             return None
+        # Selenium 只能使用检测到的系统 Chrome；缺失时返回不可用，绝不下载 Chromium。
+        from ..browser import SystemChromeAdapter
+        chrome_path = SystemChromeAdapter().detect()['chrome_path']
+        if not chrome_path:
+            return None
         options = Options()
+        options.binary_location = chrome_path
         options.add_argument('--headless=new')
         options.add_argument('--window-size=1920,1080')
         options.add_argument('--disable-extensions')

@@ -49,6 +49,8 @@ jobs:
           python-version: "3.12"
       - name: Install desktop smoke dependencies
         run: python -m pip install -r requirements.txt
+      - name: Run deterministic desktop Interface tests
+        run: python -m unittest discover -s apps/desktop/tests -v
       - name: Request the selected per-user Windows DPI
         shell: pwsh
         env:
@@ -89,7 +91,7 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference = "Stop"
-          $env:EVIDENCE_DIR = Join-Path $env:GITHUB_WORKSPACE "artifacts\issue-2\scale-150"
+          $env:EVIDENCE_DIR = Join-Path $env:GITHUB_WORKSPACE "artifacts\issue-5\scale-150"
           New-Item -ItemType Directory -Force -Path $env:EVIDENCE_DIR | Out-Null
           $resolution = [ordered]@{
             reference = "https://github.com/actions/runner-images/issues/2935#issuecomment-799501809"
@@ -372,7 +374,7 @@ jobs:
           PYTHONDONTWRITEBYTECODE: "1"
         run: |
           $env:BIDMONITOR_DESKTOP_HOME = Join-Path $env:RUNNER_TEMP "bidmonitor-ui-guard-$env:SCALE"
-          $evidence = Join-Path $env:GITHUB_WORKSPACE "artifacts\issue-2\scale-$env:SCALE"
+          $evidence = Join-Path $env:GITHUB_WORKSPACE "artifacts\issue-5\scale-$env:SCALE"
           python -m apps.desktop.tests.windows_gui_smoke --scale $env:SCALE --evidence-dir $evidence --timeout 90
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Upload real DPI JSON and PNG evidence
@@ -383,5 +385,5 @@ jobs:
           if-no-files-found: error
           retention-days: 14
           path: |
-            artifacts/issue-2/scale-${{ matrix.scale }}/*.json
-            artifacts/issue-2/scale-${{ matrix.scale }}/*.png
+            artifacts/issue-5/scale-${{ matrix.scale }}/*.json
+            artifacts/issue-5/scale-${{ matrix.scale }}/*.png

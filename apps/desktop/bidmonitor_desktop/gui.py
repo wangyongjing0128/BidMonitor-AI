@@ -1457,6 +1457,7 @@ class MonitorGUI:
         
         # 加载配置
         self._load_config()
+        self._refresh_source_status()
         
         # 设置窗口关闭事件
         self.root.protocol("WM_DELETE_WINDOW", self._on_close)
@@ -1728,6 +1729,18 @@ class MonitorGUI:
         site_frame.pack(fill=tk.X, pady=10)
         
         ttk.Button(site_frame, text="⚙️ 管理监控网站 (内置/自定义)", command=self._manage_sites, style="Action.TButton").pack(fill=tk.X)
+        self.source_summary_var = tk.StringVar(value="正在读取来源状态...")
+        self.source_detail_var = tk.StringVar(value="")
+        tk.Label(
+            site_frame, textvariable=self.source_summary_var, anchor=tk.W,
+            justify=tk.LEFT, wraplength=560, bg=self.colors['card'], fg=self.colors['text2'],
+            font=("Microsoft YaHei", 9),
+        ).pack(fill=tk.X, pady=(8, 2))
+        tk.Label(
+            site_frame, textvariable=self.source_detail_var, anchor=tk.W,
+            justify=tk.LEFT, wraplength=560, bg=self.colors['card'], fg=self.colors['text2'],
+            font=("Microsoft YaHei", 9),
+        ).pack(fill=tk.X, pady=(0, 4))
         
         # Selenium模式开关
         selenium_frame = ttk.Frame(site_frame)
@@ -2224,6 +2237,45 @@ class MonitorGUI:
             self.enabled_sites = saved['enabled_sites']
             self.custom_sites = saved['custom_sites']
             self.log(f"更新网站配置: 启用 {len(self.enabled_sites)} 个内置, {len(self.custom_sites)} 个自定义")
+            self._refresh_source_status()
+
+    def _refresh_source_status(self):
+        """界面只展示桌面 Module 的公开来源状态，不读取核心内部。"""
+        if not hasattr(self, 'source_summary_var'):
+            return
+        try:
+            status = self.application.source_status()
+        except Exception as error:
+            self.source_summary_var.set("来源状态读取失败")
+            self.source_detail_var.set(str(error))
+            return
+        self.source_summary_var.set(status['summary'])
+        recent = [source for source in status['sources'] if source['last_attempt_at']]
+        attention = [
+            source for source in status['sources']
+            if source['state'] in ('failed', 'partial', 'invalid')
+        ]
+        if attention:
+            # 所有失败、部分及无效登记都完整可见，不能因固定三条上限而隐藏。
+            attention_ids = {source['source_id'] for source in attention}
+            ordinary = [source for source in recent if source['source_id'] not in attention_ids]
+            displayed = attention + ordinary[:max(0, 3 - len(attention))]
+            omitted = len(status['sources']) - len(displayed)
+        else:
+            displayed = (recent or status['sources'])[:3]
+            omitted = len(recent or status['sources']) - len(displayed)
+        lines = [f"{source['name']}：{source['message']}" for source in displayed]
+        if omitted:
+            lines.append(f"其余 {omitted} 个正常或未运行来源未展开。")
+        self.source_detail_var.set(
+            "\n".join(lines) if lines else
+            "尚未配置有效来源。请在网站源管理中添加并保存自定义网站，或启用内置网站。"
+        )
+
+    def _show_run_configuration_error(self, message):
+        """GUI 与 CLI 展示同一 Module 配置错误，不用弹窗阻断自动冒烟。"""
+        self.source_detail_var.set(message)
+        self.status_var.set("配置错误：请查看网站源配置中的操作提示")
 
     def _update_contact_listbox(self):
         """更新联系人列表显示 - 使用Checkbutton"""
@@ -2563,35 +2615,15 @@ class MonitorGUI:
             self.log("⚠️ 关闭窗口将直接退出程序")
     
     def _check_chrome_installed(self) -> bool:
-        """检查谷歌浏览器是否安装"""
-        import os
-        chrome_paths = [
-            r"C:\Program Files\Google\Chrome\Application\chrome.exe",
-            r"C:\Program Files (x86)\Google\Chrome\Application\chrome.exe",
-            os.path.expanduser(r"~\AppData\Local\Google\Chrome\Application\chrome.exe")
-        ]
-        # 也可以通过注册表检查，但文件路径覆盖了99%的情况
-        return any(os.path.exists(p) for p in chrome_paths)
+        """兼容旧界面调用；真实检测由桌面 Module 的系统 Chrome Adapter 完成。"""
+        return self.application.browser_status()['system_chrome_installed']
 
     def _check_selenium_available(self) -> dict:
-        """
-        检查 Selenium 环境
-        返回: {'status': bool, 'code': str, 'msg': str}
-        code: OK, NO_LIB, NO_CHROME
-        """
-        # 1. 检查库 (编译后通常都存在)
-        try:
-            from selenium import webdriver
-            from webdriver_manager.chrome import ChromeDriverManager
-            from selenium.webdriver.chrome.service import Service
-        except ImportError:
-            return {'status': False, 'code': 'NO_LIB', 'msg': '缺少 Python 依赖库'}
-            
-        # 2. 检查 Chrome 浏览器
-        if not self._check_chrome_installed():
-            return {'status': False, 'code': 'NO_CHROME', 'msg': '未检测到 Google Chrome 浏览器'}
-            
-        return {'status': True, 'code': 'OK', 'msg': '环境就绪'}
+        """返回旧控件所需字段，状态与文案完全来自桌面 Module。"""
+        status = self.application.browser_status()
+        return {
+            'status': status['available'], 'code': status['code'], 'msg': status['message'],
+        }
     
     def _update_selenium_status(self):
         """更新 Selenium 状态按钮样式"""
@@ -2622,13 +2654,24 @@ class MonitorGUI:
             if self.use_selenium_var.get():
                 self.use_selenium_var.set(False)
 
-    def _open_chrome_download(self):
-        """打开 Chrome 下载页"""
-        import webbrowser
-        webbrowser.open("https://www.google.cn/chrome/")
+    def _open_chrome_download(self, consent=False):
+        """只把用户的明确选择传给 Module；拒绝或取消不会打开页面。"""
+        self.application.open_chrome_download(consent=consent)
+
+    def _offer_chrome_download(self, message):
+        consent = messagebox.askyesno(
+            "系统 Chrome 不可用",
+            f"{message}\n\n是否打开 Google Chrome 官方下载页面？",
+            parent=self.root,
+        )
+        self._open_chrome_download(consent=consent)
         
     def _diagnose_selenium_env(self):
-        """运行真实的浏览器环境诊断与安装"""
+        """运行真实的系统 Chrome 环境诊断；普通采集不经过此路径。"""
+        browser = self.application.browser_status()
+        if not browser['system_chrome_installed']:
+            self._offer_chrome_download(browser['message'])
+            return
         if hasattr(self, 'selenium_env_btn'):
             self.selenium_env_btn.config(state=tk.DISABLED, text="⏳ 正在安装/测试...", fg="blue")
             
@@ -2699,26 +2742,17 @@ class MonitorGUI:
                 state=tk.NORMAL
             )
             
-        # 详细错误弹窗
-        import tkinter.messagebox as messagebox
-        
-        # 分析错误类型给出建议
-        suggestion = "请尝试手动下载 Chrome 浏览器。"
-        if "google-chrome" in error_msg.lower() or "chrome not reached" in error_msg.lower():
-            suggestion = "系统未检测到 Google Chrome 浏览器。\n请先安装 Chrome 浏览器再重试。"
-        elif "connection" in error_msg.lower() or "timeout" in error_msg.lower():
-            suggestion = "下载驱动连接超时。\n请检查您的网络连接是否通畅。"
-            
-        retry = messagebox.askretrycancel(
-            "配置失败", 
-            f"❌ 无法自动配置浏览器环境！\n\n"
-            f"错误原因:\n{error_msg[:300]}...\n\n"
-            f"💡 建议:\n{suggestion}\n\n"
-            "是否要打开 Chrome 下载页面？"
-        )
-        
-        if retry:
-            self._open_chrome_download()
+        # 只有确认缺少系统 Chrome 时才提供下载页；是否打开由用户明确选择。
+        browser = self.application.browser_status()
+        if not browser['system_chrome_installed']:
+            self._offer_chrome_download(browser['message'])
+        else:
+            messagebox.showerror(
+                "浏览器测试失败",
+                f"系统 Chrome 或驱动未通过实际启动测试。\n\n{error_msg[:300]}\n\n"
+                "普通采集不受影响；可关闭浏览器模式后继续。",
+                parent=self.root,
+            )
     
     def _on_install_success(self):
         """安装成功回调"""
@@ -3131,6 +3165,12 @@ class MonitorGUI:
             return
         self._save_config()
         self._capture_run_config()
+        configuration_error = self.application.validate_run(self.run_config)
+        if configuration_error:
+            self._refresh_source_status()
+            self._show_run_configuration_error(configuration_error['source_error'])
+            self.queue_log(f"检索未执行：{configuration_error['source_error']}")
+            return
         self.is_running = True
         self.stop_event = threading.Event()
         self.start_btn.config(state=tk.DISABLED)
@@ -3158,6 +3198,12 @@ class MonitorGUI:
             return
         self._save_config()
         self._capture_run_config()
+        configuration_error = self.application.validate_run(self.run_config)
+        if configuration_error:
+            self._refresh_source_status()
+            self._show_run_configuration_error(configuration_error['source_error'])
+            self.queue_log(f"检索未执行：{configuration_error['source_error']}")
+            return
         # 清除停止标志，确保可以正常执行
         self.stop_event = threading.Event()
         # 禁用按钮防止重复点击
@@ -3240,18 +3286,29 @@ class MonitorGUI:
                 stop_event=self.stop_event,
             )
             new_count = result.get('new_count', 0)
+            self.root.after(0, self._refresh_source_status)
             if result.get('source_error'):
+                self.is_running = False
                 self.queue_log(f"检索未执行：{result['source_error']}")
-                self.root.after(0, lambda: self.status_var.set('来源配置错误：未抓取网站，请检查网站源管理'))
+                if result.get('error_code') in ('NO_VALID_SOURCES', 'BROWSER_UNAVAILABLE'):
+                    self.root.after(0, lambda m=result['source_error']: self._show_run_configuration_error(m))
+                else:
+                    self.root.after(0, lambda: self.status_var.set(
+                        "来源加载失败：请查看网站源状态；修正后可直接重试"))
                 return
             if result.get('stopped'):
                 self.queue_log(f"检索已停止，已保存 {new_count} 条新信息，待下次运行通知")
                 return
 
             self.queue_log(f"检索完成，发现 {new_count} 条新信息")
-            self.root.after(0, lambda: self.status_var.set(
-                f"最后检索: {datetime.now().strftime('%H:%M')} | 发现 {new_count} 条新信息"
-            ))
+            if result.get('failed_sites'):
+                self.root.after(0, lambda: self.status_var.set(
+                    f"⚠️ 来源失败或部分采集 | 发现 {new_count} 条新信息；请查看网站源状态"
+                ))
+            else:
+                self.root.after(0, lambda: self.status_var.set(
+                    f"最后检索: {datetime.now().strftime('%H:%M')} | 发现 {new_count} 条新信息"
+                ))
         except Exception as e:
             self.queue_log(f"检索出错: {e}")
             self.root.after(0, lambda: self.status_var.set(
