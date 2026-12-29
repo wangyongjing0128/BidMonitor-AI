@@ -18,6 +18,7 @@ from .application import DesktopApplication
 from .monitor_core import get_all_crawlers
 from .notifier.wechat import WeChatNotifier
 from .notifier.voice import VoiceNotifier
+from .updates import REPOSITORY
 from .utils.system import AutoStart, SystemTray, TRAY_AVAILABLE
 
 # 邮箱服务商配置
@@ -1257,6 +1258,165 @@ class ThemeConfigDialog(tk.Toplevel):
         }
         self.destroy()
 
+class UpdateDownloadConfirmation(tk.Toplevel):
+    """只确认打开 Release 页面；不表示已经下载或安装。"""
+
+    def __init__(self, parent, release_url, on_confirm):
+        super().__init__(parent)
+        self.title("确认打开下载页面")
+        self.geometry("560x280")
+        self.minsize(480, 240)
+        self.resizable(True, True)
+        self.transient(parent)
+        main = ttk.Frame(self, padding=18)
+        main.pack(fill=tk.BOTH, expand=True)
+        buttons = ttk.Frame(main)
+        buttons.pack(side=tk.BOTTOM, fill=tk.X, pady=(16, 0))
+        ttk.Button(buttons, text="确认打开", command=lambda: self._confirm(on_confirm)).pack(
+            side=tk.RIGHT, padx=6)
+        ttk.Button(buttons, text="取消", command=self.destroy).pack(side=tk.RIGHT, padx=6)
+        ttk.Label(
+            main, text="是否使用系统浏览器打开发布方 Fork 的 Release 页面？",
+            font=("Microsoft YaHei", 12, "bold"), wraplength=500, justify=tk.LEFT,
+        ).pack(anchor=tk.W, fill=tk.X, pady=(0, 12))
+        ttk.Label(
+            main,
+            text="本操作只打开下载入口，不会自动下载、安装或修改本机数据。\n" + release_url,
+            wraplength=500, justify=tk.LEFT,
+        ).pack(anchor=tk.W, fill=tk.X)
+
+    def _confirm(self, callback):
+        self.destroy()
+        callback()
+
+
+class UpdateDialog(tk.Toplevel):
+    """中文手动更新窗口；结果和错误均由桌面 Module 提供。"""
+
+    def __init__(self, parent, application):
+        super().__init__(parent)
+        self.application = application
+        self.result = None
+        self.confirmation = None
+        self.title("检查更新")
+        self.geometry("660x560")
+        self.minsize(520, 420)
+        self.resizable(True, True)
+        self.transient(parent)
+        main = ttk.Frame(self, padding=18)
+        main.pack(fill=tk.BOTH, expand=True)
+
+        # 操作区先固定在底部，说明再使用剩余空间，高缩放下按钮仍可达。
+        buttons = ttk.Frame(main)
+        buttons.pack(side=tk.BOTTOM, fill=tk.X, pady=(14, 0))
+        self.download_button = ttk.Button(
+            buttons, text="打开下载页面", command=self._ask_download_consent)
+        ttk.Button(buttons, text="关闭", command=self.destroy).pack(side=tk.RIGHT, padx=6)
+
+        self.content = ttk.Frame(main)
+        self.content.pack(side=tk.TOP, fill=tk.BOTH, expand=True)
+        self.heading = ttk.Label(
+            self.content, text="正在检查更新", font=("Microsoft YaHei", 14, "bold"),
+            wraplength=590, justify=tk.LEFT,
+        )
+        self.heading.pack(anchor=tk.W, fill=tk.X, pady=(0, 10))
+        self.version_label = ttk.Label(
+            self.content, text="", wraplength=590, justify=tk.LEFT)
+        self.version_label.pack(anchor=tk.W, fill=tk.X, pady=(0, 8))
+        self.message_label = ttk.Label(
+            self.content, text="", wraplength=590, justify=tk.LEFT)
+        self.message_label.pack(anchor=tk.W, fill=tk.X, pady=(0, 8))
+        self.source_label = ttk.Label(
+            self.content, text=f"更新来源：发布方 Fork {REPOSITORY}（不是上游仓库）",
+            wraplength=590, justify=tk.LEFT, foreground="#555555")
+        self.source_label.pack(anchor=tk.W, fill=tk.X, pady=(0, 8))
+        self.error_label = ttk.Label(
+            self.content, text="", wraplength=590, justify=tk.LEFT, foreground="#a00000")
+        self.notes_heading = ttk.Label(
+            self.content, text="更新说明", font=("Microsoft YaHei", 11, "bold"))
+        self.notes_frame = ttk.Frame(self.content)
+        self.notes_text = scrolledtext.ScrolledText(
+            self.notes_frame, wrap=tk.WORD, font=("Microsoft YaHei", 10),
+            height=12, undo=False,
+        )
+        # ScrolledText 自带唯一滚动条，避免高缩放下重复占位。
+        self.notes_text.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
+        self.show_checking()
+
+    def _version_text(self):
+        version = self.application.version_info()
+        text = f"当前版本：{version['display_version']}"
+        if version["development"]:
+            text += f"\n开发构建 · 完整提交：{version['commit'] or '未知'}"
+        return text
+
+    def show_checking(self):
+        if self.confirmation is not None and self.confirmation.winfo_exists():
+            self.confirmation.destroy()
+        self.confirmation = None
+        self.result = None
+        self.heading.configure(text="正在检查更新")
+        self.version_label.configure(text=self._version_text())
+        self.message_label.configure(text="正在主动查询发布方 Fork 的最新 Release，请稍候……")
+        self.download_button.pack_forget()
+        self.error_label.pack_forget()
+        self.notes_heading.pack_forget()
+        self.notes_frame.pack_forget()
+
+    def present(self, result):
+        self.result = result
+        headings = {
+            "update_available": f"发现新版本：{result.get('latest_version', '')}",
+            "no_update": "没有发现新版本",
+            "network_error": "更新检查请求失败",
+            "invalid_response": "更新检查收到非法响应",
+            "check_failed": "更新检查失败",
+        }
+        self.heading.configure(text=headings.get(result["status"], "更新检查失败"))
+        self.version_label.configure(text=self._version_text())
+        self.message_label.configure(text=result["message"])
+        self.download_button.pack_forget()
+        self.error_label.pack_forget()
+        self.notes_heading.pack_forget()
+        self.notes_frame.pack_forget()
+        if result["status"] == "update_available":
+            self.download_button.pack(side=tk.LEFT, padx=6)
+            self.notes_heading.pack(anchor=tk.W, fill=tk.X, pady=(4, 6))
+            self.notes_frame.pack(fill=tk.BOTH, expand=True)
+            self.notes_text.configure(state=tk.NORMAL)
+            self.notes_text.delete("1.0", tk.END)
+            self.notes_text.insert("1.0", result["release_notes"])
+            self.notes_text.configure(state=tk.DISABLED)
+        elif result.get("error"):
+            self.error_label.configure(text=f"具体原因：{result['error']}")
+            self.error_label.pack(anchor=tk.W, fill=tk.X, pady=(4, 8))
+
+    def _ask_download_consent(self):
+        if not self.result or self.result["status"] != "update_available":
+            return
+        release_url = self.result["release_url"]
+        self.confirmation = UpdateDownloadConfirmation(
+            self, release_url,
+            lambda: self._open_download_after_consent(release_url))
+        self.confirmation.grab_set()
+
+    def _open_download_after_consent(self, release_url):
+        try:
+            opened = self.application.open_update_download(
+                consent=True, release_url=release_url)
+        except Exception as error:
+            opened = False
+            detail = str(error)
+        else:
+            detail = "确认可能已失效，或浏览器未接受请求；请重新检查更新后再试"
+        if opened:
+            self.message_label.configure(
+                text="已请求系统浏览器打开 Release 下载入口；未自动下载或安装。")
+        else:
+            self.error_label.configure(text=f"无法打开下载页面：{detail}")
+            self.error_label.pack(anchor=tk.W, fill=tk.X, pady=(4, 8))
+
+
 class MonitorGUI:
     """招投标监控系统GUI - V3 多邮箱支持"""
     
@@ -1271,7 +1431,7 @@ class MonitorGUI:
         self.LOG_FILE = self.application.log_file
         self.LOG_FILE.parent.mkdir(parents=True, exist_ok=True)
         self.root = tk.Tk()
-        self.root.title("招标信息监控系统 · 原版修复版 1.7.6")
+        self.root.title(self.application.version_info()["window_title"])
         self.root.geometry("720x920")
         self.root.resizable(True, True)
         
@@ -2522,15 +2682,16 @@ class MonitorGUI:
         
         about_window = tk.Toplevel(self.root)
         about_window.title("关于")
-        about_window.geometry("480x520")
-        about_window.resizable(False, False)
+        about_window.geometry("520x560")
+        about_window.minsize(480, 480)
+        about_window.resizable(True, True)
         about_window.transient(self.root)
         about_window.grab_set()
         
         # 居中显示
         about_window.update_idletasks()
-        x = self.root.winfo_x() + (self.root.winfo_width() - 480) // 2
-        y = self.root.winfo_y() + (self.root.winfo_height() - 520) // 2
+        x = self.root.winfo_x() + (self.root.winfo_width() - 520) // 2
+        y = self.root.winfo_y() + (self.root.winfo_height() - 560) // 2
         about_window.geometry(f"+{x}+{y}")
         
         # 主框架（带滚动）
@@ -2542,10 +2703,19 @@ class MonitorGUI:
                                 font=("Microsoft YaHei", 18, "bold"))
         title_label.pack(pady=(0, 5))
         
-        # 版本信息
-        version_label = ttk.Label(main_frame, text="版本: v1.0", 
+        # 版本、构建通道和提交全部来自桌面 Module 的同一份版本身份。
+        version = self.application.version_info()
+        version_label = ttk.Label(main_frame, text=f"版本：{version['display_version']}",
                                   font=("Microsoft YaHei", 11))
-        version_label.pack(pady=(0, 10))
+        version_label.pack(pady=(0, 5))
+        build_label = "开发构建" if version["development"] else "正式构建"
+        ttk.Label(main_frame, text=f"构建类型：{build_label}",
+                  font=("Microsoft YaHei", 10)).pack(pady=(0, 5))
+        if version["development"]:
+            ttk.Label(
+                main_frame, text=f"完整提交：{version['commit'] or '未知'}",
+                font=("Microsoft YaHei", 9), wraplength=450, justify=tk.LEFT,
+            ).pack(pady=(0, 10), fill=tk.X)
         
         # 分隔线
         ttk.Separator(main_frame, orient='horizontal').pack(fill=tk.X, pady=10)
@@ -2554,7 +2724,10 @@ class MonitorGUI:
         project_frame = ttk.LabelFrame(main_frame, text="项目信息", padding=10)
         project_frame.pack(fill=tk.X, pady=5)
         
-        ttk.Label(project_frame, text="GitHub: github.com/zhiqianzheng/BidMonitor", font=("Microsoft YaHei", 10)).pack(anchor=tk.W)
+        ttk.Label(
+            project_frame, text="发布方 Fork：github.com/wangyongjing0128/BidMonitor-AI",
+            font=("Microsoft YaHei", 9), wraplength=450, justify=tk.LEFT,
+        ).pack(anchor=tk.W, fill=tk.X)
         ttk.Label(project_frame, text="许可证: MIT License", font=("Microsoft YaHei", 10)).pack(anchor=tk.W)
         
         # 版权信息
@@ -2603,13 +2776,46 @@ class MonitorGUI:
             )
     
     def _check_update(self):
-        """检查更新（占位功能）"""
-        messagebox.showinfo(
-            "检查更新", 
-            "当前版本: v1.0\n\n"
-            "暂无新版本可用。\n\n"
-            "该功能将在后续版本中完善。"
-        )
+        """只有用户点击此菜单才启动更新 Adapter；启动和关于均不调用。"""
+        dialog = getattr(self, "_update_dialog", None)
+        if dialog is not None and dialog.winfo_exists():
+            if getattr(self, "_update_in_progress", False):
+                dialog.lift()
+                return
+        else:
+            dialog = UpdateDialog(self.root, self.application)
+            self._update_dialog = dialog
+        self._update_in_progress = True
+        self._update_request = getattr(self, "_update_request", 0) + 1
+        request = self._update_request
+        dialog.show_checking()
+        threading.Thread(
+            target=self._update_request_worker, args=(request,), daemon=True,
+            name="manual-release-check",
+        ).start()
+
+    def _update_request_worker(self, request):
+        try:
+            result = self.application.check_for_updates()
+        except Exception as error:
+            # 未知程序错误不能被伪装成“无新版”或服务器的非法响应。
+            result = {
+                "status": "check_failed",
+                "message": "更新检查发生程序错误，无法确认是否有新版本。",
+                "error": f"{type(error).__name__}: {error}",
+            }
+        try:
+            self.root.after(0, lambda: self._complete_update_request(request, result))
+        except tk.TclError:
+            pass
+
+    def _complete_update_request(self, request, result):
+        if request != self._update_request:
+            return
+        self._update_in_progress = False
+        dialog = getattr(self, "_update_dialog", None)
+        if dialog is not None and dialog.winfo_exists():
+            dialog.present(result)
     
     def _toggle_tray(self):
         """切换最小化到托盘"""

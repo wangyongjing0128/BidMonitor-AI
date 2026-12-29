@@ -1,3 +1,5 @@
+import contextlib
+import io
 import json
 import os
 import subprocess
@@ -5,6 +7,9 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
+
+from apps.desktop.packaging import check_portable
 
 
 PACKAGING = Path(__file__).resolve().parents[1] / "packaging"
@@ -177,6 +182,9 @@ class PortableAcceptanceCommandTest(unittest.TestCase):
         self.assertEqual("not_passed_live_pending", result["full_issue_3_acceptance"])
         self.assertEqual("not_used", result["external_network"])
         self.assertEqual("passed", result["package_verification"])
+        self.assertEqual("1.8.0-dev", result["package_version_identity"]["version"])
+        self.assertEqual(COMMIT, result["package_version_identity"]["commit"])
+        self.assertIn(COMMIT, result["package_version_identity"]["expected_window_title"])
         self.assertTrue(Path(result["resolved_home"]).is_absolute())
         self.assertTrue(Path(result["resolved_config"]).is_absolute())
         self.assertEqual(Path(result["resolved_home"]), Path(result["resolved_config"]).parent)
@@ -187,6 +195,47 @@ class PortableAcceptanceCommandTest(unittest.TestCase):
         self.assertEqual(1, result["history_restart"]["total"])
         self.assertIn("无人机巡检服务采购公告", result["history_restart"]["titles"])
 
+    def test_public_command_keeps_window_title_separate_from_notice_title(self):
+        archive = self.archive()
+        evidence = self.root / "window-title-evidence"
+        expected_title = (
+            "招标信息监控系统 · 1.8.0-dev · 开发构建 · " + COMMIT
+        )
+        observed = []
+
+        def record_windows_gui(executable, environment, cwd, evidence, timeout, phase,
+                               expected_title=None):
+            # 非 Windows 只替代 Win32 驱动；公开 main、ZIP 核验和 CLI 流程仍真实执行。
+            observed.append((phase, expected_title))
+
+        class GuardOs:
+            environ = os.environ
+
+            def __init__(self):
+                self.name_reads = 0
+
+            @property
+            def name(self):
+                # 仅让公开命令通过 Windows 守卫；后续脚本夹具仍按真实 POSIX 执行。
+                self.name_reads += 1
+                return "nt" if self.name_reads == 1 else os.name
+
+        with patch.object(check_portable, "os", GuardOs()), \
+                patch.object(
+                    check_portable, "start_and_close_windows_gui",
+                    side_effect=record_windows_gui), \
+                contextlib.redirect_stdout(io.StringIO()):
+            status = check_portable.main([
+                "--archive", str(archive), "--evidence-dir", str(evidence),
+                "--mode", "controlled", "--require-windows-gui",
+            ])
+
+        self.assertEqual(0, status)
+        self.assertEqual([
+            ("initial", expected_title),
+            ("restart", expected_title),
+        ], observed)
+        self.assertNotEqual("无人机巡检服务采购公告", observed[-1][1])
 
     def test_live_source_failure_is_recorded_as_failure_not_success(self):
         archive = self.archive(fail_crawl=True)

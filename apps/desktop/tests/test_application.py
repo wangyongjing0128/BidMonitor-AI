@@ -1,15 +1,24 @@
 import copy
 import hashlib
+import http.client
+import json
 import sqlite3
+import sys
 import tempfile
 import threading
 import unittest
+import urllib.error
 from pathlib import Path
+from unittest.mock import patch
 
 from apps.desktop.bidmonitor_desktop.application import DesktopApplication
 from apps.desktop.bidmonitor_desktop.browser import SystemChromeAdapter
 from apps.desktop.bidmonitor_desktop.crawler.base import BaseCrawler
 from apps.desktop.bidmonitor_desktop.storage.storage import BidInfo
+from apps.desktop.bidmonitor_desktop.updates import (
+    GitHubReleasesAdapter, InvalidReleaseResponse, UpdateNetworkError,
+)
+from apps.desktop.bidmonitor_desktop.version import BuildVersion
 
 
 class StaticCrawler:
@@ -40,6 +49,24 @@ class BlockingCrawler:
         return []
 
 
+class StaticUpdateAdapter:
+    def __init__(self, release=None, error=None):
+        self.release = release
+        self.error = error
+        self.calls = 0
+        self.opened = []
+
+    def fetch_latest_release(self):
+        self.calls += 1
+        if self.error is not None:
+            raise self.error
+        return copy.deepcopy(self.release)
+
+    def open_release(self, url):
+        self.opened.append(url)
+        return True
+
+
 class DesktopApplicationTest(unittest.TestCase):
     def setUp(self):
         self.temporary_directory = tempfile.TemporaryDirectory()
@@ -51,12 +78,15 @@ class DesktopApplicationTest(unittest.TestCase):
             application.close()
         self.temporary_directory.cleanup()
 
-    def application(self, crawler_factory=None, config_file=None, database_file=None):
+    def application(self, crawler_factory=None, config_file=None, database_file=None,
+                    update_adapter=None, build_version=None):
         application = DesktopApplication(
             home=self.home,
             config_file=config_file,
             database_file=database_file,
             crawler_factory=crawler_factory or (lambda config: [StaticCrawler()]),
+            update_adapter=update_adapter,
+            build_version=build_version,
         )
         self.applications.append(application)
         return application
@@ -77,6 +107,328 @@ class DesktopApplicationTest(unittest.TestCase):
             "voice_enabled": False,
             "ai": {"enable": False},
         }
+
+    def test_version_identity_is_shared_and_development_build_has_full_commit(self):
+        application = self.application()
+
+        version = application.version_info()
+
+        self.assertEqual("1.8.0", version["version"])
+        self.assertEqual("1.8.0-dev", version["display_version"])
+        self.assertEqual("development", version["release_channel"])
+        self.assertTrue(version["development"])
+        self.assertRegex(version["commit"], r"^[0-9a-f]{40}$")
+        self.assertEqual(
+            f"招标信息监控系统 · 1.8.0-dev · 开发构建 · {version['commit']}",
+            version["window_title"],
+        )
+
+    def test_frozen_application_reads_the_same_packaged_version_and_full_commit(self):
+        executable = self.home / "BidMonitorDesktop.exe"
+        executable.write_bytes(b"fixture")
+        commit = "0123456789abcdef0123456789abcdef01234567"
+        executable.with_name("BUILD-INFO.json").write_text(json.dumps({
+            "version": "1.8.0-dev",
+            "base_version": "1.8.0",
+            "release_channel": "development",
+            "commit": commit,
+        }), encoding="utf-8")
+
+        with patch.object(sys, "frozen", True, create=True), \
+                patch.object(sys, "executable", str(executable)):
+            application = DesktopApplication(home=self.home)
+            self.applications.append(application)
+            version = application.version_info()
+
+        self.assertEqual("1.8.0", version["version"])
+        self.assertEqual("1.8.0-dev", version["display_version"])
+        self.assertEqual(commit, version["commit"])
+        self.assertIn(commit, version["window_title"])
+
+    def test_corrupt_frozen_build_metadata_degrades_without_startup_traceback(self):
+        executable = self.home / "BidMonitorDesktop.exe"
+        executable.write_bytes(b"fixture")
+        build_info = executable.with_name("BUILD-INFO.json")
+        for content in ("[]", '{"commit": 123}', "{not-json"):
+            with self.subTest(content=content):
+                build_info.write_text(content, encoding="utf-8")
+                with patch.object(sys, "frozen", True, create=True), \
+                        patch.object(sys, "executable", str(executable)):
+                    application = DesktopApplication(home=self.home)
+                    self.applications.append(application)
+                    version = application.version_info()
+
+                self.assertEqual("", version["commit"])
+                self.assertEqual("1.8.0-dev", version["display_version"])
+                self.assertIn("提交未知", version["window_title"])
+
+    @staticmethod
+    def release(version="v1.8.1", notes="修复来源状态并改进 Windows 便携包。"):
+        return {
+            "tag_name": version,
+            "body": notes,
+            "html_url": (
+                "https://github.com/wangyongjing0128/BidMonitor-AI/"
+                f"releases/tag/{version}"
+            ),
+        }
+
+    def test_manual_check_finds_release_notes_and_download_requires_consent(self):
+        adapter = StaticUpdateAdapter(release=self.release())
+        application = self.application(update_adapter=adapter)
+
+        self.assertEqual(0, adapter.calls)
+        self.assertEqual(0, adapter.calls, application.version_info())
+        result = application.check_for_updates()
+
+        self.assertEqual(1, adapter.calls)
+        self.assertEqual("update_available", result["status"])
+        self.assertEqual("1.8.0-dev", result["current_version"])
+        self.assertEqual("1.8.1", result["latest_version"])
+        self.assertEqual("修复来源状态并改进 Windows 便携包。", result["release_notes"])
+        self.assertEqual(self.release()["html_url"], result["release_url"])
+        self.assertIn("发现新版本", result["message"])
+        self.assertIn("1.8.1", result["message"])
+        self.assertFalse(application.open_update_download())
+        self.assertFalse(application.open_update_download(consent=False))
+        self.assertEqual([], adapter.opened)
+        self.assertTrue(application.open_update_download(
+            consent=True, release_url=result["release_url"]))
+        self.assertEqual([self.release()["html_url"]], adapter.opened)
+
+    def test_download_consent_is_bound_to_the_exact_release_url_user_confirmed(self):
+        adapter = StaticUpdateAdapter(release=self.release("v1.8.1"))
+        application = self.application(update_adapter=adapter)
+        first = application.check_for_updates()
+        adapter.release = self.release("v1.8.2")
+        second = application.check_for_updates()
+
+        self.assertFalse(application.open_update_download(
+            consent=True, release_url=first["release_url"]))
+        self.assertEqual([], adapter.opened)
+        self.assertTrue(application.open_update_download(
+            consent=True, release_url=second["release_url"]))
+        self.assertEqual([second["release_url"]], adapter.opened)
+
+    def test_fork_release_url_accepts_equivalent_percent_encoding_only(self):
+        release = self.release("v1.8.1+build")
+        release["html_url"] = (
+            "https://github.com/wangyongjing0128/BidMonitor-AI/"
+            "releases/tag/v1.8.1%2Bbuild"
+        )
+        adapter = StaticUpdateAdapter(release=release)
+        application = self.application(update_adapter=adapter)
+
+        result = application.check_for_updates()
+
+        self.assertEqual("update_available", result["status"])
+        self.assertEqual("1.8.1", result["latest_version"])
+        self.assertTrue(application.open_update_download(
+            consent=True, release_url=release["html_url"]))
+        self.assertEqual([release["html_url"]], adapter.opened)
+
+    def test_update_network_failure_is_real_and_clears_stale_download_consent(self):
+        adapter = StaticUpdateAdapter(release=self.release())
+        application = self.application(update_adapter=adapter)
+        self.assertEqual("update_available", application.check_for_updates()["status"])
+
+        adapter.error = UpdateNetworkError("确定性 DNS 失败")
+        result = application.check_for_updates()
+
+        self.assertEqual("network_error", result["status"])
+        self.assertNotEqual("no_update", result["status"])
+        self.assertIn("网络", result["message"])
+        self.assertIn("无法确认是否有新版本", result["message"])
+        self.assertIn("确定性 DNS 失败", result["error"])
+        self.assertFalse(application.open_update_download(consent=True))
+        self.assertEqual([], adapter.opened)
+
+    def test_invalid_update_responses_are_distinct_and_cannot_open_a_download(self):
+        upstream = self.release()
+        upstream["html_url"] = "https://github.com/zhiqianzheng/BidMonitor-AI/releases/tag/v1.8.1"
+        cases = (
+            ("adapter json", None, InvalidReleaseResponse("确定性 JSON 非法")),
+            ("not an object", [], None),
+            ("bad version", self.release("v1.8.0.1"), None),
+            ("bad notes", self.release(notes={"unexpected": True}), None),
+            ("upstream page", upstream, None),
+        )
+        for name, release, error in cases:
+            with self.subTest(name=name):
+                adapter = StaticUpdateAdapter(release=release, error=error)
+                application = self.application(update_adapter=adapter)
+
+                result = application.check_for_updates()
+
+                self.assertEqual("invalid_response", result["status"])
+                self.assertNotEqual("no_update", result["status"])
+                self.assertIn("非法响应", result["message"])
+                self.assertIn("无法确认是否有新版本", result["message"])
+                self.assertTrue(result["error"])
+                self.assertFalse(application.open_update_download(consent=True))
+                self.assertEqual([], adapter.opened)
+
+    def test_update_comparison_distinguishes_no_update_development_and_numeric_versions(self):
+        cases = (
+            (True, "v1.8.0-dev", "no_update"),
+            (True, "v1.8.0", "update_available"),
+            (False, "v1.8.0", "no_update"),
+            (False, "v1.7.9", "no_update"),
+            (False, "v1.10.0", "update_available"),
+            (False, "v1.8.0-rc.2", "no_update"),
+            (True, "v1.8.0-rc.2", "update_available"),
+        )
+        for development, latest, expected in cases:
+            with self.subTest(development=development, latest=latest):
+                adapter = StaticUpdateAdapter(release=self.release(latest))
+                application = self.application(
+                    update_adapter=adapter,
+                    build_version=BuildVersion(
+                        commit="0123456789abcdef0123456789abcdef01234567",
+                        development=development,
+                    ),
+                )
+
+                self.assertEqual(0, adapter.calls)
+                result = application.check_for_updates()
+
+                self.assertEqual(expected, result["status"])
+                self.assertEqual(latest.lstrip("vV"), result["latest_version"])
+                if expected == "no_update":
+                    self.assertIn("没有发现新版本", result["message"])
+                    self.assertFalse(application.open_update_download(consent=True))
+                    self.assertEqual([], adapter.opened)
+
+    def test_production_update_adapter_uses_only_fork_with_deterministic_transport(self):
+        requests = []
+        opened = []
+
+        class Response:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *arguments):
+                return False
+
+            def read(self, limit=-1):
+                return json.dumps(
+                    self_release, ensure_ascii=False,
+                ).encode("utf-8")[:limit]
+
+        self_release = self.release("v1.8.1", "确定性中文更新说明")
+
+        def transport(request, timeout):
+            requests.append((request, timeout))
+            return Response()
+
+        adapter = GitHubReleasesAdapter(
+            transport=transport,
+            opener=lambda url, new=0: opened.append((url, new)) or True,
+        )
+        application = self.application(update_adapter=adapter)
+
+        self.assertEqual([], requests)
+        application.version_info()
+        self.assertEqual([], requests)
+        result = application.check_for_updates()
+
+        self.assertEqual("update_available", result["status"])
+        self.assertEqual("确定性中文更新说明", result["release_notes"])
+        self.assertEqual(1, len(requests))
+        request, timeout = requests[0]
+        self.assertEqual(
+            "https://api.github.com/repos/wangyongjing0128/BidMonitor-AI/releases/latest",
+            request.full_url,
+        )
+        self.assertEqual(10, timeout)
+        self.assertEqual("application/vnd.github+json", request.get_header("Accept"))
+        self.assertEqual([], opened)
+        self.assertTrue(application.open_update_download(
+            consent=True, release_url=result["release_url"]))
+        self.assertEqual([(self_release["html_url"], 2)], opened)
+
+    def test_production_adapter_maps_transport_and_malformed_json_without_network(self):
+        cases = (
+            (OSError("确定性传输失败"), "network_error", "确定性传输失败"),
+            (b"{not-json", "invalid_response", "UTF-8 JSON"),
+            (b"[]", "invalid_response", "不是对象"),
+        )
+        for response_or_error, expected_status, expected_error in cases:
+            with self.subTest(expected_status=expected_status, response=response_or_error):
+                class Response:
+                    def __enter__(self):
+                        return self
+
+                    def __exit__(self, *arguments):
+                        return False
+
+                    def read(self, limit=-1):
+                        return response_or_error[:limit]
+
+                def transport(request, timeout):
+                    if isinstance(response_or_error, Exception):
+                        raise response_or_error
+                    return Response()
+
+                application = self.application(
+                    update_adapter=GitHubReleasesAdapter(transport=transport))
+                result = application.check_for_updates()
+
+                self.assertEqual(expected_status, result["status"])
+                self.assertIn(expected_error, result["error"])
+                self.assertIn("无法确认是否有新版本", result["message"])
+
+    def test_http_protocol_failure_and_non_bytes_response_stay_in_four_result_contract(self):
+        class IncompleteResponse:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *arguments):
+                return False
+
+            def read(self, limit=-1):
+                raise http.client.IncompleteRead(b"partial", 100)
+
+        class TextResponse:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *arguments):
+                return False
+
+            def read(self, limit=-1):
+                return "not bytes"
+
+        cases = (
+            (IncompleteResponse(), "network_error"),
+            (TextResponse(), "invalid_response"),
+        )
+        for response, expected_status in cases:
+            with self.subTest(expected_status=expected_status):
+                application = self.application(
+                    update_adapter=GitHubReleasesAdapter(
+                        transport=lambda request, timeout: response))
+
+                result = application.check_for_updates()
+
+                self.assertEqual(expected_status, result["status"])
+                self.assertIn("无法确认是否有新版本", result["message"])
+                self.assertTrue(result["error"])
+
+    def test_http_error_is_a_truthful_request_failure_not_no_update(self):
+        def transport(request, timeout):
+            raise urllib.error.HTTPError(
+                request.full_url, 503, "Service Unavailable", None, None)
+
+        application = self.application(
+            update_adapter=GitHubReleasesAdapter(transport=transport))
+        result = application.check_for_updates()
+
+        self.assertEqual("network_error", result["status"])
+        self.assertIn("HTTP 503", result["error"])
+        self.assertIn("请求失败", result["message"])
+        self.assertNotIn("网络失败", result["message"])
+        self.assertNotEqual("no_update", result["status"])
 
     def test_registered_source_is_crawled_and_available_in_history(self):
         application = self.application()

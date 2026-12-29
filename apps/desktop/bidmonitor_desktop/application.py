@@ -17,6 +17,11 @@ from .history import History
 from .monitor_core import MonitorCore, get_default_sites
 from .notifier.service import NotificationService
 from .storage.storage import Storage
+from .updates import (
+    GitHubReleasesAdapter, InvalidReleaseResponse, REPOSITORY, UpdateNetworkError,
+    is_release_url_for_tag,
+)
+from .version import BuildVersion, is_newer_version, normalize_version
 
 
 @dataclass(frozen=True)
@@ -43,7 +48,7 @@ class DesktopApplication:
 
     def __init__(self, home=None, config_file=None, database_file=None,
                  crawler_factory=None, notification_factory=NotificationService, clock=None,
-                 browser_adapter=None):
+                 browser_adapter=None, build_version=None, update_adapter=None):
         paths.configured_mode()  # 即使显式 home 优先，也不能静默忽略非法模式配置。
         selected = paths.paths_for_home(home) if home is not None else paths.select_data_paths()
         self.home = selected.home
@@ -63,9 +68,79 @@ class DesktopApplication:
         self._notification_factory = notification_factory
         self._clock = clock or (lambda: datetime.now(timezone.utc).isoformat())
         self._browser_adapter = browser_adapter or SystemChromeAdapter()
+        self._build_version = build_version or BuildVersion.current()
+        self._update_adapter = update_adapter or GitHubReleasesAdapter()
+        self._last_update_result = None
         self._state_lock = threading.Lock()
         self._stop_event = threading.Event()
         self._running = False
+
+    def version_info(self):
+        """窗口、关于、更新检查和打包共用的只读版本身份。"""
+        return self._build_version.as_dict()
+
+    def _update_failure(self, status, error):
+        messages = {
+            "network_error": "更新检查请求失败，无法确认是否有新版本。请检查网络连接；如遇 HTTP 错误或限流，请稍后主动重试。",
+            "invalid_response": "更新检查收到非法响应，无法确认是否有新版本。请稍后重试或联系发布方。",
+        }
+        return {
+            "status": status,
+            "current_version": self.version_info()["display_version"],
+            "repository": REPOSITORY,
+            "error": str(error),
+            "message": messages[status],
+        }
+
+    def check_for_updates(self):
+        """主动查询固定 Fork；构造应用和读取版本不会调用此入口。"""
+        self._last_update_result = None
+        try:
+            release = self._update_adapter.fetch_latest_release()
+        except UpdateNetworkError as error:
+            return self._update_failure("network_error", error)
+        except InvalidReleaseResponse as error:
+            return self._update_failure("invalid_response", error)
+        try:
+            if not isinstance(release, dict):
+                raise ValueError("Release 响应不是对象")
+            raw_tag = release.get("tag_name")
+            latest = normalize_version(raw_tag)
+            notes = release.get("body")
+            release_url = release.get("html_url")
+            if notes is not None and not isinstance(notes, str):
+                raise ValueError("Release 更新说明不是文本")
+            if not is_release_url_for_tag(release_url, raw_tag):
+                raise ValueError("Release 页面不属于发布方 Fork 或与版本标签不一致")
+        except (TypeError, ValueError) as error:
+            return self._update_failure("invalid_response", error)
+        current = self.version_info()["display_version"]
+        result = {
+            "current_version": current,
+            "latest_version": latest,
+            "release_notes": notes.strip() if notes and notes.strip() else "发布方未提供更新说明。",
+            "release_url": release_url,
+            "repository": REPOSITORY,
+        }
+        if is_newer_version(latest, current):
+            result.update({
+                "status": "update_available",
+                "message": f"发现新版本：{latest}\n当前版本：{current}",
+            })
+            self._last_update_result = copy.deepcopy(result)
+        else:
+            result.update({
+                "status": "no_update",
+                "message": f"没有发现新版本。\n当前版本：{current}\n发布方最新版本：{latest}",
+            })
+        return result
+
+    def open_update_download(self, consent=False, release_url=None):
+        """确认后只打开用户所见的 Release 入口；不下载、不安装或修改数据。"""
+        if (consent is not True or self._last_update_result is None or
+                release_url != self._last_update_result["release_url"]):
+            return False
+        return bool(self._update_adapter.open_release(release_url))
 
     def data_diagnostics(self):
         """返回实际生效的路径；只读诊断不会创建目录或迁移数据。"""

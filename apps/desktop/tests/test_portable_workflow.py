@@ -21,6 +21,7 @@ class PortableWorkflowTest(unittest.TestCase):
         self.assertIn("desktop", self.triggers["push"]["branches"])
         self.assertIn("integration/desktop-1.8.0", self.triggers["push"]["branches"])
         self.assertIn("issue/3-windows-portable", self.triggers["push"]["branches"])
+        self.assertIn("issue/6-version-update", self.triggers["push"]["branches"])
         self.assertIn("pull_request", self.triggers)
         self.assertNotIn("paths", self.triggers["push"])
         self.assertNotIn("paths", self.triggers["pull_request"])
@@ -63,6 +64,26 @@ class PortableWorkflowTest(unittest.TestCase):
         self.assertIn(".sha256", commands)
         self.assertIn(".manifest.json", commands)
 
+
+    def test_update_dialogs_run_in_real_windows_both_scales_and_upload_issue6_pngs(self):
+        text = UI_WORKFLOW.read_text(encoding="utf-8")
+        workflow = yaml.safe_load(text)
+        job = workflow["jobs"]["gui-smoke"]
+        self.assertIn("[100, 150]", job["strategy"]["matrix"]["scale"])
+        smoke = next(
+            step for step in job["steps"]
+            if step.get("name") == "Run the real Tk UI smoke with isolated adapters"
+        )
+        self.assertIn("apps.desktop.tests.windows_gui_smoke", smoke["run"])
+        self.assertNotIn("--functional-only", smoke["run"])
+        upload = next(
+            step for step in job["steps"]
+            if step.get("name") == "Upload real DPI JSON and PNG evidence"
+        )
+        self.assertIn("artifacts/issue-6/scale-", upload["with"]["path"])
+        self.assertIn("*.png", upload["with"]["path"])
+        self.assertIn("*.json", upload["with"]["path"])
+        self.assertNotIn("artifacts/issue-5", text)
 
     def test_desktop_workflows_use_utf8_and_ui_upload_does_not_mask_test_failure(self):
         for workflow_path in (WORKFLOW, UI_WORKFLOW):

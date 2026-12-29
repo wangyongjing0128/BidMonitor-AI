@@ -10,9 +10,15 @@ from datetime import datetime, timezone
 from pathlib import Path, PurePosixPath
 
 
+ROOT = Path(__file__).resolve().parents[3]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+from apps.desktop.bidmonitor_desktop.version import VERSION as BASE_VERSION, BuildVersion
+
+
 PRODUCT = "BidMonitorDesktop"
-VERSION = "1.8.0-dev"
-MILESTONE = "1.8.0-development-milestone"
+MILESTONE = f"{BASE_VERSION}-development-milestone"
 LICENSE_FILE = Path(__file__).with_name("LICENSE.txt")
 
 
@@ -41,7 +47,7 @@ def source_datetime(epoch):
 
 
 def validate_commit(commit):
-    if not re.fullmatch(r"[0-9a-fA-F]{40}", commit):
+    if not isinstance(commit, str) or not re.fullmatch(r"[0-9a-fA-F]{40}", commit):
         raise CommandError("--commit 必须是完整的 40 位 Git 提交 SHA")
     return commit.lower()
 
@@ -104,15 +110,17 @@ def reject_excluded_content(onedir, files):
 def build_archive(args):
     onedir = args.onedir.resolve()
     commit = validate_commit(args.commit)
+    build_version = BuildVersion(commit=commit)
     output = args.output_dir.resolve()
     output.mkdir(parents=True, exist_ok=True)
     timestamp = source_datetime(args.source_date_epoch)
     build_info = {
         "schema_version": 1,
         "product": PRODUCT,
-        "version": VERSION,
+        "version": build_version.display_version,
+        "base_version": BASE_VERSION,
         "milestone": MILESTONE,
-        "release_channel": "development",
+        "release_channel": build_version.release_channel,
         "formal_release": False,
         "commit": commit,
         "github_run_id": str(args.run_id),
@@ -127,7 +135,7 @@ def build_archive(args):
     (onedir / "LICENSE.txt").write_bytes(LICENSE_FILE.read_bytes())
     files = collect_files(onedir)
     reject_excluded_content(onedir, files)
-    archive = output / f"{PRODUCT}-{VERSION}.{commit[:12]}-windows-x64.zip"
+    archive = output / f"{PRODUCT}-{build_version.display_version}.{commit[:12]}-windows-x64.zip"
     zip_timestamp = timestamp.timetuple()[:6]
     entries = []
     with zipfile.ZipFile(archive, "w", zipfile.ZIP_DEFLATED, compresslevel=9) as package:
@@ -153,6 +161,10 @@ def build_archive(args):
         "archive": archive.name,
         "archive_sha256": digest,
         "archive_size_bytes": archive.stat().st_size,
+        "version": build_version.display_version,
+        "base_version": BASE_VERSION,
+        "commit": commit,
+        "release_channel": build_version.release_channel,
         "milestone": MILESTONE,
         "formal_release": False,
         "file_count": len(entries),
@@ -194,6 +206,17 @@ def verify_archive(args):
         raise CommandError("清单未对应当前 ZIP 或其 SHA-256")
     if manifest.get("formal_release") is not False or manifest.get("milestone") != MILESTONE:
         raise CommandError("产物缺少明确的开发里程碑标识")
+    manifest_commit = validate_commit(manifest.get("commit", ""))
+    manifest_version = BuildVersion(commit=manifest_commit)
+    expected_archive = (
+        f"{PRODUCT}-{manifest_version.display_version}."
+        f"{manifest_commit[:12]}-windows-x64.zip"
+    )
+    if (archive.name != expected_archive or
+            manifest.get("version") != manifest_version.display_version or
+            manifest.get("base_version") != BASE_VERSION or
+            manifest.get("release_channel") != manifest_version.release_channel):
+        raise CommandError("清单版本、完整提交与唯一版本来源或 ZIP 文件名不一致")
     with zipfile.ZipFile(archive) as package:
         damaged = package.testzip()
         if damaged:
@@ -212,8 +235,16 @@ def verify_archive(args):
             if entry["sha256"] != sha256_bytes(content) or entry["size_bytes"] != len(content):
                 raise CommandError(f"ZIP 内容与逐项清单不一致：{name}")
         build_info = json.loads(package.read(f"{PRODUCT}/BUILD-INFO.json"))
-        if build_info.get("milestone") != MILESTONE or build_info.get("formal_release") is not False:
+        build_commit = validate_commit(build_info.get("commit", ""))
+        expected_build = BuildVersion(commit=build_commit)
+        if (build_info.get("milestone") != MILESTONE or
+                build_info.get("formal_release") is not False):
             raise CommandError("包内 BUILD-INFO.json 不是开发里程碑产物")
+        if (build_commit != manifest_commit or
+                build_info.get("version") != expected_build.display_version or
+                build_info.get("base_version") != BASE_VERSION or
+                build_info.get("release_channel") != expected_build.release_channel):
+            raise CommandError("包内构建版本或完整提交与清单不一致")
     if manifest.get("file_count") != len(manifest["files"]):
         raise CommandError("清单 file_count 不正确")
     if manifest.get("total_uncompressed_bytes") != sum(

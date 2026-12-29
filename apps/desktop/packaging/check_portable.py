@@ -19,6 +19,13 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 
+ROOT = Path(__file__).resolve().parents[3]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+from apps.desktop.bidmonitor_desktop.version import BuildVersion
+
+
 PRODUCT = "BidMonitorDesktop"
 PACKAGE_COMMAND = Path(__file__).with_name("portable_package.py")
 NOTICE_TITLE = "无人机巡检服务采购公告"
@@ -139,7 +146,8 @@ def run_application(executable, arguments, environment, cwd, evidence, timeout):
     return stdout
 
 
-def start_and_close_windows_gui(executable, environment, cwd, evidence, timeout, phase):
+def start_and_close_windows_gui(executable, environment, cwd, evidence, timeout, phase,
+                                expected_title=None):
     """直接启动解压后的 Windows exe，找到其可见窗口并发送正常关闭消息。"""
     if os.name != "nt":
         raise AcceptanceError("Windows GUI 验收只能在 Windows 上运行")
@@ -220,7 +228,11 @@ def start_and_close_windows_gui(executable, environment, cwd, evidence, timeout,
                 if time.monotonic() >= deadline:
                     raise AcceptanceError("等待构建后 GUI 可见主窗口超时")
                 time.sleep(0.2)
+            if expected_title is not None and title != expected_title:
+                raise AcceptanceError(
+                    f"构建后窗口标题与包内版本身份不一致：期望 {expected_title!r}，实际 {title!r}")
             record["window_title"] = title
+            record["expected_window_title"] = expected_title
             record["window_started"] = True
             result = ctypes.c_size_t()
             # WM_CLOSE + SMTO_ABORTIFHUNG | SMTO_BLOCK；发送成功不代表退出，随后仍等待进程。
@@ -341,6 +353,20 @@ def run_core_flow(args, evidence):
                 raise AcceptanceError("解压后的 onedir 缺少主程序")
             evidence["executable_sha256"] = sha256_file(executable)
             evidence["executable_source"] = "extracted-from-verified-zip"
+            build_info = json.loads(
+                executable.with_name("BUILD-INFO.json").read_text(encoding="utf-8"))
+            packaged_version = BuildVersion(
+                commit=build_info["commit"],
+                development=build_info["release_channel"] == "development",
+            )
+            expected_window_title = packaged_version.as_dict()["window_title"]
+            evidence["package_version_identity"] = {
+                "version": build_info["version"],
+                "base_version": build_info["base_version"],
+                "release_channel": build_info["release_channel"],
+                "commit": build_info["commit"],
+                "expected_window_title": expected_window_title,
+            }
             environment, variables = isolated_environment(private)
             evidence["environment_allowlist"] = variables
             evidence["isolation_strategy"] = "allowlisted_environment_and_absolute_isolated_paths"
@@ -352,7 +378,9 @@ def run_core_flow(args, evidence):
                 encoding="utf-8",
             )
             if args.require_windows_gui:
-                start_and_close_windows_gui(executable, environment, cwd, evidence, args.timeout, "initial")
+                start_and_close_windows_gui(
+                    executable, environment, cwd, evidence, args.timeout, "initial",
+                    expected_title=expected_window_title)
             config_arguments = ["--config", str(config_file)]
             run_application(
                 executable, [*config_arguments, "--add-source", source_name, source_url],
@@ -380,14 +408,16 @@ def run_core_flow(args, evidence):
                 raise AcceptanceError("无法从重启后的构建后 CLI 确认历史总数")
             total = int(history_match.group(1))
             titles = [line.split(" | ", 1)[0] for line in history_output.splitlines()[1:] if line.strip()]
-            expected_title = NOTICE_TITLE if args.mode == "controlled" else args.keyword
-            title_found = (expected_title in titles if args.mode == "controlled"
+            expected_notice_title = NOTICE_TITLE if args.mode == "controlled" else args.keyword
+            title_found = (expected_notice_title in titles if args.mode == "controlled"
                            else any(args.keyword in title for title in titles))
             if total < 1 or not title_found:
                 raise AcceptanceError(f"重启后历史保留失败：total={total}, titles={titles}")
             evidence["history_restart"] = {"total": total, "titles": titles}
             if args.require_windows_gui:
-                start_and_close_windows_gui(executable, environment, cwd, evidence, args.timeout, "restart")
+                start_and_close_windows_gui(
+                    executable, environment, cwd, evidence, args.timeout, "restart",
+                    expected_title=expected_window_title)
                 post_gui_output = run_application(
                     executable, [*config_arguments, "--history"], environment, cwd, evidence, args.timeout,
                 )
