@@ -1,0 +1,387 @@
+name: Desktop Windows UI smoke
+
+on:
+  workflow_dispatch:
+    inputs:
+      self_hosted:
+        description: "使用已交互登录并预先设置缩放的 Windows self-hosted x64 runner；此时请单选 100 或 150"
+        type: boolean
+        default: false
+      scale:
+        description: "运行已在 runner 上实际设置的缩放；注册表变更可能需要重新登录"
+        type: choice
+        options:
+          - both
+          - "100"
+          - "150"
+        default: both
+      write_dpi_registry:
+        description: "DPI 不匹配时写入当前用户的 Windows DPI 注册表；不注销，后续仍核验真实窗口 DPI"
+        type: boolean
+        default: true
+  push:
+    paths:
+      - "apps/desktop/**"
+      - ".github/workflows/desktop-windows-ui.yml"
+  pull_request:
+    paths:
+      - "apps/desktop/**"
+      - ".github/workflows/desktop-windows-ui.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  gui-smoke:
+    name: "Windows UI · ${{ matrix.scale }}%"
+    runs-on: ${{ inputs.self_hosted && fromJSON('["self-hosted", "windows", "x64"]') || fromJSON('["windows-latest"]') }}
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        scale: ${{ github.event_name == 'workflow_dispatch' && inputs.scale != 'both' && fromJSON(format('[{0}]', inputs.scale)) || fromJSON('[100, 150]') }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1
+        with:
+          python-version: "3.12"
+      - name: Install desktop smoke dependencies
+        run: python -m pip install -r requirements.txt
+      - name: Request the selected per-user Windows DPI
+        shell: pwsh
+        env:
+          SCALE: ${{ matrix.scale }}
+          WRITE_DPI_REGISTRY: ${{ github.event_name != 'workflow_dispatch' || inputs.write_dpi_registry }}
+        run: |
+          $ErrorActionPreference = "Stop"
+          $scale = [int]$env:SCALE
+          $expectedDpi = [int](96 * $scale / 100)
+          Add-Type -TypeDefinition @"
+          using System;
+          using System.Runtime.InteropServices;
+          public static class DesktopDpiProbe {
+            [DllImport("user32.dll")]
+            public static extern uint GetDpiForSystem();
+          }
+          "@
+          $currentDpi = [int][DesktopDpiProbe]::GetDpiForSystem()
+          Write-Host "Before registry request: system DPI=$currentDpi, target=$expectedDpi ($scale%)"
+          if ($currentDpi -ne $expectedDpi -and $env:WRITE_DPI_REGISTRY -eq "true") {
+            $desktop = "HKCU:\Control Panel\Desktop"
+            try {
+              New-Item -Path $desktop -Force | Out-Null
+              Set-ItemProperty -Path $desktop -Name Win8DpiScaling -Type DWord -Value 1
+              Set-ItemProperty -Path $desktop -Name LogPixels -Type DWord -Value $expectedDpi
+              Write-Warning "已写入每用户 DPI=$expectedDpi；Windows 可能要求注销并重新登录。当前进程不会被视为已生效。"
+            }
+            catch {
+              Write-Warning "无法写入每用户 DPI 注册表：$($_.Exception.Message)"
+            }
+          }
+          elseif ($currentDpi -ne $expectedDpi) {
+            Write-Warning "未修改 DPI 注册表；请预先在 runner 设置 $scale% 并重新登录。"
+          }
+      - name: Try the CI-only DisplayConfig source DPI API for 150%
+        if: matrix.scale == 150 && !inputs.self_hosted
+        continue-on-error: true
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $env:EVIDENCE_DIR = Join-Path $env:GITHUB_WORKSPACE "artifacts\issue-2\scale-150"
+          New-Item -ItemType Directory -Force -Path $env:EVIDENCE_DIR | Out-Null
+          $resolution = [ordered]@{
+            reference = "https://github.com/actions/runner-images/issues/2935#issuecomment-799501809"
+            requested_width = 1920
+            requested_height = 1080
+            command_available = $false
+            attempted = $false
+            command_succeeded = $false
+          }
+          $setDisplayResolution = Get-Command Set-DisplayResolution -ErrorAction SilentlyContinue
+          if ($null -ne $setDisplayResolution) {
+            $resolution.command_available = $true
+            $resolution.attempted = $true
+            try {
+              $resolution.output = (@(& Set-DisplayResolution -Width 1920 -Height 1080 -Force 2>&1) | Out-String).Trim()
+              $resolution.command_succeeded = $true
+            }
+            catch {
+              $resolution.error = $_.Exception.Message
+            }
+          }
+          else {
+            $resolution.error = "Set-DisplayResolution is not available on this runner"
+          }
+          Add-Type -TypeDefinition @"
+          using System;
+          using System.Runtime.InteropServices;
+          public static class DisplayResolutionProbe {
+            [DllImport("user32.dll")]
+            public static extern int GetSystemMetrics(int index);
+          }
+          "@
+          $resolution.final_system_metrics = [ordered]@{
+            width = [DisplayResolutionProbe]::GetSystemMetrics(0)
+            height = [DisplayResolutionProbe]::GetSystemMetrics(1)
+          }
+          try {
+            $resolution.final_video_controllers = @(
+              Get-CimInstance Win32_VideoController | ForEach-Object {
+                [ordered]@{
+                  name = $_.Name
+                  width = $_.CurrentHorizontalResolution
+                  height = $_.CurrentVerticalResolution
+                }
+              }
+            )
+          }
+          catch {
+            $resolution.video_controller_error = $_.Exception.Message
+          }
+          $resolution | ConvertTo-Json -Depth 6 | Set-Content -Encoding utf8 (Join-Path $env:EVIDENCE_DIR "display-resolution-150.json")
+          Write-Host ($resolution | ConvertTo-Json -Depth 6 -Compress)
+          $code = @'
+          import ctypes
+          import json
+          import os
+          import subprocess
+          import sys
+          from pathlib import Path
+
+          # Minimal CI-only implementation derived from imniko/SetDPI (Unlicense),
+          # fixed source commit fb11d54403d825a38c96314d081af66ca00522a9.
+          # No third-party executable or runtime download is used.
+          DPI_VALS = [100, 125, 150, 175, 200, 225, 250, 300, 350, 400, 450, 500]
+          QDC_ONLY_ACTIVE_PATHS = 0x00000002
+          GET_SOURCE_DPI = -3
+          SET_SOURCE_DPI = -4
+
+          class LUID(ctypes.Structure):
+              _fields_ = [("low", ctypes.c_uint32), ("high", ctypes.c_int32)]
+
+          class Rational(ctypes.Structure):
+              _fields_ = [("numerator", ctypes.c_uint32), ("denominator", ctypes.c_uint32)]
+
+          class SourceInfo(ctypes.Structure):
+              _fields_ = [("adapter_id", LUID), ("id", ctypes.c_uint32),
+                          ("mode_info_index", ctypes.c_uint32), ("status_flags", ctypes.c_uint32)]
+
+          class TargetInfo(ctypes.Structure):
+              _fields_ = [("adapter_id", LUID), ("id", ctypes.c_uint32),
+                          ("mode_info_index", ctypes.c_uint32),
+                          ("output_technology", ctypes.c_int32), ("rotation", ctypes.c_int32),
+                          ("scaling", ctypes.c_int32), ("refresh_rate", Rational),
+                          ("scanline_ordering", ctypes.c_int32), ("target_available", ctypes.c_int32),
+                          ("status_flags", ctypes.c_uint32)]
+
+          class PathInfo(ctypes.Structure):
+              _fields_ = [("source_info", SourceInfo), ("target_info", TargetInfo),
+                          ("flags", ctypes.c_uint32)]
+
+          class ModeInfo(ctypes.Structure):
+              # QueryDisplayConfig writes this opaque union; only its 64-byte x64
+              # allocation is needed because source DPI belongs to PathInfo.
+              _fields_ = [("info_type", ctypes.c_int32), ("id", ctypes.c_uint32),
+                          ("adapter_id", LUID), ("payload", ctypes.c_uint64 * 6)]
+
+          class DeviceInfoHeader(ctypes.Structure):
+              _fields_ = [("type", ctypes.c_int32), ("size", ctypes.c_uint32),
+                          ("adapter_id", LUID), ("id", ctypes.c_uint32)]
+
+          class SourceDpiGet(ctypes.Structure):
+              _fields_ = [("header", DeviceInfoHeader), ("minimum", ctypes.c_int32),
+                          ("current", ctypes.c_int32), ("maximum", ctypes.c_int32)]
+
+          class SourceDpiSet(ctypes.Structure):
+              _fields_ = [("header", DeviceInfoHeader), ("scale_relative", ctypes.c_int32)]
+
+          assert ctypes.sizeof(PathInfo) == 72
+          assert ctypes.sizeof(ModeInfo) == 64
+          assert ctypes.sizeof(DeviceInfoHeader) == 20
+          assert ctypes.sizeof(SourceDpiGet) == 0x20
+          assert ctypes.sizeof(SourceDpiSet) == 0x18
+
+          scratch = Path(os.environ["RUNNER_TEMP"])
+          evidence_dir = Path(os.environ["EVIDENCE_DIR"])
+          evidence_dir.mkdir(parents=True, exist_ok=True)
+          probe = scratch / "bidmonitor_new_process_dpi_probe.py"
+          probe.write_text(r"""
+          import ctypes
+          import json
+          import sys
+          import tkinter as tk
+          from pathlib import Path
+
+          ctypes.windll.user32.SetProcessDpiAwarenessContext(ctypes.c_void_p(-4))
+          root = tk.Tk()
+          root.update_idletasks()
+          get_dpi = ctypes.windll.user32.GetDpiForWindow
+          get_dpi.argtypes = [ctypes.c_void_p]
+          get_dpi.restype = ctypes.c_uint
+          dpi = int(get_dpi(ctypes.c_void_p(root.winfo_id())))
+          Path(sys.argv[1]).write_text(json.dumps({"actual_dpi": dpi}), encoding="utf-8")
+          root.destroy()
+          """, encoding="utf-8")
+          resolution_path = evidence_dir / "display-resolution-150.json"
+          display_resolution = None
+          if resolution_path.exists():
+              display_resolution = json.loads(resolution_path.read_text(encoding="utf-8-sig"))
+          evidence = {
+              "display_resolution": display_resolution,
+              "reference": "https://github.com/imniko/SetDPI/tree/fb11d54403d825a38c96314d081af66ca00522a9",
+              "api": "QueryDisplayConfig + DisplayConfig source DPI GET=-3 / SET=-4",
+              "dpi_values": DPI_VALS, "target_dpi": 144, "verified": False,
+              "verification": "new Python process, new Tk window, GetDpiForWindow",
+              "sources": [],
+          }
+
+          def new_process_dpi(index):
+              result_file = scratch / f"bidmonitor-displayconfig-dpi-{index}.json"
+              result_file.unlink(missing_ok=True)
+              completed = subprocess.run(
+                  [sys.executable, str(probe), str(result_file)],
+                  capture_output=True, text=True, timeout=20)
+              actual = None
+              if result_file.exists():
+                  actual = json.loads(result_file.read_text(encoding="utf-8"))["actual_dpi"]
+              return actual, {
+                  "new_process_exit_code": completed.returncode,
+                  "actual_dpi": actual,
+                  "probe_stderr": completed.stderr[-1000:],
+              }
+
+          try:
+              user32 = ctypes.WinDLL("user32", use_last_error=True)
+              get_sizes = user32.GetDisplayConfigBufferSizes
+              get_sizes.argtypes = [ctypes.c_uint32, ctypes.POINTER(ctypes.c_uint32),
+                                    ctypes.POINTER(ctypes.c_uint32)]
+              get_sizes.restype = ctypes.c_int32
+              query = user32.QueryDisplayConfig
+              query.argtypes = [ctypes.c_uint32, ctypes.POINTER(ctypes.c_uint32),
+                                ctypes.POINTER(PathInfo), ctypes.POINTER(ctypes.c_uint32),
+                                ctypes.POINTER(ModeInfo), ctypes.c_void_p]
+              query.restype = ctypes.c_int32
+              get_info = user32.DisplayConfigGetDeviceInfo
+              get_info.argtypes = [ctypes.c_void_p]
+              get_info.restype = ctypes.c_int32
+              set_info = user32.DisplayConfigSetDeviceInfo
+              set_info.argtypes = [ctypes.c_void_p]
+              set_info.restype = ctypes.c_int32
+
+              path_count = ctypes.c_uint32()
+              mode_count = ctypes.c_uint32()
+              result = get_sizes(QDC_ONLY_ACTIVE_PATHS, ctypes.byref(path_count), ctypes.byref(mode_count))
+              evidence["get_buffer_sizes_result"] = result
+              if result != 0:
+                  raise RuntimeError(f"GetDisplayConfigBufferSizes failed: {result}")
+              paths = (PathInfo * path_count.value)()
+              modes = (ModeInfo * mode_count.value)()
+              result = query(QDC_ONLY_ACTIVE_PATHS, ctypes.byref(path_count), paths,
+                             ctypes.byref(mode_count), modes, None)
+              evidence["query_display_config_result"] = result
+              evidence["active_path_count"] = path_count.value
+              if result != 0:
+                  raise RuntimeError(f"QueryDisplayConfig failed: {result}")
+
+              for index in range(path_count.value):
+                  path = paths[index]
+                  adapter = path.target_info.adapter_id
+                  source_id = path.source_info.id
+                  record = {"path_index": index, "source_id": source_id,
+                            "adapter_id": {"low": adapter.low, "high": adapter.high}}
+                  evidence["sources"].append(record)
+                  get_packet = SourceDpiGet()
+                  get_packet.header.type = GET_SOURCE_DPI
+                  get_packet.header.size = ctypes.sizeof(get_packet)
+                  get_packet.header.adapter_id = adapter
+                  get_packet.header.id = source_id
+                  record["get_result"] = get_info(ctypes.byref(get_packet))
+                  if record["get_result"] != 0:
+                      continue
+                  minimum = get_packet.minimum
+                  current = max(minimum, min(get_packet.maximum, get_packet.current))
+                  maximum = get_packet.maximum
+                  recommended_index = abs(minimum)
+                  current_index = recommended_index + current
+                  maximum_index = recommended_index + maximum
+                  record.update({"minimum_relative": minimum, "current_relative": current,
+                                 "maximum_relative": maximum,
+                                 "recommended_index": recommended_index})
+                  indices = [recommended_index + minimum, current_index,
+                             recommended_index, maximum_index]
+                  if min(indices) < 0 or max(indices) >= len(DPI_VALS):
+                      record["error"] = "DPI_VALS cannot represent the reported source range"
+                      continue
+                  record.update({
+                      "minimum_percent": DPI_VALS[recommended_index + minimum],
+                      "current_percent": DPI_VALS[current_index],
+                      "recommended_percent": DPI_VALS[recommended_index],
+                      "maximum_percent": DPI_VALS[maximum_index],
+                  })
+                  target_index = DPI_VALS.index(150)
+                  scale_relative = target_index - recommended_index
+                  record["target_scale_relative"] = scale_relative
+                  if not minimum <= scale_relative <= maximum:
+                      record["error"] = "150% is outside this source's supported range"
+                      continue
+
+                  set_packet = SourceDpiSet()
+                  set_packet.header.type = SET_SOURCE_DPI
+                  set_packet.header.size = ctypes.sizeof(set_packet)
+                  set_packet.header.adapter_id = adapter
+                  set_packet.header.id = source_id
+                  set_packet.scale_relative = scale_relative
+                  if record["current_percent"] == 150:
+                      record["set_skipped_already_current"] = True
+                      record["set_result"] = 0
+                  else:
+                      record["set_result"] = set_info(ctypes.byref(set_packet))
+                  if record["set_result"] != 0:
+                      continue
+                  try:
+                      import winreg
+                      with winreg.OpenKey(winreg.HKEY_CURRENT_USER,
+                                          r"Control Panel\Desktop\WindowMetrics",
+                                          0, winreg.KEY_SET_VALUE) as key:
+                          winreg.SetValueEx(key, "AppliedDPI", 0, winreg.REG_DWORD, 144)
+                      record["applied_dpi_registry_written"] = True
+                  except OSError as error:
+                      record["applied_dpi_registry_error"] = str(error)
+                  actual, probe_record = new_process_dpi(index)
+                  record["new_process_probe"] = probe_record
+                  print(f"DisplayConfig source={source_id}, relative={scale_relative}, new-process DPI={actual}")
+                  evidence["verified"] = actual == 144
+                  if evidence["verified"]:
+                      break
+          except Exception as error:
+              evidence["fatal_error"] = f"{type(error).__name__}: {error}"
+          (evidence_dir / "displayconfig-dpi-150.json").write_text(
+              json.dumps(evidence, ensure_ascii=False, indent=2), encoding="utf-8")
+          print(json.dumps({"verified": evidence["verified"],
+                            "fatal_error": evidence.get("fatal_error")}, ensure_ascii=False))
+          if not evidence["verified"]:
+              raise SystemExit(1)
+          '@
+          $code | python -
+      - name: Run the real Tk UI smoke with isolated adapters
+        shell: pwsh
+        env:
+          SCALE: ${{ matrix.scale }}
+          PYTHONDONTWRITEBYTECODE: "1"
+        run: |
+          $env:BIDMONITOR_DESKTOP_HOME = Join-Path $env:RUNNER_TEMP "bidmonitor-ui-guard-$env:SCALE"
+          $evidence = Join-Path $env:GITHUB_WORKSPACE "artifacts\issue-2\scale-$env:SCALE"
+          python -m apps.desktop.tests.windows_gui_smoke --scale $env:SCALE --evidence-dir $evidence --timeout 90
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Upload real DPI JSON and PNG evidence
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: desktop-windows-ui-${{ matrix.scale }}-${{ github.run_id }}-${{ github.run_attempt }}
+          if-no-files-found: error
+          retention-days: 14
+          path: |
+            artifacts/issue-2/scale-${{ matrix.scale }}/*.json
+            artifacts/issue-2/scale-${{ matrix.scale }}/*.png

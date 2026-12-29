@@ -797,17 +797,18 @@ class SiteManagerDialog:
         
     def _create_widgets(self):
         notebook = ttk.Notebook(self.dialog)
-        notebook.pack(fill=tk.BOTH, expand=True, padx=10, pady=10)
+
+        # 先为底部关键操作保留空间；高 DPI 下 Notebook 只能使用剩余区域。
+        # 内置列表和自定义列表均已有滚动条，不能挤压保存/取消按钮。
+        btn_frame = ttk.Frame(self.dialog, padding="10")
+        btn_frame.pack(side=tk.BOTTOM, fill=tk.X)
+        notebook.pack(side=tk.TOP, fill=tk.BOTH, expand=True, padx=10, pady=10)
         
         # Tab 1: 内置网站
         self._create_builtin_tab(notebook)
         
         # Tab 2: 自定义网站
         self._create_custom_tab(notebook)
-        
-        # 底部按钮
-        btn_frame = ttk.Frame(self.dialog, padding="10")
-        btn_frame.pack(fill=tk.X)
         
         ttk.Button(btn_frame, text="保存并关闭", command=self._on_save).pack(side=tk.RIGHT, padx=10)
         ttk.Button(btn_frame, text="取消", command=self.dialog.destroy).pack(side=tk.RIGHT, padx=10)
@@ -2209,13 +2210,19 @@ class MonitorGUI:
         threading.Thread(target=test_thread, daemon=True).start()
     
     def _manage_sites(self):
-        """管理网站"""
+        """管理网站；校验与落盘统一经过桌面 Module。"""
         dialog = SiteManagerDialog(self.root, self.enabled_sites, self.custom_sites)
         result = dialog.show()
         if result:
-            self.enabled_sites = result['enabled_sites']
-            self.custom_sites = result['custom_sites']
-            self._save_config()
+            try:
+                saved = self.application.save_sources(
+                    result['enabled_sites'], result['custom_sites'])
+            except (OSError, TypeError, ValueError) as error:
+                self.log(f"保存网站配置失败: {error}")
+                messagebox.showerror("来源配置未保存", str(error), parent=self.root)
+                return
+            self.enabled_sites = saved['enabled_sites']
+            self.custom_sites = saved['custom_sites']
             self.log(f"更新网站配置: 启用 {len(self.enabled_sites)} 个内置, {len(self.custom_sites)} 个自定义")
 
     def _update_contact_listbox(self):
@@ -3230,6 +3237,7 @@ class MonitorGUI:
                 self.run_config,
                 progress_callback=progress_callback,
                 log_callback=self.queue_log,
+                stop_event=self.stop_event,
             )
             new_count = result.get('new_count', 0)
             if result.get('source_error'):
@@ -3246,6 +3254,9 @@ class MonitorGUI:
             ))
         except Exception as e:
             self.queue_log(f"检索出错: {e}")
+            self.root.after(0, lambda: self.status_var.set(
+                "❌ 检索失败，请查看实时日志；修正后可直接重新检索"
+            ))
     
     def _on_close(self):
         """窗口关闭事件处理"""

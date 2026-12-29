@@ -1,0 +1,146 @@
+{
+  "schema_version": 1,
+  "issue": 2,
+  "kind": "controlled_public_source_collection",
+  "source": {
+    "name": "澳门特别行政区政府财政局采购资讯（受控验证）",
+    "url": "https://www.dsf.gov.mo/zh-hans/about/tenderInfo",
+    "verified_scope": "一个公开采购资讯列表页及其开标结果链接"
+  },
+  "started_at_utc": "2026-12-29T01:40:21Z",
+  "completed_at_utc": "2026-12-29T01:40:23Z",
+  "timezone_display": "UTC+08:00；开始 2026-12-29T09:40:21+08:00，结束 2026-12-29T09:40:23+08:00",
+  "isolation": {
+    "runtime_home": "/tmp/opencode/bidmonitor-issue-2-controlled-dsf",
+    "private_user_data_read_or_overwritten": false,
+    "browser": false,
+    "ai": false,
+    "notifications": false
+  },
+  "query": {
+    "keywords": [
+      "开标"
+    ],
+    "exclude": [],
+    "custom_source_count": 1,
+    "enabled_builtin_sources": []
+  },
+  "result": {
+    "crawl_exit_code": 0,
+    "history_exit_code": 0,
+    "parsed_link_count": 50,
+    "new_count": 16,
+    "history_total": 16,
+    "history_read_in_a_new_process": true,
+    "failed_sites": []
+  },
+  "records": [
+    {
+      "title": "开标/开启报价结果",
+      "url": "https://www.dsf.gov.mo/uploads/dsf/20250620/CP_034_DSIDGl_2025_Consultar.pdf",
+      "publish_date": "",
+      "source": "澳门特别行政区政府财政局采购资讯（受控验证）"
+    },
+    {
+      "title": "开标/开启报价结果",
+      "url": "https://www.dsf.gov.mo/uploads/dsf/20250620/CP_039_DSI_DGl_2025_Consultar.pdf",
+      "publish_date": "",
+      "source": "澳门特别行政区政府财政局采购资讯（受控验证）"
+    },
+    {
+      "title": "开标/开启报价结果",
+      "url": "https://www.dsf.gov.mo/uploads/dsf/20250620/CP_042_DSI_DGI_2025_Consultar.pdf",
+      "publish_date": "",
+      "source": "澳门特别行政区政府财政局采购资讯（受控验证）"
+    },
+    {
+      "title": "开标/开启报价结果",
+      "url": "https://www.dsf.gov.mo/uploads/dsf/20250620/CP_CE90005DGPDACE25_consulta.pdf",
+      "publish_date": "",
+      "source": "澳门特别行政区政府财政局采购资讯（受控验证）"
+    },
+    {
+      "title": "开标/开启报价结果",
+      "url": "https://www.dsf.gov.mo/uploads/dsf/20250620/CP_CE90004DGPDACE25_consulta.pdf",
+      "publish_date": "",
+      "source": "澳门特别行政区政府财政局采购资讯（受控验证）"
+    },
+    {
+      "title": "开标/开启报价结果",
+      "url": "https://www.dsf.gov.mo/uploads/dsf/20250620/CP_FaixaeRota_curso_5_Consultar.pdf",
+      "publish_date": "",
+      "source": "澳门特别行政区政府财政局采购资讯（受控验证）"
+    },
+    {
+      "title": "开标/开启报价结果",
+      "url": "https://www.dsf.gov.mo/uploads/dsf/20250620/CP_30025DAFSAF25_Consultar.pdf",
+      "publish_date": "",
+      "source": "澳门特别行政区政府财政局采购资讯（受控验证）"
+    },
+    {
+      "title": "开标/开启报价结果",
+      "url": "https://www.dsf.gov.mo/uploads/dsf/20250620/CP_058_DSIDGI_2025_Consultar.pdf",
+      "publish_date": "",
+      "source": "澳门特别行政区政府财政局采购资讯（受控验证）"
+    },
+    {
+      "title": "开标/开启报价结果",
+      "url": "https://www.dsf.gov.mo/uploads/dsf/20250620/CP_05_FI_2025_Consultar.pdf",
+      "publish_date": "",
+      "source": "澳门特别行政区政府财政局采购资讯（受控验证）"
+    },
+    {
+      "title": "开标/开启报价结果",
+      "url": "https://www.dsf.gov.mo/uploads/dsf/20250620/CP_CE30090DAFSAF25_Consultar.pdf",
+      "publish_date": "",
+      "source": "澳门特别行政区政府财政局采购资讯（受控验证）"
+    },
+    {
+      "title": "开标/开启报价结果",
+      "url": "https://www.dsf.gov.mo/uploads/dsf/20251226/CP_069_DSI_DGI_2025_Consultar.pdf",
+      "publish_date": "",
+      "source": "澳门特别行政区政府财政局采购资讯（受控验证）"
+    },
+    {
+      "title": "开标/开启报价结果",
+      "url": "https://www.dsf.gov.mo/uploads/dsf/20251226/CP_105_DSI_DGI_2025_Consultar.pdf",
+      "publish_date": "",
+      "source": "澳门特别行政区政府财政局采购资讯（受控验证）"
+    },
+    {
+      "title": "开标/开启报价结果",
+      "url": "https://www.dsf.gov.mo/uploads/dsf/20251226/CP_30192DAFSAF25_Consultar.pdf",
+      "publish_date": "",
+      "source": "澳门特别行政区政府财政局采购资讯（受控验证）"
+    },
+    {
+      "title": "开标/开启报价结果",
+      "url": "https://www.dsf.gov.mo/uploads/dsf/20260102/CP_30301DAFSAF24_Consultar.pdf",
+      "publish_date": "",
+      "source": "澳门特别行政区政府财政局采购资讯（受控验证）"
+    },
+    {
+      "title": "开标/开启报价结果",
+      "url": "https://www.dsf.gov.mo/uploads/dsf/20260731/开标结果.pdf",
+      "publish_date": "",
+      "source": "澳门特别行政区政府财政局采购资讯（受控验证）"
+    },
+    {
+      "title": "开标/开启报价结果",
+      "url": "https://www.dsf.gov.mo/uploads/dsf/20260807/30129  公布开启报价结果中葡文_Portuguese final.pdf",
+      "publish_date": "",
+      "source": "澳门特别行政区政府财政局采购资讯（受控验证）"
+    }
+  ],
+  "evidence_sha256": {
+    "config/config.yaml": "b6aed3701f2e1dbcfd93fb91115e576b8f5c4de60eef92df2111d9b267f1627e",
+    "crawl.log": "b6727b3055b771089d93c6718c0a22cf82b59df275d0cb567db2dcfc8e31f519",
+    "history.log": "dc8aaaae60980b7ed90d049fe2f85d3ac1741ac3a483c1a051da3eb06b11a0ea"
+  },
+  "limitations": [
+    "记录标题均为开标/开启报价结果，发布日期未由通用列表采集器提取，历史显示未知日期。",
+    "只请求一个列表页，未请求或验证公告/PDF详情内容。",
+    "不证明来源以后持续可用，不证明覆盖该站其他栏目或全部公告。",
+    "常规自动化测试不访问该实时网站。"
+  ]
+}
