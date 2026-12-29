@@ -83,6 +83,91 @@ jobs:
           elseif ($currentDpi -ne $expectedDpi) {
             Write-Warning "未修改 DPI 注册表；请预先在 runner 设置 $scale% 并重新登录。"
           }
+      - name: Try a CI-only relative DPI override for 150%
+        if: matrix.scale == 150 && !inputs.self_hosted
+        continue-on-error: true
+        shell: pwsh
+        run: |
+          $env:EVIDENCE_DIR = Join-Path $env:GITHUB_WORKSPACE "artifacts\issue-2\scale-150"
+          $code = @'
+          import ctypes
+          import json
+          import os
+          import subprocess
+          import sys
+          from pathlib import Path
+
+          # Windows user32 relative-DPI override; support and the parameter
+          # mapping are probed rather than assumed.
+          SPI_SETLOGICALDPIOVERRIDE = 0x009F
+          user32 = ctypes.WinDLL("user32", use_last_error=True)
+          set_parameters = user32.SystemParametersInfoW
+          set_parameters.argtypes = [ctypes.c_uint, ctypes.c_uint, ctypes.c_void_p, ctypes.c_uint]
+          set_parameters.restype = ctypes.c_bool
+          scratch = Path(os.environ["RUNNER_TEMP"])
+          evidence_dir = Path(os.environ["EVIDENCE_DIR"])
+          evidence_dir.mkdir(parents=True, exist_ok=True)
+          probe = scratch / "bidmonitor_new_process_dpi_probe.py"
+          probe.write_text(r"""
+          import ctypes
+          import json
+          import sys
+          import tkinter as tk
+          from pathlib import Path
+
+          ctypes.windll.user32.SetProcessDpiAwarenessContext(ctypes.c_void_p(-4))
+          root = tk.Tk()
+          root.update_idletasks()
+          get_dpi = ctypes.windll.user32.GetDpiForWindow
+          get_dpi.argtypes = [ctypes.c_void_p]
+          get_dpi.restype = ctypes.c_uint
+          dpi = int(get_dpi(ctypes.c_void_p(root.winfo_id())))
+          Path(sys.argv[1]).write_text(json.dumps({"actual_dpi": dpi}), encoding="utf-8")
+          root.destroy()
+          """, encoding="utf-8")
+          attempts = []
+          verified = False
+          for parameter in (1, 0, 2, -1, -2):
+              result_file = scratch / f"bidmonitor-dpi-{parameter}.json"
+              result_file.unlink(missing_ok=True)
+              ctypes.set_last_error(0)
+              call_succeeded = bool(set_parameters(
+                  SPI_SETLOGICALDPIOVERRIDE, parameter & 0xFFFFFFFF, None, 0))
+              call_error = ctypes.get_last_error()
+              completed = subprocess.run(
+                  [sys.executable, str(probe), str(result_file)],
+                  capture_output=True, text=True, timeout=20)
+              actual_dpi = None
+              if result_file.exists():
+                  actual_dpi = json.loads(result_file.read_text(encoding="utf-8"))["actual_dpi"]
+              attempts.append({
+                  "parameter": parameter,
+                  "call_succeeded": call_succeeded,
+                  "win32_error": call_error,
+                  "new_process_exit_code": completed.returncode,
+                  "actual_dpi": actual_dpi,
+                  "probe_stderr": completed.stderr[-1000:],
+              })
+              print(f"SPI override parameter={parameter}, new-process DPI={actual_dpi}")
+              if actual_dpi == 144:
+                  # The new process is authoritative; a delayed/external setting is
+                  # still valid only when its window really reports the target DPI.
+                  verified = True
+                  break
+          evidence = {
+              "api": "SystemParametersInfoW(SPI_SETLOGICALDPIOVERRIDE=0x009F)",
+              "verification": "new Python process, new Tk window, GetDpiForWindow",
+              "target_dpi": 144,
+              "verified": verified,
+              "attempts": attempts,
+          }
+          (evidence_dir / "dpi-override-150.json").write_text(
+              json.dumps(evidence, ensure_ascii=False, indent=2), encoding="utf-8")
+          if not verified:
+              print("No probed parameter produced a new-process GetDpiForWindow value of 144.")
+              raise SystemExit(1)
+          '@
+          $code | python -
       - name: Run the real Tk UI smoke with isolated adapters
         shell: pwsh
         env:

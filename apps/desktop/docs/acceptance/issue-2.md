@@ -12,7 +12,7 @@
 | 4 | 历史结果可从现有用户入口查看，测试不依赖私有 Tk 控件或内部 SQL | **有证据。** 保留「历史结果」菜单及查询/导出页面；公共 Interface 测试覆盖历史与 CSV。Tk 功能冒烟按可见菜单打开历史窗口，并确认两条公告标题实际出现在可见结果表。业务断言不执行内部 SQL。 |
 | 5 | 至少一个旧配置和旧数据库样本只读兼容且不修改 | **有证据。** 覆盖旧 GUI JSON、旧 CLI YAML 和旧 SQLite 表；旧数据库额外使用真实旧版会采用的 WAL 模式。读取前后逐文件比较 SHA-256，并检查目录文件集合，确保不会新增 `-wal`/`-shm`。本轮先复现了 WAL 样本产生 sidecar 的缺陷，再以休眠/已检查点数据库的 immutable 只读打开方式修复。 |
 | 6 | 至少一个公开来源受控真实采集，记录来源、时间、结果；常规测试不依赖实时网站 | **有证据，范围受限。** 澳门财政局采购资讯页于 2026-12-29 09:40:21–09:40:23（UTC+08:00）提取 50 个链接，以「开标」为关键词新增 16 条；新 CLI 进程随后查询到 16 条，两个退出码均为 0。完整记录见 `evidence/issue-2-controlled-public-source-20261229.json`。这些是开标/开启报价结果链接，发布日期显示未知；未验证详情正文，不承诺持续可用或完整覆盖。 |
-| 7 | 核心新增界面为简体中文，并验证 Windows 100%/150% 缩放关键操作可达 | **部分完成，Windows 云端验证未运行。** 新增错误状态与冒烟文本使用简体中文；Linux/Xvfb 的真实 Tk 功能调试通过，但明确标记 `not_run_functional_only`，不构成 Windows 验收。已新增独立 `.github/workflows/desktop-windows-ui.yml`（不是 #3 打包工作流），但 Windows 10/11 的 96/144 DPI、100%/150% 两轮真实 GUI 和截图证据仍为 **TODO/云端未运行**。 |
+| 7 | 核心新增界面为简体中文，并验证 Windows 100%/150% 缩放关键操作可达 | **100% 已通过，150% 未通过。** GitHub Actions run [52430060930](https://github.com/wangyongjing0128/BidMonitor-AI/actions/runs/52430060930) 的 100% job 实测 `actual_dpi=96`，6 个检查点和 6 张 PNG 全部通过；150% job 实测仍为 `actual_dpi=96`，在完整操作前真实失败。新增错误状态与冒烟文本使用简体中文；Linux/Xvfb 功能调试仍不计入 Windows 验收。150% 的 CI-only DPI override 尝试等待下一次云端运行，不提前标记通过。 |
 
 ## 确定性测试
 
@@ -31,7 +31,14 @@ python -m apps.desktop.tests.windows_gui_smoke \
 
 功能调试结果为 `status=passed`、`windows_acceptance=not_run_functional_only`，覆盖 GUI 保存来源、首次采集、停止、异常状态、异常后重试和历史窗口可见结果。该 Linux 结果不能替代下节的 Windows 验收。
 
-## Windows 100% / 150% 真实 GUI 验收（TODO，未运行）
+## Windows 100% / 150% 真实 GUI 验收（100% 已通过，150% 未通过）
+
+### 云端 run 52430060930
+
+- Run：https://github.com/wangyongjing0128/BidMonitor-AI/actions/runs/52430060930 ，HEAD `ae0067e`。
+- **100%：通过。** Job [162186994455](https://github.com/wangyongjing0128/BidMonitor-AI/actions/runs/52430060930/job/162186994455)，artifact `18107165520`；JSON 为 `status=passed`、`windows_acceptance=scale_100_passed`、`actual_dpi=96`，6 个操作检查点和 6 张非纯色 PNG 均齐备。
+- **150%：失败。** Job [162186994895](https://github.com/wangyongjing0128/BidMonitor-AI/actions/runs/52430060930/job/162186994895)，artifact `18106192202`；JSON 为 `status=failed`、`windows_acceptance=not_passed`、`actual_dpi=96`，0 个操作检查点、1 张失败 PNG。错误明确指出 150% 要求 144，而实际窗口仍为 96；证明仅写 `LogPixels` 在该 hosted 会话未生效。
+- 同提交的 Workbench run [52430060976](https://github.com/wangyongjing0128/BidMonitor-AI/actions/runs/52430060976) 已成功，但它不是桌面缩放证据。
 
 可复用入口为 `apps/desktop/tests/windows_gui_smoke.py`。它使用临时数据目录、确定性采集 Adapter、无网络通知 Adapter、关闭的 AI 和 dummy 联系人；不读取真实凭据，不访问真实网络或通知服务。它按可见中文控件操作真实 Tk 页面，滚动关键按钮进入视口，采集 PNG 截图、截图 SHA-256、控件几何、实际 DPI、操作检查点和历史结果 JSON。业务结果只通过 `DesktopApplication` 查询。
 
@@ -45,9 +52,11 @@ py -3.12 -m apps.desktop.tests.windows_gui_smoke --scale 150 --evidence-dir arti
 
 脚本使用 `GetDpiForWindow` 核验 100%=96 DPI、150%=144 DPI；不匹配会失败，不会伪造通过。`--functional-only` 只能用于非 Windows 功能调试，其 JSON 永远写入 `windows_acceptance=not_run_functional_only`。
 
-**证据状态：工作流已实现但云端未运行，无 Windows PNG/JSON 通过证据。** 独立工作流 `.github/workflows/desktop-windows-ui.yml` 以非 fail-fast 矩阵运行 100% 和 150%，调用上述入口，并在成功或失败时上传 `gui-smoke-100.json`、`gui-smoke-150.json` 及 PNG。它不是 #3 的 PyInstaller 打包工作流，也不修改 `workbench.yml`。
+**证据状态：100% 的 Windows PNG/JSON 通过证据已存在；150% 只有真实失败证据。** 独立工作流 `.github/workflows/desktop-windows-ui.yml` 以非 fail-fast 矩阵运行 100% 和 150%，调用上述入口，并在成功或失败时上传 `gui-smoke-100.json`、`gui-smoke-150.json` 及 PNG。它不是 #3 的 PyInstaller 打包工作流，也不修改 `workbench.yml`。
 
-工作流在每用户 `HKCU\Control Panel\Desktop` 写入 `Win8DpiScaling`/`LogPixels` 作为 DPI 请求，但不注销、不把注册表值当作生效证据；smoke 仍以真实窗口 DPI 为最终判定。若 Windows 要求注销，hosted 150% 任务应真实失败并上传失败证据。手动 dispatch 可选择单个缩放，并可选择已交互登录、预先设置好该缩放的 Windows self-hosted x64 runner；重新登录后仍需通过同一 DPI 与截图检查。截图为纯色也会失败，避免非交互会话产生空证据。主代理负责后续推送和观察云端结果；完成前第 7 项不得标记通过。
+工作流在每用户 `HKCU\Control Panel\Desktop` 写入 `Win8DpiScaling`/`LogPixels` 作为 DPI 请求，但不注销、不把注册表值当作生效证据；smoke 仍以真实窗口 DPI 为最终判定。若 Windows 要求注销，hosted 150% 任务应真实失败并上传失败证据；run 52430060930 已实际呈现这一结果。
+
+当前 workflow 另在 hosted 150% job 尝试 CI 专用 `SystemParametersInfoW(SPI_SETLOGICALDPIOVERRIDE=0x009F)`。它依次探测相对参数 `1、0、2、-1、-2`，不假定参数映射；每次设置后都启动新的 Python 进程、创建新的 Tk 窗口并调用 `GetDpiForWindow`。只有新进程实测 144 才进入完整 150% smoke，同时上传 `dpi-override-150.json`。若所有候选均不支持或未产生 144，override 步骤记录失败，后续 smoke 仍按真实 DPI 失败，不会改成跳过或通过。该尝试的云端效果目前 **未运行/未知**。手动 dispatch 可选择单个缩放，并可选择已交互登录、预先设置好该缩放的 Windows self-hosted x64 runner；重新登录后仍需通过同一 DPI 与截图检查。截图为纯色也会失败，避免非交互会话产生空证据。主代理负责后续推送和观察云端结果；150% 实测通过前第 7 项不得整体标记通过。
 
 ## 受控真实公开来源采集
 
