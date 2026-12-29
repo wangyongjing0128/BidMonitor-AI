@@ -1264,37 +1264,51 @@ class CloseDialog(tk.Toplevel):
     def __init__(self, parent):
         super().__init__(parent)
         self.title("关闭窗口")
-        self.geometry("480x360")
-        self.minsize(440, 320)
         self.resizable(True, True)
         self.transient(parent)
         self.result = None
         self.remember_var = tk.BooleanVar(value=False)
 
+        width = 520
+        available_height = max(420, parent.winfo_screenheight() - 80)
+        self.minsize(width, min(500, available_height))
+        self.geometry(f"{width}x{min(500, available_height)}")
         body = ttk.Frame(self, padding=20)
         body.pack(fill=tk.BOTH, expand=True)
+
+        # 先保留底部操作区，避免高缩放下最后排入的“取消”被压成一条线。
+        actions = ttk.Frame(body)
+        actions.pack(side=tk.BOTTOM, fill=tk.X)
+        ttk.Button(
+            actions, text="后台到托盘", command=lambda: self._choose("tray"),
+        ).pack(fill=tk.X, pady=4)
+        ttk.Button(
+            actions, text="停止并退出", command=lambda: self._choose("exit"),
+        ).pack(fill=tk.X, pady=4)
+        ttk.Button(actions, text="取消", command=self._cancel).pack(fill=tk.X, pady=4)
+
+        content = ttk.Frame(body)
+        content.pack(side=tk.TOP, fill=tk.BOTH, expand=True)
         ttk.Label(
-            body,
+            content,
             text="监控正在运行。请选择转到系统托盘继续监控，或停止监控并退出。",
-            wraplength=420,
+            wraplength=460,
             justify=tk.LEFT,
         ).pack(fill=tk.X, pady=(0, 12))
         ttk.Label(
-            body,
+            content,
             text="托盘不可用时会明确提示，窗口不会隐藏；取消则继续显示本窗口。",
-            wraplength=420,
+            wraplength=460,
             justify=tk.LEFT,
         ).pack(fill=tk.X, pady=(0, 12))
         ttk.Checkbutton(
-            body, text="记住本次关闭选择", variable=self.remember_var,
+            content, text="记住本次关闭选择", variable=self.remember_var,
         ).pack(anchor=tk.W, pady=(0, 12))
-        ttk.Button(
-            body, text="后台到托盘", command=lambda: self._choose("tray"),
-        ).pack(fill=tk.X, pady=4)
-        ttk.Button(
-            body, text="停止并退出", command=lambda: self._choose("exit"),
-        ).pack(fill=tk.X, pady=4)
-        ttk.Button(body, text="取消", command=self._cancel).pack(fill=tk.X, pady=4)
+
+        # 以真实字体/换行后的请求高度为准，同时保留屏幕边界。
+        self.update_idletasks()
+        height = min(available_height, max(500, self.winfo_reqheight()))
+        self.geometry(f"{width}x{height}")
         self.protocol("WM_DELETE_WINDOW", self._cancel)
         self.grab_set()
         self.focus_set()

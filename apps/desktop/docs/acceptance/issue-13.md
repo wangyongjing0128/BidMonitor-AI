@@ -2,6 +2,20 @@
 
 验证日期：2026-12-29。工作树基线为 `6a389d0`，包含 Issue #2/#3/#4/#5 的已集成实现。本票只覆盖托盘、关闭、持续监控生命周期、自启动与相应便携构建/验证入口；不包含 Issue #14 安装器，也不代表正式 1.8.0 已发布。
 
+## 2026-12-29 云端成功但主验收驳回及布局修复
+
+主代理下载并人工验收最终 artifact 后，驳回此前“两档通过”的判断。GitHub Actions run [52488004702](https://github.com/wangyongjing0128/BidMonitor-AI/actions/runs/52488004702)（云端 HEAD `e5cc7d9e154f5cbc0196519736e07e08725a4eec`）的 100%/150% jobs 和整个 workflow 都是 `success`，但这只代表脚本退出码成功，不代表产品验收通过。
+
+真实 150% artifact `/tmp/opencode/issue-13-ui-150/issue-13/scale-150/02-close-choice-tray-remember.png` 中“取消”只剩横线，看不到文字；`lifecycle-smoke-150.json` 对两处关闭对话框均记录“取消” `height=9`。旧门禁只检查 `mapped`、完整边界和非零尺寸，因此把 9px 误收为通过。**该 run 的 UI 状态仍是成功，主验收结论则是不通过，两者不得混写。**
+
+红绿反馈与修复：
+
+1. 本地功能入口新增真实 Tk 字体缩放（100% 实测 `tk_scaling=1.3320222877745`，150% 为 `1.9980334316617503`）、按实际字体行高计算的最小控件高度，以及截图控件内部的文字像素纵向跨度检查。150% 修复前实际红灯为“取消” 34px、其他按钮 46px，低于当时字体行高要求的 36px；云端原始缺陷则更严重，为 9px。
+2. `CloseDialog` 先 pack 底部操作区，完整保留“后台到托盘”“停止并退出”“取消”三个按钮的请求高度；说明和记忆复选框位于另一内容区。对话框根据真实 `winfo_reqheight()` 与屏幕可用高度适度增高，不删除或隐藏任何操作。
+3. 修复后 100% 三按钮均 39px、复选框 23px，截图文字像素纵向跨度均 13px；150% 三按钮均 46px、复选框 30px，“取消”文字像素纵向跨度 18px。两种关闭选择截图中的四个操作均通过几何与像素检查；人工读取本地 150% 修复截图也能看到全部中文文字。自动像素检查不是 OCR，不声称识别文字内容。
+
+本地证据目录为 `/tmp/opencode/bidmonitor-issue-13-close-green-100` 和 `...close-green-150`，均为 `status=passed`、`windows_acceptance=not_run_functional_only`。它们证明两档 Tk 功能和截图门禁，不替代修复后真实 Windows 验收。
+
 ## 公共 Interface 与实现边界
 
 `DesktopApplication` 是关闭与监控生命周期的唯一业务 seam：
@@ -19,13 +33,13 @@ GUI 只负责中文对话框、控件和窗口呈现。持续监控不再由 GUI
 
 | # | 验收项 | 实现与当前证据 |
 | --- | --- | --- |
-| 1 | 空闲关闭退出；活动中选择后台或停止退出，并可记住 | **主 Interface 已通过。** 覆盖空闲、活动询问、停止、后台、两种记忆跨 Module 实例复用，以及持续监控等待期关闭。GUI 提供「后台到托盘」「停止并退出」「取消」和「记住本次关闭选择」。Windows 实际两档证据仍未运行。 |
+| 1 | 空闲关闭退出；活动中选择后台或停止退出，并可记住 | **主 Interface 已通过。** 覆盖空闲、活动询问、停止、后台、两种记忆跨 Module 实例复用，以及持续监控等待期关闭。GUI 提供「后台到托盘」「停止并退出」「取消」和「记住本次关闭选择」。run 52488004702 的 150% 关闭布局已被主验收驳回；修复后真实 Windows 两档仍未运行。 |
 | 2 | 托盘显示窗口和真正退出；停止经过 Module | **代码与功能黑盒已覆盖。** 真实菜单绑定 `SystemTray.show()` / `quit()`；显示不停止监控，退出调用 Module 停止、停止托盘并销毁主循环。功能黑盒从非 Tk 专用线程进入同一公共菜单回调。没有自动化操作系统通知区域的鼠标点击，不能作此额外声明。 |
-| 3 | 托盘依赖进入便携构建；不可用时明确提示且无虚假后台 | **构建/验收门禁已实现，真实产物未运行。** requirements 包含 pystray/Pillow，PyInstaller 显式加入 `pystray._win32` hidden import，避免捆绑无关 Linux/GTK 后端；解压后的 exe 必须执行 `--tray-dependencies` 并实际导入两者，失败在任何采集前终止。`SystemTray.start()` 等待后端可见握手，失败时窗口保持可见并显示中文错误。 |
-| 4 | 自启动默认关，只有用户主动启用才修改当前 Windows 用户设置 | **主 Interface 已通过。** 非主动调用返回 `USER_ACTION_REQUIRED` 且写入为空；旧配置 `auto_start=true` 不会覆盖实际未启用状态，也不触发写入。真实 Windows 注册表仍未运行。 |
+| 3 | 托盘依赖进入便携构建；不可用时明确提示且无虚假后台 | **构建/验收门禁已实现；本修复 HEAD 的真实产物未运行。** requirements 包含 pystray/Pillow，PyInstaller 显式加入 `pystray._win32` hidden import，避免捆绑无关 Linux/GTK 后端；解压后的 exe 必须执行 `--tray-dependencies` 并实际导入两者，失败在任何采集前终止。`SystemTray.start()` 等待后端可见握手，失败时窗口保持可见并显示中文错误。 |
+| 4 | 自启动默认关，只有用户主动启用才修改当前 Windows 用户设置 | **主 Interface 已通过。** 非主动调用返回 `USER_ACTION_REQUIRED` 且写入为空；旧配置 `auto_start=true` 不会覆盖实际未启用状态，也不触发写入。历史 UI run 的系统步骤成功；本修复 HEAD 未重跑。 |
 | 5 | 界面与实际状态同步；启用/禁用失败真实回滚并提示 | **主 Interface 与 GUI 接线已覆盖。** 启动读取实际值；操作后按读回值设置复选框。确定性 Adapter 验证启用和禁用中途失败均恢复原值；GUI 弹出中文错误并显示状态。真实 Windows 权限失败未注入。 |
-| 6 | 主 Interface 与 Windows 黑盒覆盖关闭、记忆、托盘不可用、自启动、停止 | **主 Interface 已完成；Windows workflow 已接入但未运行。** `windows_lifecycle_smoke.py` 在 Windows 使用真实 WM_CLOSE、真实 pystray 后端和 HKCU `Run\BidMonitor`；仅托盘不可用分支使用确定性失败 Adapter，并在证据中明确标注。 |
-| 7 | 中文对话框和状态在 100%/150% 可理解、可操作 | **入口和截图门禁已加入 workflow；两档真实证据未运行。** 每档检查实际 `GetDpiForWindow`、关键控件几何和非纯色 PNG。Linux 功能调试不计为 Windows 缩放通过。 |
+| 6 | 主 Interface 与 Windows 黑盒覆盖关闭、记忆、托盘不可用、自启动、停止 | **主 Interface 已完成；Windows workflow 已实际执行，但 run 52488004702 的 150% 结果被主验收驳回；修复后未运行。** `windows_lifecycle_smoke.py` 在 Windows 使用真实 WM_CLOSE、真实 pystray 后端和 HKCU `Run\BidMonitor`；仅托盘不可用分支使用确定性失败 Adapter，并在证据中明确标注。 |
+| 7 | 中文对话框和状态在 100%/150% 可理解、可操作 | **旧门禁曾放过 9px“取消”，修复后真实 Windows 两档未运行。** 新门禁按实际字体行高要求合理最小高度，并检查截图内文字像素纵向跨度；同时保留实际 `GetDpiForWindow`、完整几何和非纯色 PNG。Linux 功能调试不计为 Windows 缩放通过。 |
 
 ## 红绿与缺陷闭环
 
@@ -57,6 +71,7 @@ python -W error::ResourceWarning -m unittest discover -s apps/desktop/tests -q
 - Python `compileall`：通过。
 - 三个 workflow YAML 解析：通过。
 - `git diff --check`：通过。
+- 官方 rhysd/actionlint v1.7.7 linux_amd64 发行包 SHA-256 核验通过；对 `desktop-windows-ui.yml` 和 `desktop-windows-portable.yml` 执行 actionlint：通过、无诊断。
 - 既有 `windows_gui_smoke --functional-only`：`status=passed`、`windows_acceptance=not_run_functional_only`，保留 #2/#5 的来源、停止、异常恢复和历史 GUI 接线。
 - 新生命周期功能黑盒：
 
@@ -68,6 +83,8 @@ python -m apps.desktop.tests.windows_lifecycle_smoke \
 
 结果为 `status=passed`、`windows_acceptance=not_run_functional_only`；10 个检查点、5 张非纯色 PNG、退出后剩余线程为空。托盘和自启动在此模式使用功能 Adapter，**不是 Windows 实际设置或后端证据**。
 
+布局修复后分别执行 `--scale 100` 与 `--scale 150`，证据目录为 `bidmonitor-issue-13-close-green-100/150`；两档均通过新增的字体高度和截图文字像素门禁。桌面套件最终在该轮 Xvfb 环境中重跑，仍为 81 项通过。
+
 ## Windows 黑盒与 runner 保护
 
 工作流 `.github/workflows/desktop-windows-ui.yml` 对 100%/150% 矩阵调用新入口并上传 `artifacts/issue-13/...` JSON/PNG。Windows 默认路径具有以下保护：
@@ -78,7 +95,7 @@ python -m apps.desktop.tests.windows_lifecycle_smoke \
 - 采集和通知使用无网络 Adapter；临时 home 位于证据目录下。
 - 真实托盘可用分支使用生产 `SystemTray` 和后端可见握手。菜单通过专用非 Tk 线程调用与菜单相同的公共 `show()`/`quit()` 入口；不冒充通知区域鼠标自动化。
 - 托盘启动不可用及后台期消失分支使用显式标注的确定性 Adapter；原生错误弹窗在这些分支被测试拦截以避免模态阻塞，同时真实主窗口状态标签、完整可视几何和截图仍必须证明提示、窗口未隐藏或已恢复。
-- 关键控件门禁要求完整位于对话框/滚动视口内，不再只检查 `mapped` 和非零尺寸。
+- 关闭对话框逐一检查“后台到托盘”“停止并退出”“取消”和“记住本次关闭选择”：完整位于视口内，高度不得小于实际字体行高加操作留白；截图裁剪还必须具有达到字体比例下限的文字像素纵向跨度，9px 或空白按钮会直接失败。
 
 `.github/workflows/desktop-windows-portable.yml` 已加入本票据分支的 push 触发。真实 onedir/ZIP 的常规与显式 live 验收都会在核心流程前运行打包后托盘依赖探针；探针失败即失败，不用宿主机安装结果代替。
 
@@ -90,15 +107,9 @@ python -m apps.desktop.tests.windows_lifecycle_smoke \
 
 ## 明确未运行 / 云端需求
 
-本票遵守只提交、不推送约束，因此当前提交没有对应的 GitHub Actions run/job/artifact：
+本票初始实现遵守只提交、不推送；后续主代理在集成 HEAD `e5cc7d9e154f5cbc0196519736e07e08725a4eec` 上实际运行了 UI workflow 52488004702。该历史 run 的真实执行事实保留，但其 150% 关闭布局被主验收明确驳回，不能作为最终通过证据。
 
-- Windows 100% 和 150% 真实 GUI：**未运行**。
-- Windows 真实 pystray 后端显示、菜单公共入口及进程退出：**未运行**。
-- 当前 Windows 用户 `BidMonitor` 注册表实际启用、禁用和清理：**未运行**。
-- 真实 PyInstaller onedir 构建及解压后 exe 的 pystray/Pillow 导入：**未运行**。
-- 真实 Windows 注册表权限失败：**未运行**；失败回滚由确定性 Adapter 覆盖。
-
-获得推送批准后，推送 `issue/13-tray-lifecycle` 将触发 portable workflow；UI workflow 由桌面路径变化触发。必须找到精确 HEAD 的 run，并分别等待 portable 与 UI 两档完成。只有实际 `status=passed`、DPI 96/144、真实注册表读回/清理、真实托盘握手和打包后导入证据齐全，才能把相应 Windows 项改为通过。排队、失败和未运行不得混写。
+本次布局修复形成的新提交尚未推送，因而**修复后精确 HEAD 的 GitHub Actions 尚未运行**。需要重新取得 portable 与 UI 100%/150% 的 run/job/artifact，并由主验收实际读取关闭选择截图；只有三按钮及记忆复选框的文字、几何、操作均合格，且其他必要证据成功，才能解除本次驳回。Actions 绿色本身不再是充分条件。
 
 ## 范围
 

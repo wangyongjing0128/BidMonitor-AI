@@ -146,6 +146,7 @@ def capture(root, widget, evidence_dir, evidence, name):
         "path": filename, "sha256": hashlib.sha256(path.read_bytes()).hexdigest(),
         "width": image.width, "height": image.height,
     })
+    return path
 
 
 def reveal(root, widget, evidence):
@@ -185,6 +186,7 @@ def reveal(root, widget, evidence):
     if (not geometry["mapped"] or geometry["width"] <= 1 or
             geometry["height"] <= 1 or not fully_visible):
         raise AssertionError(f"关键控件不在完整可视区域：{geometry}")
+    return geometry
 
 
 def button(root, text):
@@ -197,6 +199,59 @@ def checkbutton(root, text, parent=None):
     import tkinter as tk
     from tkinter import ttk
     return find_by_text(parent or root, text, (tk.Checkbutton, ttk.Checkbutton))
+
+
+def validate_close_control(dialog, widget, geometry):
+    """高缩放下必须容纳完整文字行，9px 的残余按钮不能接受。"""
+    import tkinter as tk
+    import tkinter.font as tkfont
+    from tkinter import ttk
+    style_name = "TCheckbutton" if isinstance(widget, (tk.Checkbutton, ttk.Checkbutton)) else "TButton"
+    font_spec = ttk.Style(dialog).lookup(style_name, "font")
+    font = (tkfont.Font(root=dialog, font=font_spec) if font_spec else
+            tkfont.nametofont("TkDefaultFont", root=dialog))
+    linespace = font.metrics("linespace")
+    minimum_height = max(20, linespace + 4) if style_name == "TCheckbutton" else max(30, linespace + 12)
+    geometry.update({"font_linespace": linespace, "minimum_height": minimum_height})
+    if geometry["height"] < minimum_height:
+        raise AssertionError(f"关闭控件高度不足，文字可能不可见：{geometry}")
+
+
+def verify_close_text_pixels(dialog, screenshot, controls):
+    """直接检查截图中控件内部是否有跨足够高度的文字像素，而非只看 Tk 状态。"""
+    from PIL import Image
+    image = Image.open(screenshot).convert("L")
+    origin_x, origin_y = dialog.winfo_rootx(), dialog.winfo_rooty()
+    for widget, geometry in controls:
+        left = widget.winfo_rootx() - origin_x + 2
+        top = widget.winfo_rooty() - origin_y + 2
+        right = widget.winfo_rootx() - origin_x + widget.winfo_width() - 2
+        bottom = widget.winfo_rooty() - origin_y + widget.winfo_height() - 2
+        if right <= left or bottom <= top:
+            raise AssertionError(f"关闭控件截图裁剪为空：{geometry}")
+        crop = image.crop((left, top, right, bottom))
+        histogram = crop.histogram()
+        total = max(1, crop.width * crop.height)
+        background = next(
+            value for value in range(255, -1, -1)
+            if sum(histogram[value:]) >= total * 0.5
+        )
+        threshold = max(30, min(150, background - 60))
+        pixels = crop.load()
+        rows = [
+            y for y in range(crop.height) for x in range(crop.width)
+            if pixels[x, y] < threshold
+        ]
+        pixel_count = len(rows)
+        vertical_span = max(rows) - min(rows) + 1 if rows else 0
+        minimum_span = max(3, geometry["font_linespace"] // 3)
+        geometry.update({
+            "screenshot_text_pixels": pixel_count,
+            "screenshot_text_vertical_span": vertical_span,
+            "minimum_text_vertical_span": minimum_span,
+        })
+        if pixel_count < len(geometry["text"]) or vertical_span < minimum_span:
+            raise AssertionError(f"关闭控件截图中没有完整文字像素：{geometry}")
 
 
 def invoke_menu_entry(callback):
@@ -267,17 +322,21 @@ class Scenario:
     def close_with_choice(self, action, remember, next_step=None, screenshot=None):
         def complete_dialog():
             dialog = find_toplevel(self.root, "关闭窗口")
-            if screenshot:
-                capture(self.root, dialog, self.args.evidence_dir, self.evidence, screenshot)
             remember_control = checkbutton(self.root, "记住本次关闭选择", dialog)
-            reveal(self.root, remember_control, self.evidence)
+            tray_control = button(dialog, "后台到托盘")
+            exit_control = button(dialog, "停止并退出")
+            cancel = button(dialog, "取消")
+            controls = []
+            for control in (remember_control, tray_control, exit_control, cancel):
+                geometry = reveal(self.root, control, self.evidence)
+                validate_close_control(dialog, control, geometry)
+                controls.append((control, geometry))
+            if screenshot:
+                path = capture(self.root, dialog, self.args.evidence_dir, self.evidence, screenshot)
+                verify_close_text_pixels(dialog, path, controls)
             if remember:
                 remember_control.invoke()
-            action_text = "后台到托盘" if action == "tray" else "停止并退出"
-            action_control = button(dialog, action_text)
-            reveal(self.root, action_control, self.evidence)
-            cancel = button(dialog, "取消")
-            reveal(self.root, cancel, self.evidence)
+            action_control = tray_control if action == "tray" else exit_control
             if next_step:
                 self.schedule(next_step, 180)
             action_control.invoke()
@@ -336,13 +395,21 @@ def main(argv=None):
         parser.error("Windows 生命周期验收只能在 Windows 10/11 运行")
     args.evidence_dir.mkdir(parents=True, exist_ok=True)
     prepare_windows_dpi_awareness()
+    import tkinter as tk
+    original_tk = tk.Tk
+    if args.functional_only:
+        def scaled_tk(*arguments, **kwargs):
+            root = original_tk(*arguments, **kwargs)
+            root.tk.call("tk", "scaling", (96 / 72) * args.scale / 100)
+            return root
+        tk.Tk = scaled_tk
     evidence = {
         "schema_version": 1, "issue": 13,
         "mode": "functional_only" if args.functional_only else "windows_lifecycle_acceptance",
         "status": "running", "windows_acceptance": "not_run",
         "requested_scale_percent": args.scale, "platform": platform.platform(),
         "python": sys.version, "started_at": utc_now(), "actions": [],
-        "controls": [], "screenshots": [],
+        "controls": [], "screenshots": [], "functional_tk_scaling": [],
         "menu_entry": "SystemTray.show()/quit() called from a dedicated non-Tk thread; OS tray mouse click not automated",
         "external_effects": {
             "network": "none; deterministic blocking crawler",
@@ -373,6 +440,8 @@ def main(argv=None):
         views.append(view)
         view.root.geometry("720x920+0+0")
         view.root.update_idletasks()
+        if args.functional_only:
+            evidence["functional_tk_scaling"].append(float(view.root.tk.call("tk", "scaling")))
         if not args.functional_only:
             actual = windows_window_dpi(view.root)
             expected = args.scale * 96 // 100
@@ -562,6 +631,7 @@ def main(argv=None):
                 evidence["status"] = "failed"
                 evidence["windows_acceptance"] = "not_passed"
                 evidence["autostart_cleanup_error"] = str(cleanup_error)
+        tk.Tk = original_tk
         for handler in logging.getLogger().handlers[:]:
             logging.getLogger().removeHandler(handler)
             try:
