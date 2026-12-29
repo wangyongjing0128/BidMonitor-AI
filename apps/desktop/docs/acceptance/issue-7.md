@@ -117,3 +117,14 @@ python -m unittest discover -s tests -q
 - Portable workflow 当时 push 分支只有 `desktop`、`integration/desktop-1.8.0` 和 `issue/3-windows-portable`，所以 `issue/7-credential-manager` 的 `2b60d73` push 不会触发真实打包。现显式加入 `issue/7-credential-manager`，并由 `test_independent_windows_workflow_has_required_triggers_and_no_release` 验证；本票新 HEAD 一旦推送，将按既有步骤执行真实 PyInstaller onedir 和打包验收。未推送前仍不宣称云端打包已运行。
 
 - 修复后本地完整桌面套件为 **98 tests，OK**（14.946s，`ResourceWarning=error`）；actionlint 1.7.12 对全部 workflow 无错误。相关 25 项凭据测试及 4 项 portable workflow 测试也分别独立通过。
+
+## 云端提交 306d5e72：真实 Credential 通过与 portable 环境修复
+
+- UI run [52489988382](https://github.com/wangyongjing0128/BidMonitor-AI/actions/runs/52489988382) 的 100% job `162385431345` 和 150% job `162385431773` 均为 **success**；两档确定性测试、真实 Tk GUI、DPI 和截图步骤均完成。
+- 100% 的真实 Windows Credential Adapter 步骤成功，独立清理也成功。Artifact `desktop-windows-credentials-52489988382-1`（ID `18130969145`）已下载核对：`write=True`、`read_back=True`、`delete=True`、`missing_after_delete=True`；独立 cleanup JSON 为 `status=passed`、`delete=True`。两份证据均不记录秘密或目标名。
+- Workbench run [52489988433](https://github.com/wangyongjing0128/BidMonitor-AI/actions/runs/52489988433) 对同一提交为 **success**。
+- Portable run [52489988341](https://github.com/wangyongjing0128/BidMonitor-AI/actions/runs/52489988341) 在构建前失败，唯一错误是 `test_entry_import_graph_includes_credential_modules` 使用 `modulefinder.run_script()` 后在安装 PyInstaller 的环境中递归第三方内部，最终于 `spec.loader=None.is_package` 抛出 `AttributeError`。真实构建和 controlled 验收均尚未执行，因此该 run 不是打包失败证据，也不是打包通过证据。
+- 原测试已替换为仅使用 `ast` 和仓库文件路径的受限遍历。它只读取实际存在的 `apps.desktop` 模块，区分导入符号与子模块，并直接断言 `portable_entry → launcher → application → credentials/redaction` 的三条依赖边；不会导入或递归 PyInstaller/其他第三方。两个模块的断言均保留。
+- 该 portable run 的 controlled evidence 上传在 controlled 步骤未执行时仍运行，产生 `No files` 二次 annotation。现测试步骤使用 `id=desktop_tests`，controlled 步骤使用 `id=controlled_acceptance`；上传仅在测试成功且 controlled 实际尝试后执行。测试或构建失败仍由原步骤使 run 失败，controlled 执行后的失败证据仍由 `always()` 保留上传。
+
+- 修复后本地完整桌面套件为 **99 tests，OK**（5.901s，`ResourceWarning=error`）；同一导入图测试在安装 PyInstaller 6.16.0 的独立环境中与构建命令测试共同通过。actionlint 1.7.12 对全部 workflow 无错误。新修复 HEAD 尚未推送，不能提前宣称新的 portable 云端 run 已通过。

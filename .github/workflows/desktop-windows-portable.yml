@@ -47,6 +47,7 @@ jobs:
           python -m pip install -r requirements.txt "pyinstaller==6.16.0"
           python -c "import PyInstaller; print('PyInstaller', PyInstaller.__version__)"
       - name: Run deterministic desktop tests
+        id: desktop_tests
         run: python -m unittest discover -s apps/desktop/tests -v
       - name: Build a real PyInstaller onedir and verified development ZIP
         shell: pwsh
@@ -67,6 +68,7 @@ jobs:
             --source-date-epoch $epoch
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Accept the unpacked exe with an isolated controlled source and GUI restart
+        id: controlled_acceptance
         shell: pwsh
         run: |
           $ErrorActionPreference = "Stop"
@@ -92,7 +94,8 @@ jobs:
             dist/issue-3/delivery/*.zip.sha256
             dist/issue-3/delivery/*.zip.manifest.json
       - name: Upload controlled packaged acceptance evidence, including failures
-        if: always()
+        # 测试/构建未进入 controlled 验收时不上传空目录，保留原始失败步骤。
+        if: ${{ always() && steps.desktop_tests.conclusion == 'success' && steps.controlled_acceptance.outcome != 'skipped' }}
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: desktop-windows-portable-controlled-evidence-${{ github.run_id }}-${{ github.run_attempt }}

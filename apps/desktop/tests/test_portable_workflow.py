@@ -77,6 +77,23 @@ class PortableWorkflowTest(unittest.TestCase):
         self.assertIn("--cleanup-only", commands)
         self.assertIn("BIDMONITOR_CI_CREDENTIAL_NAMESPACE", commands)
 
+    def test_controlled_upload_requires_tests_and_an_actual_acceptance_attempt(self):
+        steps = self.job["steps"]
+        tests = next(step for step in steps if step.get("name") == "Run deterministic desktop tests")
+        controlled = next(step for step in steps if step.get("name") == (
+            "Accept the unpacked exe with an isolated controlled source and GUI restart"))
+        upload = next(step for step in steps if step.get("name") == (
+            "Upload controlled packaged acceptance evidence, including failures"))
+
+        self.assertEqual("desktop_tests", tests.get("id"))
+        self.assertEqual("controlled_acceptance", controlled.get("id"))
+        condition = upload.get("if", "")
+        self.assertIn("always()", condition)
+        self.assertIn("steps.desktop_tests.conclusion == 'success'", condition)
+        self.assertIn("steps.controlled_acceptance.outcome != 'skipped'", condition)
+        self.assertNotEqual(True, tests.get("continue-on-error"))
+        self.assertNotEqual(True, controlled.get("continue-on-error"))
+
     def test_desktop_workflows_use_utf8_and_ui_upload_does_not_mask_test_failure(self):
         for workflow_path in (WORKFLOW, UI_WORKFLOW):
             with self.subTest(workflow=workflow_path.name):
