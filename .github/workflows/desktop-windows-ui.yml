@@ -83,7 +83,7 @@ jobs:
           elseif ($currentDpi -ne $expectedDpi) {
             Write-Warning "未修改 DPI 注册表；请预先在 runner 设置 $scale% 并重新登录。"
           }
-      - name: Try a CI-only relative DPI override for 150%
+      - name: Try the CI-only DisplayConfig source DPI API for 150%
         if: matrix.scale == 150 && !inputs.self_hosted
         continue-on-error: true
         shell: pwsh
@@ -97,13 +97,59 @@ jobs:
           import sys
           from pathlib import Path
 
-          # Windows user32 relative-DPI override; support and the parameter
-          # mapping are probed rather than assumed.
-          SPI_SETLOGICALDPIOVERRIDE = 0x009F
-          user32 = ctypes.WinDLL("user32", use_last_error=True)
-          set_parameters = user32.SystemParametersInfoW
-          set_parameters.argtypes = [ctypes.c_uint, ctypes.c_uint, ctypes.c_void_p, ctypes.c_uint]
-          set_parameters.restype = ctypes.c_bool
+          # Minimal CI-only implementation derived from imniko/SetDPI (Unlicense),
+          # fixed source commit fb11d54403d825a38c96314d081af66ca00522a9.
+          # No third-party executable or runtime download is used.
+          DPI_VALS = [100, 125, 150, 175, 200, 225, 250, 300, 350, 400, 450, 500]
+          QDC_ONLY_ACTIVE_PATHS = 0x00000002
+          GET_SOURCE_DPI = -3
+          SET_SOURCE_DPI = -4
+
+          class LUID(ctypes.Structure):
+              _fields_ = [("low", ctypes.c_uint32), ("high", ctypes.c_int32)]
+
+          class Rational(ctypes.Structure):
+              _fields_ = [("numerator", ctypes.c_uint32), ("denominator", ctypes.c_uint32)]
+
+          class SourceInfo(ctypes.Structure):
+              _fields_ = [("adapter_id", LUID), ("id", ctypes.c_uint32),
+                          ("mode_info_index", ctypes.c_uint32), ("status_flags", ctypes.c_uint32)]
+
+          class TargetInfo(ctypes.Structure):
+              _fields_ = [("adapter_id", LUID), ("id", ctypes.c_uint32),
+                          ("mode_info_index", ctypes.c_uint32),
+                          ("output_technology", ctypes.c_int32), ("rotation", ctypes.c_int32),
+                          ("scaling", ctypes.c_int32), ("refresh_rate", Rational),
+                          ("scanline_ordering", ctypes.c_int32), ("target_available", ctypes.c_int32),
+                          ("status_flags", ctypes.c_uint32)]
+
+          class PathInfo(ctypes.Structure):
+              _fields_ = [("source_info", SourceInfo), ("target_info", TargetInfo),
+                          ("flags", ctypes.c_uint32)]
+
+          class ModeInfo(ctypes.Structure):
+              # QueryDisplayConfig writes this opaque union; only its 64-byte x64
+              # allocation is needed because source DPI belongs to PathInfo.
+              _fields_ = [("info_type", ctypes.c_int32), ("id", ctypes.c_uint32),
+                          ("adapter_id", LUID), ("payload", ctypes.c_uint64 * 6)]
+
+          class DeviceInfoHeader(ctypes.Structure):
+              _fields_ = [("type", ctypes.c_int32), ("size", ctypes.c_uint32),
+                          ("adapter_id", LUID), ("id", ctypes.c_uint32)]
+
+          class SourceDpiGet(ctypes.Structure):
+              _fields_ = [("header", DeviceInfoHeader), ("minimum", ctypes.c_int32),
+                          ("current", ctypes.c_int32), ("maximum", ctypes.c_int32)]
+
+          class SourceDpiSet(ctypes.Structure):
+              _fields_ = [("header", DeviceInfoHeader), ("scale_relative", ctypes.c_int32)]
+
+          assert ctypes.sizeof(PathInfo) == 72
+          assert ctypes.sizeof(ModeInfo) == 64
+          assert ctypes.sizeof(DeviceInfoHeader) == 20
+          assert ctypes.sizeof(SourceDpiGet) == 0x20
+          assert ctypes.sizeof(SourceDpiSet) == 0x18
+
           scratch = Path(os.environ["RUNNER_TEMP"])
           evidence_dir = Path(os.environ["EVIDENCE_DIR"])
           evidence_dir.mkdir(parents=True, exist_ok=True)
@@ -125,46 +171,139 @@ jobs:
           Path(sys.argv[1]).write_text(json.dumps({"actual_dpi": dpi}), encoding="utf-8")
           root.destroy()
           """, encoding="utf-8")
-          attempts = []
-          verified = False
-          for parameter in (1, 0, 2, -1, -2):
-              result_file = scratch / f"bidmonitor-dpi-{parameter}.json"
+          evidence = {
+              "reference": "https://github.com/imniko/SetDPI/tree/fb11d54403d825a38c96314d081af66ca00522a9",
+              "api": "QueryDisplayConfig + DisplayConfig source DPI GET=-3 / SET=-4",
+              "dpi_values": DPI_VALS, "target_dpi": 144, "verified": False,
+              "verification": "new Python process, new Tk window, GetDpiForWindow",
+              "sources": [],
+          }
+
+          def new_process_dpi(index):
+              result_file = scratch / f"bidmonitor-displayconfig-dpi-{index}.json"
               result_file.unlink(missing_ok=True)
-              ctypes.set_last_error(0)
-              call_succeeded = bool(set_parameters(
-                  SPI_SETLOGICALDPIOVERRIDE, parameter & 0xFFFFFFFF, None, 0))
-              call_error = ctypes.get_last_error()
               completed = subprocess.run(
                   [sys.executable, str(probe), str(result_file)],
                   capture_output=True, text=True, timeout=20)
-              actual_dpi = None
+              actual = None
               if result_file.exists():
-                  actual_dpi = json.loads(result_file.read_text(encoding="utf-8"))["actual_dpi"]
-              attempts.append({
-                  "parameter": parameter,
-                  "call_succeeded": call_succeeded,
-                  "win32_error": call_error,
+                  actual = json.loads(result_file.read_text(encoding="utf-8"))["actual_dpi"]
+              return actual, {
                   "new_process_exit_code": completed.returncode,
-                  "actual_dpi": actual_dpi,
+                  "actual_dpi": actual,
                   "probe_stderr": completed.stderr[-1000:],
-              })
-              print(f"SPI override parameter={parameter}, new-process DPI={actual_dpi}")
-              if actual_dpi == 144:
-                  # The new process is authoritative; a delayed/external setting is
-                  # still valid only when its window really reports the target DPI.
-                  verified = True
-                  break
-          evidence = {
-              "api": "SystemParametersInfoW(SPI_SETLOGICALDPIOVERRIDE=0x009F)",
-              "verification": "new Python process, new Tk window, GetDpiForWindow",
-              "target_dpi": 144,
-              "verified": verified,
-              "attempts": attempts,
-          }
-          (evidence_dir / "dpi-override-150.json").write_text(
+              }
+
+          try:
+              user32 = ctypes.WinDLL("user32", use_last_error=True)
+              get_sizes = user32.GetDisplayConfigBufferSizes
+              get_sizes.argtypes = [ctypes.c_uint32, ctypes.POINTER(ctypes.c_uint32),
+                                    ctypes.POINTER(ctypes.c_uint32)]
+              get_sizes.restype = ctypes.c_int32
+              query = user32.QueryDisplayConfig
+              query.argtypes = [ctypes.c_uint32, ctypes.POINTER(ctypes.c_uint32),
+                                ctypes.POINTER(PathInfo), ctypes.POINTER(ctypes.c_uint32),
+                                ctypes.POINTER(ModeInfo), ctypes.c_void_p]
+              query.restype = ctypes.c_int32
+              get_info = user32.DisplayConfigGetDeviceInfo
+              get_info.argtypes = [ctypes.c_void_p]
+              get_info.restype = ctypes.c_int32
+              set_info = user32.DisplayConfigSetDeviceInfo
+              set_info.argtypes = [ctypes.c_void_p]
+              set_info.restype = ctypes.c_int32
+
+              path_count = ctypes.c_uint32()
+              mode_count = ctypes.c_uint32()
+              result = get_sizes(QDC_ONLY_ACTIVE_PATHS, ctypes.byref(path_count), ctypes.byref(mode_count))
+              evidence["get_buffer_sizes_result"] = result
+              if result != 0:
+                  raise RuntimeError(f"GetDisplayConfigBufferSizes failed: {result}")
+              paths = (PathInfo * path_count.value)()
+              modes = (ModeInfo * mode_count.value)()
+              result = query(QDC_ONLY_ACTIVE_PATHS, ctypes.byref(path_count), paths,
+                             ctypes.byref(mode_count), modes, None)
+              evidence["query_display_config_result"] = result
+              evidence["active_path_count"] = path_count.value
+              if result != 0:
+                  raise RuntimeError(f"QueryDisplayConfig failed: {result}")
+
+              for index in range(path_count.value):
+                  path = paths[index]
+                  adapter = path.target_info.adapter_id
+                  source_id = path.source_info.id
+                  record = {"path_index": index, "source_id": source_id,
+                            "adapter_id": {"low": adapter.low, "high": adapter.high}}
+                  evidence["sources"].append(record)
+                  get_packet = SourceDpiGet()
+                  get_packet.header.type = GET_SOURCE_DPI
+                  get_packet.header.size = ctypes.sizeof(get_packet)
+                  get_packet.header.adapter_id = adapter
+                  get_packet.header.id = source_id
+                  record["get_result"] = get_info(ctypes.byref(get_packet))
+                  if record["get_result"] != 0:
+                      continue
+                  minimum = get_packet.minimum
+                  current = max(minimum, min(get_packet.maximum, get_packet.current))
+                  maximum = get_packet.maximum
+                  recommended_index = abs(minimum)
+                  current_index = recommended_index + current
+                  maximum_index = recommended_index + maximum
+                  record.update({"minimum_relative": minimum, "current_relative": current,
+                                 "maximum_relative": maximum,
+                                 "recommended_index": recommended_index})
+                  indices = [recommended_index + minimum, current_index,
+                             recommended_index, maximum_index]
+                  if min(indices) < 0 or max(indices) >= len(DPI_VALS):
+                      record["error"] = "DPI_VALS cannot represent the reported source range"
+                      continue
+                  record.update({
+                      "minimum_percent": DPI_VALS[recommended_index + minimum],
+                      "current_percent": DPI_VALS[current_index],
+                      "recommended_percent": DPI_VALS[recommended_index],
+                      "maximum_percent": DPI_VALS[maximum_index],
+                  })
+                  target_index = DPI_VALS.index(150)
+                  scale_relative = target_index - recommended_index
+                  record["target_scale_relative"] = scale_relative
+                  if not minimum <= scale_relative <= maximum:
+                      record["error"] = "150% is outside this source's supported range"
+                      continue
+
+                  set_packet = SourceDpiSet()
+                  set_packet.header.type = SET_SOURCE_DPI
+                  set_packet.header.size = ctypes.sizeof(set_packet)
+                  set_packet.header.adapter_id = adapter
+                  set_packet.header.id = source_id
+                  set_packet.scale_relative = scale_relative
+                  if record["current_percent"] == 150:
+                      record["set_skipped_already_current"] = True
+                      record["set_result"] = 0
+                  else:
+                      record["set_result"] = set_info(ctypes.byref(set_packet))
+                  if record["set_result"] != 0:
+                      continue
+                  try:
+                      import winreg
+                      with winreg.OpenKey(winreg.HKEY_CURRENT_USER,
+                                          r"Control Panel\Desktop\WindowMetrics",
+                                          0, winreg.KEY_SET_VALUE) as key:
+                          winreg.SetValueEx(key, "AppliedDPI", 0, winreg.REG_DWORD, 144)
+                      record["applied_dpi_registry_written"] = True
+                  except OSError as error:
+                      record["applied_dpi_registry_error"] = str(error)
+                  actual, probe_record = new_process_dpi(index)
+                  record["new_process_probe"] = probe_record
+                  print(f"DisplayConfig source={source_id}, relative={scale_relative}, new-process DPI={actual}")
+                  evidence["verified"] = actual == 144
+                  if evidence["verified"]:
+                      break
+          except Exception as error:
+              evidence["fatal_error"] = f"{type(error).__name__}: {error}"
+          (evidence_dir / "displayconfig-dpi-150.json").write_text(
               json.dumps(evidence, ensure_ascii=False, indent=2), encoding="utf-8")
-          if not verified:
-              print("No probed parameter produced a new-process GetDpiForWindow value of 144.")
+          print(json.dumps({"verified": evidence["verified"],
+                            "fatal_error": evidence.get("fatal_error")}, ensure_ascii=False))
+          if not evidence["verified"]:
               raise SystemExit(1)
           '@
           $code | python -
