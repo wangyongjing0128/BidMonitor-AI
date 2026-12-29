@@ -7,6 +7,8 @@ import unittest
 from pathlib import Path
 
 from apps.desktop.bidmonitor_desktop.application import DesktopApplication
+from apps.desktop.bidmonitor_desktop.browser import SystemChromeAdapter
+from apps.desktop.bidmonitor_desktop.crawler.base import BaseCrawler
 from apps.desktop.bidmonitor_desktop.storage.storage import BidInfo
 
 
@@ -98,6 +100,354 @@ class DesktopApplicationTest(unittest.TestCase):
         total_after_restart, rows_after_restart = restarted.query_history()
         self.assertEqual(1, total_after_restart)
         self.assertEqual(rows[0]["url"], rows_after_restart[0]["url"])
+
+    def test_empty_sources_return_actionable_error_before_adapter_or_storage(self):
+        factory_calls = []
+
+        def factory(config):
+            factory_calls.append(config)
+            return []
+
+        application = self.application(crawler_factory=factory)
+        application.save_config(self.config())
+
+        result = application.run_once(application.snapshot())
+
+        self.assertEqual("NO_VALID_SOURCES", result["error_code"])
+        self.assertEqual(0, result["new_count"])
+        self.assertEqual(0, result["total_crawlers"])
+        self.assertIn("网站源管理", result["source_error"])
+        self.assertIn("添加并保存自定义网站，或启用内置网站", result["source_error"])
+        self.assertEqual([], factory_calls)
+        self.assertFalse(application.database_file.exists())
+
+    def test_source_status_distinguishes_registered_and_verified_sources(self):
+        application = DesktopApplication(
+            home=self.home,
+            crawler_factory=lambda config: [StaticCrawler()],
+            clock=lambda: "2026-12-29T10:00:00+00:00",
+        )
+        self.applications.append(application)
+        application.save_config(self.config())
+        application.register_source("确定性公开来源", "https://example.test/notices")
+
+        before = application.source_status()
+        application.run_once(application.snapshot())
+        after = application.source_status()
+
+        self.assertEqual(1, before["registered_count"])
+        self.assertEqual(1, before["selected_count"])
+        self.assertEqual(0, before["verified_count"])
+        self.assertEqual("unverified", before["sources"][0]["state"])
+        self.assertIsNone(before["sources"][0]["last_verified_at"])
+        self.assertIn("已登记来源 1 个", before["summary"])
+        self.assertIn("已验证来源 0 个", before["summary"])
+        self.assertIn("不代表实际可用或完整覆盖", before["summary"])
+        self.assertEqual(1, after["verified_count"])
+        self.assertEqual("verified", after["sources"][0]["state"])
+        self.assertEqual(
+            "2026-12-29T10:00:00+00:00",
+            after["sources"][0]["last_attempt_at"],
+        )
+        self.assertEqual(
+            "2026-12-29T10:00:00+00:00",
+            after["sources"][0]["last_verified_at"],
+        )
+        restarted = DesktopApplication(home=self.home)
+        self.applications.append(restarted)
+        self.assertEqual(after, restarted.source_status())
+
+    def test_real_time_failure_is_visible_without_refreshing_verification(self):
+        class FlakyCrawler(StaticCrawler):
+            def __init__(self):
+                self.calls = 0
+
+            def crawl(self, stop_event=None):
+                self.calls += 1
+                if self.calls == 1:
+                    return super().crawl(stop_event=stop_event)
+                self.last_status = "fetch_failed"
+                self.last_error = "确定性实时失败"
+                return None
+
+        times = iter(("2026-12-29T10:00:00+00:00", "2026-12-29T11:00:00+00:00"))
+        crawler = FlakyCrawler()
+        application = DesktopApplication(
+            home=self.home,
+            crawler_factory=lambda config: [crawler],
+            clock=lambda: next(times),
+        )
+        self.applications.append(application)
+        application.save_config(self.config())
+        application.register_source("确定性公开来源", "https://example.test/notices")
+        application.run_once(application.snapshot())
+        verified = application.source_status()["sources"][0]
+
+        failed_result = application.run_once(application.snapshot())
+        failed = application.source_status()
+
+        self.assertEqual(1, len(failed_result["failed_sites"]))
+        self.assertEqual("failed", failed["sources"][0]["state"])
+        self.assertEqual("2026-12-29T10:00:00+00:00", verified["last_verified_at"])
+        self.assertEqual(verified["last_verified_at"], failed["sources"][0]["last_verified_at"])
+        self.assertEqual("2026-12-29T11:00:00+00:00", failed["sources"][0]["last_attempt_at"])
+        self.assertEqual("确定性实时失败", failed["sources"][0]["last_error"])
+        self.assertIn("最近来源失败 1 个", failed["summary"])
+        self.assertIn("最近采集失败", failed["sources"][0]["message"])
+        self.assertIn("最近验证", failed["sources"][0]["message"])
+
+    def test_partial_collection_is_visible_and_is_not_a_new_verification(self):
+        class PartialCrawler(StaticCrawler):
+            name = "部分来源"
+            last_status = "partial"
+            last_error = "只读取到部分公告"
+
+            def crawl(self, stop_event=None):
+                return [BidInfo(
+                    title="无人机备件采购公告",
+                    url="https://example.test/notices/partial",
+                    publish_date="2026-12-29",
+                    source=self.name,
+                )]
+
+        application = DesktopApplication(
+            home=self.home,
+            crawler_factory=lambda config: [StaticCrawler(), PartialCrawler()],
+            clock=lambda: "2026-12-29T12:00:00+00:00",
+        )
+        self.applications.append(application)
+        application.save_config(self.config())
+        application.register_source("确定性公开来源", "https://example.test/notices")
+        application.register_source("部分来源", "https://example.test/partial")
+
+        result = application.run_once(application.snapshot())
+        status = application.source_status()
+        by_name = {source["name"]: source for source in status["sources"]}
+
+        self.assertEqual(2, result["new_count"])
+        self.assertEqual(2, status["registered_count"])
+        self.assertEqual(1, status["verified_count"])
+        self.assertEqual("partial", status["collection_state"])
+        self.assertEqual("verified", by_name["确定性公开来源"]["state"])
+        self.assertEqual("partial", by_name["部分来源"]["state"])
+        self.assertIsNone(by_name["部分来源"]["last_verified_at"])
+        self.assertEqual("只读取到部分公告", by_name["部分来源"]["last_error"])
+        self.assertIn("最近部分采集 1 个", status["summary"])
+        self.assertIn("结果可能不完整", status["summary"])
+        self.assertIn("部分采集", by_name["部分来源"]["message"])
+
+    def test_normal_collection_completes_without_system_chrome(self):
+        class MissingChrome:
+            def detect(self):
+                return {
+                    "available": False,
+                    "system_chrome_installed": False,
+                    "chrome_path": None,
+                    "selenium_available": False,
+                    "code": "NO_CHROME",
+                    "message": "未检测到系统 Chrome；普通采集无需 Chrome。",
+                    "download_url": "https://www.google.cn/chrome/",
+                }
+
+        application = DesktopApplication(
+            home=self.home,
+            crawler_factory=lambda config: [StaticCrawler()],
+            browser_adapter=MissingChrome(),
+            clock=lambda: "2026-12-29T13:00:00+00:00",
+        )
+        self.applications.append(application)
+        application.save_config(self.config())
+        application.register_source("确定性公开来源", "https://example.test/notices")
+
+        browser = application.browser_status()
+        result = application.run_once(application.snapshot())
+
+        self.assertFalse(browser["available"])
+        self.assertEqual("NO_CHROME", browser["code"])
+        self.assertIn("系统 Chrome", browser["message"])
+        self.assertEqual(1, result["new_count"])
+        self.assertEqual("", result["source_error"])
+        self.assertEqual(1, application.source_status()["verified_count"])
+
+    def test_browser_collection_reports_missing_chrome_before_adapter_execution(self):
+        factory_calls = []
+
+        class MissingChrome:
+            def detect(self):
+                return {
+                    "available": False, "system_chrome_installed": False,
+                    "chrome_path": None, "selenium_available": False,
+                    "code": "NO_CHROME",
+                    "message": "未检测到系统 Chrome；普通采集无需 Chrome。",
+                    "download_url": "https://www.google.cn/chrome/",
+                }
+
+        application = DesktopApplication(
+            home=self.home,
+            crawler_factory=lambda config: factory_calls.append(config),
+            browser_adapter=MissingChrome(),
+        )
+        self.applications.append(application)
+        config = self.config()
+        config["use_selenium"] = True
+        application.save_config(config)
+        application.register_source("浏览器来源", "https://example.test/browser")
+
+        result = application.run_once(application.snapshot())
+
+        self.assertEqual("BROWSER_UNAVAILABLE", result["error_code"])
+        self.assertIn("系统 Chrome", result["source_error"])
+        self.assertIn("普通采集", result["source_error"])
+        self.assertIn("关闭浏览器模式", result["source_error"])
+        self.assertEqual([], factory_calls)
+        self.assertFalse(application.database_file.exists())
+        self.assertEqual(0, application.source_status()["verified_count"])
+
+    def test_chrome_download_page_requires_explicit_user_consent(self):
+        opened = []
+        browser = SystemChromeAdapter(opener=lambda url: opened.append(url) or True)
+        application = DesktopApplication(home=self.home, browser_adapter=browser)
+        self.applications.append(application)
+
+        self.assertFalse(application.open_chrome_download())
+        self.assertFalse(application.open_chrome_download(consent=False))
+        self.assertEqual([], opened)
+        self.assertTrue(application.open_chrome_download(consent=True))
+        self.assertEqual(["https://www.google.cn/chrome/"], opened)
+
+    def test_builtin_source_verification_uses_stable_source_identity(self):
+        class BuiltinCrawler(StaticCrawler):
+            name = "chinabidding"
+
+        application = self.application(crawler_factory=lambda config: [BuiltinCrawler()])
+        config = self.config()
+        config["enabled_sites"] = ["chinabidding"]
+        application.save_config(config)
+
+        result = application.run_once(application.snapshot())
+        status = application.source_status()
+
+        self.assertEqual(1, result["new_count"])
+        self.assertEqual("builtin:chinabidding", status["sources"][0]["source_id"])
+        self.assertEqual("中国采购与招标网", status["sources"][0]["name"])
+        self.assertEqual("verified", status["sources"][0]["state"])
+        self.assertEqual(1, status["verified_count"])
+
+    def test_public_preflight_rejects_empty_sources_without_starting_a_run(self):
+        factory_calls = []
+        application = self.application(
+            crawler_factory=lambda config: factory_calls.append(config))
+        application.save_config(self.config())
+
+        error = application.validate_run(application.snapshot())
+
+        self.assertEqual("NO_VALID_SOURCES", error["error_code"])
+        self.assertIn("网站源管理", error["source_error"])
+        self.assertEqual([], factory_calls)
+        self.assertFalse(application.database_file.exists())
+        application.register_source("确定性公开来源", "https://example.test/notices")
+        self.assertIsNone(application.validate_run(application.snapshot()))
+        self.assertEqual([], factory_calls)
+        self.assertFalse(application.database_file.exists())
+
+    def test_builtin_browser_partial_load_never_becomes_verified(self):
+        class PartialBrowser:
+            last_status = "partial_load"
+            last_error = "动态公告列表未确认加载完成"
+
+            def fetch(self, url, stop_event=None):
+                return "<html><body>已加载部分内容</body></html>"
+
+        class BrowserBuiltinCrawler(BaseCrawler):
+            name = "chinabidding"
+
+            def get_list_urls(self):
+                return ["https://example.test/dynamic"]
+
+            def parse(self, html):
+                return [BidInfo(
+                    title="无人机动态页面采购公告",
+                    url="https://example.test/dynamic/1",
+                    publish_date="2026-12-29",
+                    source=self.name,
+                )]
+
+        class AvailableBrowser:
+            def detect(self):
+                return {
+                    "available": True, "system_chrome_installed": True,
+                    "chrome_path": "C:/deterministic/chrome.exe",
+                    "selenium_available": True, "code": "OK",
+                    "message": "确定性浏览器环境",
+                    "download_url": "https://www.google.cn/chrome/",
+                }
+
+        def factory(config):
+            crawler = BrowserBuiltinCrawler(config)
+            crawler._browser = PartialBrowser()
+            return [crawler]
+
+        application = DesktopApplication(
+            home=self.home, crawler_factory=factory, browser_adapter=AvailableBrowser(),
+            clock=lambda: "2026-12-29T14:00:00+00:00",
+        )
+        self.applications.append(application)
+        config = self.config()
+        config.update({"enabled_sites": ["chinabidding"], "use_selenium": True})
+        application.save_config(config)
+
+        result = application.run_once(application.snapshot())
+        status = application.source_status()
+
+        self.assertEqual(1, result["new_count"])
+        self.assertEqual("partial_load", result["failed_sites"][0]["status"])
+        self.assertEqual("partial", status["collection_state"])
+        self.assertEqual(0, status["verified_count"])
+        self.assertIsNone(status["sources"][0]["last_verified_at"])
+        self.assertIn("动态公告列表未确认加载完成", status["sources"][0]["message"])
+
+    def test_invalid_registered_sources_keep_identity_and_actionable_reasons(self):
+        application = self.application()
+        config = self.config()
+        config["enabled_sites"] = ["unknown-legacy-source"]
+        config["custom_sites"] = [{"name": "旧损坏来源", "url": "https://"}]
+        application.save_config(config)
+
+        error = application.validate_run(application.snapshot())
+        status = application.source_status()
+
+        self.assertEqual("NO_VALID_SOURCES", error["error_code"])
+        self.assertIn("unknown-legacy-source", error["source_error"])
+        self.assertIn("未识别的网站标识", error["source_error"])
+        self.assertIn("旧损坏来源", error["source_error"])
+        self.assertIn("列表页 URL 无效", error["source_error"])
+        self.assertEqual(2, status["registered_count"])
+        self.assertEqual(0, status["valid_count"])
+        self.assertEqual(0, status["verified_count"])
+        self.assertEqual({"invalid"}, {source["state"] for source in status["sources"]})
+        self.assertTrue(all(source["message"].startswith("来源配置无效：")
+                            for source in status["sources"]))
+        self.assertIn("已登记来源 2 个（有效 0 个）", status["summary"])
+
+    def test_same_name_sources_are_attributed_by_stable_source_id(self):
+        class SecondIdentifiedCrawler(StaticCrawler):
+            name = "同名来源"
+            source_id = "custom:https://example.test/two"
+            source_url = "https://example.test/two"
+
+        application = self.application(
+            crawler_factory=lambda config: [SecondIdentifiedCrawler()])
+        application.save_config(self.config())
+        application.register_source("同名来源", "https://example.test/one")
+        application.register_source("同名来源", "https://example.test/two")
+
+        application.run_once(application.snapshot())
+        status = application.source_status()
+        by_url = {source["url"]: source for source in status["sources"]}
+
+        self.assertEqual("unverified", by_url["https://example.test/one"]["state"])
+        self.assertEqual("verified", by_url["https://example.test/two"]["state"])
+        self.assertEqual(1, status["verified_count"])
 
     def test_run_uses_an_explicit_snapshot_of_one_source(self):
         observed_configs = []
@@ -298,9 +648,12 @@ class DesktopApplicationTest(unittest.TestCase):
 
         snapshot = application.snapshot()
         total, rows = application.query_history()
+        source_status = application.source_status()
 
         self.assertEqual(["无人机"], snapshot.config()["keywords"])
         self.assertEqual(["chinabidding"], snapshot.config()["enabled_sites"])
+        self.assertEqual(1, source_status["registered_count"])
+        self.assertEqual(0, source_status["verified_count"])
         self.assertEqual(1, total)
         self.assertEqual("旧版无人机采购公告", rows[0]["title"])
         self.assertEqual(before, {

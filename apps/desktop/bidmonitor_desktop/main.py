@@ -83,12 +83,18 @@ def main(argv=None, application=None):
             config = app.load_config()
             setup_logging(config)
             result = app.run_once(app.snapshot(config))
-            print(f"本次新增 {result['new_count']} 条；已登记采集器 {result['total_crawlers']} 个")
+            print(f"本次新增 {result['new_count']} 条；本次初始化采集器 {result['total_crawlers']} 个")
+            source_status = app.source_status()
+            print(source_status["summary"])
+            for source in source_status["sources"]:
+                if source["last_attempt_at"]:
+                    print(f"来源状态：{source['name']} | {source['message']}")
             if result.get("source_error"):
                 print(result["source_error"], file=sys.stderr)
                 return 2
             for site in result.get("failed_sites", []):
-                print(f"来源失败：{site['name']}：{site['error']}", file=sys.stderr)
+                label = "部分采集" if site.get("status") in ("partial", "partial_load") else "来源失败"
+                print(f"{label}：{site['name']}：{site['error']}", file=sys.stderr)
             if result.get("stopped"):
                 print("采集已停止")
             elif result.get("failed_sites"):
@@ -101,6 +107,11 @@ def main(argv=None, application=None):
             config = app.load_config()
             setup_logging(config)
             snapshot = app.snapshot(config)
+            configuration_error = app.validate_run(snapshot)
+            if configuration_error:
+                print(app.source_status()["summary"])
+                print(configuration_error["source_error"], file=sys.stderr)
+                return 2
             schedule_config = config.get("schedule", {})
             scheduler = Scheduler(
                 interval_minutes=schedule_config.get("interval_minutes", snapshot.interval),

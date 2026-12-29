@@ -106,6 +106,17 @@ class Storage:
                 )
             """)
             cursor.execute("""
+                CREATE TABLE IF NOT EXISTS source_states (
+                    source_id TEXT PRIMARY KEY,
+                    name TEXT NOT NULL,
+                    url TEXT NOT NULL,
+                    state TEXT NOT NULL,
+                    last_attempt_at TEXT,
+                    last_verified_at TEXT,
+                    last_error TEXT NOT NULL DEFAULT ''
+                )
+            """)
+            cursor.execute("""
                 CREATE TABLE IF NOT EXISTS ai_pending (
                     unique_id TEXT PRIMARY KEY,
                     bid_json TEXT NOT NULL,
@@ -298,6 +309,28 @@ class Storage:
         conn = self._get_connection()
         with conn:
             conn.execute("DELETE FROM ai_pending WHERE unique_id = ?", (bid.unique_id,))
+
+    def record_source_states(self, states):
+        """记录本轮实际来源结果；失败或部分采集不会刷新历史验证时间。"""
+        with self._get_connection() as conn:
+            conn.executemany("""
+                INSERT INTO source_states (
+                    source_id, name, url, state, last_attempt_at,
+                    last_verified_at, last_error
+                ) VALUES (?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(source_id) DO UPDATE SET
+                    name = excluded.name,
+                    url = excluded.url,
+                    state = excluded.state,
+                    last_attempt_at = excluded.last_attempt_at,
+                    last_verified_at = COALESCE(
+                        excluded.last_verified_at, source_states.last_verified_at),
+                    last_error = excluded.last_error
+            """, [(
+                state["source_id"], state["name"], state["url"], state["state"],
+                state["last_attempt_at"], state.get("last_verified_at"),
+                state.get("last_error", ""),
+            ) for state in states])
 
     def get_page(self, limit: int = 50, offset: int = 0):
         rows = self._get_connection().execute("""
