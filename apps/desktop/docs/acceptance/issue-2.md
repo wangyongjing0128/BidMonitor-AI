@@ -1,18 +1,18 @@
 # Issue #2 验证记录
 
-验证日期：2026-12-29（UTC+08:00）。本记录只覆盖 Issue #2，不代表 Windows 便携包、安装器或其他子票据已经完成。旧完成报告只作为待复核材料；以下结论来自本轮代码审查、重新执行的测试和受控采集。
+验证日期：2026-12-29（UTC+08:00）。本记录只覆盖 Issue #2，不代表 Windows 便携包、安装器或其他子票据已经完成。旧完成报告只作为待复核材料；以下结论来自本轮代码审查、重新执行的测试和受控采集。独立 reviewer 因沙箱权限只能读取基线，未对 HEAD 作通过判定；其指出的 GUI 来源校验分叉、启动竞态停止令牌和快照私有标记问题已补充回归测试并修正。
 
 ## 验收项对照
 
 | # | 验收项 | 本轮状态与证据 |
 | --- | --- | --- |
-| 1 | GUI 与 CLI 的单来源单次采集共用 Module，并使用明确运行快照 | **有证据。** `test_cli` 让来源登记、单次采集、历史查询经过同一 `DesktopApplication`；`test_run_uses_an_explicit_snapshot_of_one_source` 验证启动后修改原配置不影响本轮。真实 Tk 功能冒烟由 GUI 保存一个来源并执行单次采集，随后通过 Interface 查到结果。Windows 真实缩放仍见第 7 项。 |
+| 1 | GUI 与 CLI 的单来源单次采集共用 Module，并使用明确运行快照 | **有证据。** `test_cli` 让来源登记、单次采集、历史查询经过同一 `DesktopApplication`；`test_run_uses_an_explicit_snapshot_of_one_source` 验证启动后修改原配置不影响本轮，且 `_legacy_email` 私有标记不进入公共配置或 Adapter。GUI 通过 `save_sources()` 与 CLI 共用名称、URL 和重复校验。真实 Tk 功能冒烟由 GUI 保存一个来源并执行单次采集，随后通过 Interface 查到结果。Windows 真实缩放仍见第 7 项。 |
 | 2 | 该链路不在 GUI/CLI 直接修改核心配置、调用私有初始化或分别拼接结果处理 | **代码审计通过。** GUI 的 `_capture_run_config` 调用 `application.snapshot()`，`_do_crawl` 只调用 `application.run_once()`；来源和历史窗口也使用 Module。CLI 同样调用 `register_source()`、`snapshot()`、`run_once()` 与 `query_history()`。该链路没有直接写 `core.config`、调用 `_init_crawlers()` 或在 GUI 拼接通知；通知由 Module 内部组合。 |
-| 3 | 确定性 Adapter、临时 SQLite/目录覆盖结果、停止、重启保留 | **8 项测试全部通过。** 覆盖结果查询/CSV、配置快照、停止和重复停止、存储初始化失败后的重试、Adapter 初始化失败后的同实例重试、Module 重建后历史保留。常规测试不访问实时网站、AI 或通知服务。 |
+| 3 | 确定性 Adapter、临时 SQLite/目录覆盖结果、停止、重启保留 | **10 项测试全部通过。** 覆盖结果查询/CSV、配置快照、GUI 整组来源校验、运行前已置位的停止令牌、活动中停止和重复停止、存储初始化失败后的重试、Adapter 初始化失败后的同实例重试、Module 重建后历史保留。常规测试不访问实时网站、AI 或通知服务。 |
 | 4 | 历史结果可从现有用户入口查看，测试不依赖私有 Tk 控件或内部 SQL | **有证据。** 保留「历史结果」菜单及查询/导出页面；公共 Interface 测试覆盖历史与 CSV。Tk 功能冒烟按可见菜单打开历史窗口，并确认两条公告标题实际出现在可见结果表。业务断言不执行内部 SQL。 |
 | 5 | 至少一个旧配置和旧数据库样本只读兼容且不修改 | **有证据。** 覆盖旧 GUI JSON、旧 CLI YAML 和旧 SQLite 表；旧数据库额外使用真实旧版会采用的 WAL 模式。读取前后逐文件比较 SHA-256，并检查目录文件集合，确保不会新增 `-wal`/`-shm`。本轮先复现了 WAL 样本产生 sidecar 的缺陷，再以休眠/已检查点数据库的 immutable 只读打开方式修复。 |
 | 6 | 至少一个公开来源受控真实采集，记录来源、时间、结果；常规测试不依赖实时网站 | **有证据，范围受限。** 澳门财政局采购资讯页于 2026-12-29 09:40:21–09:40:23（UTC+08:00）提取 50 个链接，以「开标」为关键词新增 16 条；新 CLI 进程随后查询到 16 条，两个退出码均为 0。完整记录见 `evidence/issue-2-controlled-public-source-20261229.json`。这些是开标/开启报价结果链接，发布日期显示未知；未验证详情正文，不承诺持续可用或完整覆盖。 |
-| 7 | 核心新增界面为简体中文，并验证 Windows 100%/150% 缩放关键操作可达 | **部分完成，Windows 验证未运行。** 新增错误状态与冒烟文本使用简体中文；Linux/Xvfb 的真实 Tk 功能调试通过，但明确标记 `not_run_functional_only`，不构成 Windows 验收。Windows 10/11 的 96/144 DPI、100%/150% 两轮真实 GUI 和截图证据仍为 **TODO/未运行**。 |
+| 7 | 核心新增界面为简体中文，并验证 Windows 100%/150% 缩放关键操作可达 | **部分完成，Windows 云端验证未运行。** 新增错误状态与冒烟文本使用简体中文；Linux/Xvfb 的真实 Tk 功能调试通过，但明确标记 `not_run_functional_only`，不构成 Windows 验收。已新增独立 `.github/workflows/desktop-windows-ui.yml`（不是 #3 打包工作流），但 Windows 10/11 的 96/144 DPI、100%/150% 两轮真实 GUI 和截图证据仍为 **TODO/云端未运行**。 |
 
 ## 确定性测试
 
@@ -22,7 +22,7 @@
 python -m unittest discover -s apps/desktop/tests -v
 ```
 
-本轮在隔离 Python 3.12 环境针对指定 worktree 执行，结果为 `Ran 8 tests ... OK`。此外，真实 Tk 功能调试执行了：
+本轮在隔离 Python 3.12 环境针对指定 worktree 执行，结果为 `Ran 10 tests ... OK`。此外，真实 Tk 功能调试执行了：
 
 ```bash
 python -m apps.desktop.tests.windows_gui_smoke \
@@ -45,7 +45,9 @@ py -3.12 -m apps.desktop.tests.windows_gui_smoke --scale 150 --evidence-dir arti
 
 脚本使用 `GetDpiForWindow` 核验 100%=96 DPI、150%=144 DPI；不匹配会失败，不会伪造通过。`--functional-only` 只能用于非 Windows 功能调试，其 JSON 永远写入 `windows_acceptance=not_run_functional_only`。
 
-**证据状态：未运行，无 Windows PNG/JSON 通过证据。** 需要 #3 的 Windows 工作流或等价的交互式 Windows 验收集市调用上述两条命令并上传 `gui-smoke-100.json`、`gui-smoke-150.json` 及 PNG；本票据不新增打包工作流。完成前第 7 项不得标记通过。
+**证据状态：工作流已实现但云端未运行，无 Windows PNG/JSON 通过证据。** 独立工作流 `.github/workflows/desktop-windows-ui.yml` 以非 fail-fast 矩阵运行 100% 和 150%，调用上述入口，并在成功或失败时上传 `gui-smoke-100.json`、`gui-smoke-150.json` 及 PNG。它不是 #3 的 PyInstaller 打包工作流，也不修改 `workbench.yml`。
+
+工作流在每用户 `HKCU\Control Panel\Desktop` 写入 `Win8DpiScaling`/`LogPixels` 作为 DPI 请求，但不注销、不把注册表值当作生效证据；smoke 仍以真实窗口 DPI 为最终判定。若 Windows 要求注销，hosted 150% 任务应真实失败并上传失败证据。手动 dispatch 可选择单个缩放，并可选择已交互登录、预先设置好该缩放的 Windows self-hosted x64 runner；重新登录后仍需通过同一 DPI 与截图检查。截图为纯色也会失败，避免非交互会话产生空证据。主代理负责后续推送和观察云端结果；完成前第 7 项不得标记通过。
 
 ## 受控真实公开来源采集
 

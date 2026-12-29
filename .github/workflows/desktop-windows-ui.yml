@@ -1,0 +1,105 @@
+name: Desktop Windows UI smoke
+
+on:
+  workflow_dispatch:
+    inputs:
+      self_hosted:
+        description: "使用已交互登录并预先设置缩放的 Windows self-hosted x64 runner；此时请单选 100 或 150"
+        type: boolean
+        default: false
+      scale:
+        description: "运行已在 runner 上实际设置的缩放；注册表变更可能需要重新登录"
+        type: choice
+        options:
+          - both
+          - "100"
+          - "150"
+        default: both
+      write_dpi_registry:
+        description: "DPI 不匹配时写入当前用户的 Windows DPI 注册表；不注销，后续仍核验真实窗口 DPI"
+        type: boolean
+        default: true
+  push:
+    paths:
+      - "apps/desktop/**"
+      - ".github/workflows/desktop-windows-ui.yml"
+  pull_request:
+    paths:
+      - "apps/desktop/**"
+      - ".github/workflows/desktop-windows-ui.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  gui-smoke:
+    name: "Windows UI · ${{ matrix.scale }}%"
+    runs-on: ${{ inputs.self_hosted && fromJSON('["self-hosted", "windows", "x64"]') || fromJSON('["windows-latest"]') }}
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        scale: ${{ github.event_name == 'workflow_dispatch' && inputs.scale != 'both' && fromJSON(format('[{0}]', inputs.scale)) || fromJSON('[100, 150]') }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1
+        with:
+          python-version: "3.12"
+      - name: Install desktop smoke dependencies
+        run: python -m pip install -r requirements.txt
+      - name: Request the selected per-user Windows DPI
+        shell: pwsh
+        env:
+          SCALE: ${{ matrix.scale }}
+          WRITE_DPI_REGISTRY: ${{ github.event_name != 'workflow_dispatch' || inputs.write_dpi_registry }}
+        run: |
+          $ErrorActionPreference = "Stop"
+          $scale = [int]$env:SCALE
+          $expectedDpi = [int](96 * $scale / 100)
+          Add-Type -TypeDefinition @"
+          using System;
+          using System.Runtime.InteropServices;
+          public static class DesktopDpiProbe {
+            [DllImport("user32.dll")]
+            public static extern uint GetDpiForSystem();
+          }
+          "@
+          $currentDpi = [int][DesktopDpiProbe]::GetDpiForSystem()
+          Write-Host "Before registry request: system DPI=$currentDpi, target=$expectedDpi ($scale%)"
+          if ($currentDpi -ne $expectedDpi -and $env:WRITE_DPI_REGISTRY -eq "true") {
+            $desktop = "HKCU:\Control Panel\Desktop"
+            try {
+              New-Item -Path $desktop -Force | Out-Null
+              Set-ItemProperty -Path $desktop -Name Win8DpiScaling -Type DWord -Value 1
+              Set-ItemProperty -Path $desktop -Name LogPixels -Type DWord -Value $expectedDpi
+              Write-Warning "已写入每用户 DPI=$expectedDpi；Windows 可能要求注销并重新登录。当前进程不会被视为已生效。"
+            }
+            catch {
+              Write-Warning "无法写入每用户 DPI 注册表：$($_.Exception.Message)"
+            }
+          }
+          elseif ($currentDpi -ne $expectedDpi) {
+            Write-Warning "未修改 DPI 注册表；请预先在 runner 设置 $scale% 并重新登录。"
+          }
+      - name: Run the real Tk UI smoke with isolated adapters
+        shell: pwsh
+        env:
+          SCALE: ${{ matrix.scale }}
+          PYTHONDONTWRITEBYTECODE: "1"
+        run: |
+          $env:BIDMONITOR_DESKTOP_HOME = Join-Path $env:RUNNER_TEMP "bidmonitor-ui-guard-$env:SCALE"
+          $evidence = Join-Path $env:GITHUB_WORKSPACE "artifacts\issue-2\scale-$env:SCALE"
+          python -m apps.desktop.tests.windows_gui_smoke --scale $env:SCALE --evidence-dir $evidence --timeout 90
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Upload real DPI JSON and PNG evidence
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: desktop-windows-ui-${{ matrix.scale }}-${{ github.run_id }}-${{ github.run_attempt }}
+          if-no-files-found: error
+          retention-days: 14
+          path: |
+            artifacts/issue-2/scale-${{ matrix.scale }}/*.json
+            artifacts/issue-2/scale-${{ matrix.scale }}/*.png

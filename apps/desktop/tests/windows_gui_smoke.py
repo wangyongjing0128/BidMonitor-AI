@@ -214,7 +214,10 @@ class GuiSmoke:
             self.root.winfo_rootx() + self.root.winfo_width(),
             self.root.winfo_rooty() + self.root.winfo_height(),
         )
-        ImageGrab.grab(bbox=bounds, all_screens=True).save(path)
+        image = ImageGrab.grab(bbox=bounds, all_screens=True)
+        if all(low == high for low, high in image.getextrema()):
+            raise AssertionError("截图为纯色，可能存在非交互桌面或采集失败，不作为 GUI 证据")
+        image.save(path)
         self.evidence["screenshots"].append({
             "path": filename,
             "sha256": hashlib.sha256(path.read_bytes()).hexdigest(),
