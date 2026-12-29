@@ -11,6 +11,7 @@ from urllib.parse import urlsplit
 
 import yaml
 
+from . import paths
 from .browser import SystemChromeAdapter
 from .history import History
 from .monitor_core import MonitorCore, get_default_sites
@@ -43,11 +44,21 @@ class DesktopApplication:
     def __init__(self, home=None, config_file=None, database_file=None,
                  crawler_factory=None, notification_factory=NotificationService, clock=None,
                  browser_adapter=None):
-        from . import paths
-
-        self.home = Path(home).expanduser().resolve() if home is not None else paths.runtime_home()
-        self.config_file = Path(config_file) if config_file is not None else self.home / "user_config.json"
-        self.database_file = Path(database_file) if database_file is not None else self.home / "data" / "bids.db"
+        paths.configured_mode()  # 即使显式 home 优先，也不能静默忽略非法模式配置。
+        selected = paths.paths_for_home(home) if home is not None else paths.select_data_paths()
+        self.home = selected.home
+        self.config_file = (Path(config_file).expanduser().resolve()
+                            if config_file is not None else selected.config_file)
+        self.database_file = (Path(database_file).expanduser().resolve()
+                              if database_file is not None else selected.database_file)
+        self.log_file = selected.log_file
+        self._path_selection = selected.selection
+        self._path_mode = selected.mode
+        self._legacy_home = selected.legacy_home
+        self._migration_required = selected.migration_required
+        self._path_message = paths.migration_message(selected)
+        self._database_read_only = (selected.database_read_only and
+                                    self.database_file == selected.database_file)
         self._crawler_factory = crawler_factory
         self._notification_factory = notification_factory
         self._clock = clock or (lambda: datetime.now(timezone.utc).isoformat())
@@ -55,6 +66,40 @@ class DesktopApplication:
         self._state_lock = threading.Lock()
         self._stop_event = threading.Event()
         self._running = False
+
+    def data_diagnostics(self):
+        """返回实际生效的路径；只读诊断不会创建目录或迁移数据。"""
+        return {
+            "mode": self._path_mode,
+            "selection": self._path_selection,
+            "data_home": str(self.home),
+            "config_file": str(self.config_file),
+            "database_file": str(self.database_file),
+            "log_file": str(self.log_file),
+            "legacy_home": str(self._legacy_home) if self._legacy_home else "",
+            "migration_required": self._migration_required,
+            "message": self._path_message,
+            "database_read_only": self._database_read_only,
+        }
+
+    def resolve_log_file(self, log_file):
+        """把配置的日志路径归入同一数据根，并保护安装目录。"""
+        log_file = Path(log_file).expanduser()
+        if not log_file.is_absolute():
+            log_file = self.home / log_file
+        log_file = log_file.resolve()
+        if self._path_mode == 'installed':
+            try:
+                log_file.relative_to(paths.project_root())
+            except ValueError:
+                pass
+            else:
+                raise ValueError("安装模式的日志不能写入程序安装目录；请使用相对路径或安装目录外的路径")
+        return log_file
+
+    def _require_writable_data(self):
+        if self._migration_required:
+            raise RuntimeError(self._path_message)
 
     @property
     def _yaml_config(self):
@@ -67,6 +112,7 @@ class DesktopApplication:
             return (yaml.safe_load(stream) if self._yaml_config else json.load(stream)) or {}
 
     def save_config(self, config):
+        self._require_writable_data()
         self.config_file.parent.mkdir(parents=True, exist_ok=True)
         with self.config_file.open("w", encoding="utf-8") as stream:
             if self._yaml_config:
@@ -193,7 +239,7 @@ class DesktopApplication:
             return {}
         try:
             # 与历史查询共用只读 WAL/immutable 策略，不为旧样本创建 sidecar。
-            with closing(History(self.database_file).connect()) as connection:
+            with closing(self._history().connect()) as connection:
                 rows = connection.execute("""
                     SELECT source_id, state, last_attempt_at, last_verified_at, last_error
                     FROM source_states
@@ -329,6 +375,7 @@ class DesktopApplication:
     def run_once(self, snapshot, progress_callback=None, log_callback=None, stop_event=None):
         if not isinstance(snapshot, RunSnapshot):
             raise TypeError("run_once 需要 snapshot() 创建的运行配置快照")
+        self._require_writable_data()
         with self._state_lock:
             if self._running:
                 raise RuntimeError("已有采集任务正在运行")
@@ -426,16 +473,23 @@ class DesktopApplication:
         with self._state_lock:
             self._stop_event.set()
 
+    def _history(self):
+        return History(
+            self.database_file,
+            forbid_wal_sidecar=self._database_read_only,
+        )
+
     def history_sources(self):
-        return History(self.database_file).sources()
+        return self._history().sources()
 
     def query_history(self, **filters):
-        return History(self.database_file).query(**filters)
+        return self._history().query(**filters)
 
     def export_history(self, path, **filters):
-        return History(self.database_file).export(path, **filters)
+        return self._history().export(path, **filters)
 
     def clear_history(self):
+        self._require_writable_data()
         with self._state_lock:
             if self._running:
                 raise RuntimeError("请先停止采集，再清除历史")

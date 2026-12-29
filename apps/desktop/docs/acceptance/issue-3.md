@@ -6,12 +6,12 @@
 
 | # | 验收项 | 当前状态与证据 |
 | --- | --- | --- |
-| 1 | 独立 Windows 工作流在 desktop 分支和 PR 上运行桌面测试与真实便携包构建，不修改工作台工作流 | **实现及静态检查通过；首轮云端测试失败，修复后待重跑。** 新增 `.github/workflows/desktop-windows-portable.yml`，覆盖 `desktop`、`integration/desktop-1.8.0`、本票据分支及 PR；发现合并后的 35 项桌面测试（3 个非 Windows 脚本夹具在 Windows 明示 skipped），再运行真实 PyInstaller 构建。desktop/集成分支/票据分支及 PR 不使用 paths 过滤，避免悄然不运行；`test_portable_workflow.py` 与 `actionlint` 通过。`.github/workflows/workbench.yml` 未修改，工作树哈希仍为基线 `1b82e171df8e58ee0e3cd238920932d39b7deb98`。 |
-| 2 | onedir 便携 ZIP、SHA-256、开发里程碑标识 | **脚本行为通过；首轮未进入真实 Windows 构建。** `build_portable.py` 只调用 `PyInstaller --onedir`，不是 one-file；`portable_package.py` 创建 ZIP、`.zip.sha256` 和逐项 `.zip.manifest.json`，并在打包后再次校验。包名和 `BUILD-INFO.json` 含 `1.8.0-development-milestone`、完整提交 SHA、run id/attempt，`formal_release=false`。本地仅用伪 PyInstaller 验证编排，不能替代真实构建。 |
+| 1 | 独立 Windows 工作流在 desktop 分支和 PR 上运行桌面测试与真实便携包构建，不修改工作台工作流 | **实现及静态检查通过；第二轮测试和真实构建已成功，packaged 验收失败后待重跑。** 新增 `.github/workflows/desktop-windows-portable.yml`，覆盖 `desktop`、`integration/desktop-1.8.0`、本票据分支及 PR；发现合并 #4/#5 后的 57 项桌面测试（3 个非 Windows 脚本夹具在 Windows 明示 skipped），再运行真实 PyInstaller 构建。desktop/集成分支/票据分支及 PR 不使用 paths 过滤，避免悄然不运行；`test_portable_workflow.py` 与 `actionlint` 通过。`.github/workflows/workbench.yml` 未修改，工作树哈希仍为基线 `1b82e171df8e58ee0e3cd238920932d39b7deb98`。 |
+| 2 | onedir 便携 ZIP、SHA-256、开发里程碑标识 | **第二轮真实 PyInstaller onedir 构建步骤已成功；packaged 验收失败，不能作为通过产物交付。** `build_portable.py` 只调用 `PyInstaller --onedir`，不是 one-file；`portable_package.py` 创建 ZIP、`.zip.sha256` 和逐项 `.zip.manifest.json`，并在打包后再次校验。包名和 `BUILD-INFO.json` 含 `1.8.0-development-milestone`、完整提交 SHA、run id/attempt，`formal_release=false`。本地仅用伪 PyInstaller 验证编排，不能替代真实构建。 |
 | 3 | 发布包排除版本库、用户数据、凭据、测试文档和开发缓存 | **公开命令的反向测试通过；真实包审计待云端。** 测试逐种混入 `.git`、任意/已知命名 JSON/YAML 配置、数据库、日志、`.env`、密钥、测试、文档、意外根文件和 `__pycache__`，均要求打包失败且不产生 ZIP。真实 ZIP 的文件集合、逐项 SHA-256、体积和排除策略由 manifest 记录，待云端复核。`verify` 对最终 ZIP 再应用同一规则；同步重写哈希和 manifest 也不能绕过。根目录仅允许 exe、`_internal`、`BUILD-INFO.json`、LICENSE；任意 `_internal` JSON/YAML 配置和私钥均拒绝，唯一 PEM 例外是运行所需的 `_internal/certifi/cacert.pem` 公共 CA。 |
-| 4 | 构建后应用在隔离目录启动、停止、重启保留，不读 runner 私人配置 | **受控脚本测试通过；真实 exe/Windows GUI 未运行。** `check_portable.py` 先核验 ZIP，再解压并只调用其中的 exe；GUI 通过 Win32 可见主窗口与 `WM_CLOSE` 做首次启动/正常关闭和历史后的重启。CLI 添加来源、单次采集和新进程历史查询均显式使用同一个隔离 `--config`。子进程仅继承启动必需的环境白名单，HOME、USERPROFILE、APPDATA、LOCALAPPDATA、TEMP、TMP 与 `BIDMONITOR_DESKTOP_HOME` 全部重定向到临时目录；秘密、代理和其他 `BIDMONITOR_*` 不转发。证据记录绝对 `resolved_home` 和 `resolved_config`，并使用与 workflow 相同的相对 `--evidence-dir` 做回归。独立非 Windows CLI 夹具另检测 runner HOME 和秘密环境泄漏；真实 Windows 路径依据白名单及绝对隔离路径，不把该策略字符串冒充为内容读取监测。 |
+| 4 | 构建后应用在隔离目录启动、停止、重启保留，不读 runner 私人配置 | **受控脚本测试通过；第二轮真实 exe 验收在 `--add-source` 中文输出处失败，完整 GUI/重启流程未通过。** `check_portable.py` 先核验 ZIP，再解压并只调用其中的 exe；GUI 通过 Win32 可见主窗口与 `WM_CLOSE` 做首次启动/正常关闭和历史后的重启。CLI 添加来源、单次采集和新进程历史查询均显式使用同一个隔离 `--config`。子进程仅继承启动必需的环境白名单，HOME、USERPROFILE、APPDATA、LOCALAPPDATA、TEMP、TMP 与 `BIDMONITOR_DESKTOP_HOME` 全部重定向到临时目录；秘密、代理和其他 `BIDMONITOR_*` 不转发。证据记录绝对 `resolved_home` 和 `resolved_config`，并使用与 workflow 相同的相对 `--evidence-dir` 做回归。独立非 Windows CLI 夹具另检测 runner HOME 和秘密环境泄漏；真实 Windows 路径依据白名单及绝对隔离路径，不把该策略字符串冒充为内容读取监测。 |
 | 5 | 至少一次受控真实公开来源由构建后应用执行并记录；实时失败不冒充通过 | **实时验收未运行，不能标记通过。** 常规黑盒使用本机确定性 HTTP 页面，不访问实时网站。只有显式 `workflow_dispatch` 勾选 `live_public_source` 才用同一 ZIP 的 exe 请求公开 HTTPS 来源；实时步骤同样要求 Windows GUI 启动/关闭/重启，实际新增至少一条并在重启后两次历史查询可见，记录 URL、时间、进程退出码、exe SHA-256 和结果。来源失败、零新增、历史不可见或超时均使该次 workflow 失败。本地确定性失败测试已证明 `live-public-source.json` 写 `status=failed` 且命令非零；URL userinfo 在启动和记录前拒绝。 |
-| 6 | 只有全部必要步骤成功才通过，排队、未运行和失败可区分 | **工作流语义及静态检查通过；首轮 Actions 失败已记录，修复后待重跑。** 测试、构建、受控验收和显式实时验收均无 `continue-on-error`。实时步骤失败会使请求该步骤的 run 失败，失败证据仍上传。常规 run 不宣称实时来源已运行；本文及 JSON 明确区分 `not_run`、`not_requested`、`not_passed`、`passed`。controlled 的 `full_issue_3_acceptance` 固定为 `not_passed_live_pending`，不能在实时来源未运行时把整票写成通过。live 未请求 GUI 时保持 `not_passed_windows_gui_pending`；只有 live 正结果、GUI 两阶段及重启后历史复核全部成功才写 `passed`。job summary 另明示常规 run 的实时来源为 `not_requested`。GitHub 的 queued/running/failure/success 不由脚本改写。 |
+| 6 | 只有全部必要步骤成功才通过，排队、未运行和失败可区分 | **工作流语义及静态检查通过；两轮 Actions 失败均已记录，stdio 修复后待重跑。** 测试、构建、受控验收和显式实时验收均无 `continue-on-error`。实时步骤失败会使请求该步骤的 run 失败，失败证据仍上传。常规 run 不宣称实时来源已运行；本文及 JSON 明确区分 `not_run`、`not_requested`、`not_passed`、`passed`。controlled 的 `full_issue_3_acceptance` 固定为 `not_passed_live_pending`，不能在实时来源未运行时把整票写成通过。live 未请求 GUI 时保持 `not_passed_windows_gui_pending`；只有 live 正结果、GUI 两阶段及重启后历史复核全部成功才写 `passed`。job summary 另明示常规 run 的实时来源为 `not_requested`。GitHub 的 queued/running/failure/success 不由脚本改写。 |
 | 7 | 不创建正式 Release | **代码审计通过。** 工作流只上传开发里程碑 Actions artifacts，不含 Release 触发器、`gh release`、create/upload Release action 或发布标签。产物元数据明确 `release_channel=development`、`formal_release=false`。 |
 
 ## 最小部署清单
@@ -27,7 +27,7 @@ ZIP 只有一个 `BidMonitorDesktop/` 根目录：
 
 明确排除 `.git`、`.github`、私人 JSON/YAML、数据库、日志、凭据、`.env`、测试、验收证据、与运行无关的文档、PyInstaller 工作目录、规格文件和 Python 开发缓存；其他意外根文件同样拒绝。公开 CA 证书等运行依赖不因扩展名被误当秘密排除。无密钥运行配置由隔离测试动态生成，不随包附带用户模板。
 
-每个真实产物的 **ZIP 字节数、解压后总字节数、文件数和逐文件 SHA-256** 均在对应 `.zip.manifest.json` 中。当前没有真实 Windows 产物，故此处不预填体积。
+每个真实产物的 **ZIP 字节数、解压后总字节数、文件数和逐文件 SHA-256** 均在对应 `.zip.manifest.json` 中。第二轮已发生真实 Windows 构建，但 packaged 验收失败导致通过包上传 skipped；当前没有验收通过的产物，故不预填体积。
 
 ## 可重复构建与验证
 
@@ -67,7 +67,7 @@ python apps/desktop/packaging/check_portable.py `
 
 ```text
 python -m unittest discover -s apps/desktop/tests -v
-Ran 35 tests ... OK
+Ran 57 tests ... OK
 
 actionlint .github/workflows/desktop-windows-portable.yml
 退出码 0
@@ -104,6 +104,23 @@ git diff --check
 3. UI 测试步骤命名为 `desktop_tests`；GUI evidence 上传改成仅在 `always()` 且该测试 `conclusion == 'success'` 时运行。测试失败时上传 skipped，原测试退出码仍使 run 失败；测试成功后仍保持 `if-no-files-found: error`，没有 GUI JSON/PNG 不会被当作通过。
 
 新增 workflow 约束测试覆盖 UTF-8 和上传门控。本地无法复现 Windows 路径分隔符失败本身，该项以首轮 Windows 日志为红灯；修复后的真实 Windows 测试、构建、GUI 和实时来源均依赖下一轮云端验证，不提前标为通过。
+
+
+## 第二轮真实构建与 frozen stdio 失败（2026-12-29）
+
+第二轮云端提交为 `009c5584b994585fbcf6afc0ff072badec3e8196`，已普通 merge 进本分支。Portable run [52459427612](https://github.com/wangyongjing0128/BidMonitor-AI/actions/runs/52459427612) 的 **35 项桌面测试和真实 PyInstaller onedir 构建步骤均成功**，证明首轮路径与 stdio 测试问题已在 Windows 收口。
+
+随后 packaged controlled acceptance **失败**：解压后的真实 exe 执行 `--add-source` 时返回 1，stderr 为 `'charmap' codec can't encode characters ... character maps to <undefined>`。日志明确显示 `PYTHONUTF8=1`、`PYTHONIOENCODING=utf-8` 已传入，因此不能只继续调整环境变量。构建后 GUI、历史保留和实时来源不能据此记为通过；通过包上传 skipped，受控失败证据仍上传。
+
+修复位于真实 `launcher.main()`：在任何 CLI/GUI 分派前，对支持的 `sys.stdout` 和 `sys.stderr` 显式调用 `reconfigure(encoding="utf-8", errors="strict")`。没有删除中文、没有把编码改为转义，也没有忽略 exe 非零退出。
+
+新增公开行为测试以 ASCII-like 可配置 stream 执行真实 `main(["--history"])`：修复前首个事件是 `ascii` 写出且没有 configure；修复后 stdout、stderr 先完成 UTF-8/strict 配置，再由真实 CLI 输出中文历史并返回 0。#4 的路径错误中文启动提示和主循环异常不误标契约同时保留。
+
+## 合并 Issue #4 的路径隔离契约
+
+本地 integration `e9e8130ffdc3b4446e6add47436d2d3832507358` 已普通 merge。`application.py` 的显式目录/便携/安装/旧数据只读与迁移闸门，以及 `main.py` 的延迟默认 YAML、`--data-paths` 和 Module 日志路径均保留。packaged 验收继续以 `BIDMONITOR_DESKTOP_HOME` 和显式 `--config` 指向同一绝对隔离目录。
+
+冲突仅在 `launcher.py` 与 `test_launcher.py`。最终无参数 `main()` 保留 #4 GUI 行为，`main([...])` 保留 #3 CLI；真实 `__main__`/PyInstaller 入口显式传 `sys.argv[1:]`，避免 unittest 自身参数被误当成桌面 CLI。合并后先验证 56 项，再加入 stdio 回归，最终共 57 项。
 
 ## 独立 Spec 审查与修复
 

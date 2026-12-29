@@ -1,7 +1,52 @@
 """Desktop resource and private runtime locations, independent of process CWD."""
 import os
 import sys
+from dataclasses import dataclass, replace
 from pathlib import Path
+from typing import Optional
+
+
+MIGRATION_REQUIRED_MESSAGE = (
+    "检测到安装目录中的旧版数据；为避免写入安装目录，当前仅允许只读查看。"
+    "保存、采集或清除历史前必须进入明确的受控迁移流程；"
+    "程序不会自动移动、复制、覆盖或删除旧数据。"
+)
+
+MIGRATION_CONFLICT_MESSAGE = (
+    "检测到旧版数据目录和安装数据目录并存。为避免覆盖或静默合并，保存、采集和清除历史已暂停；"
+    "当前仅读取安装数据目录。请进入明确的受控迁移流程处理旧数据；"
+    "程序不会自动移动、复制、覆盖或删除任何一方。"
+)
+
+
+PENDING_WAL_MESSAGE = (
+    "旧版数据库包含尚未检查点的 WAL。为避免在安装目录创建或修改 SQLite sidecar，"
+    "已停止本次只读查询。请关闭旧程序并进入明确的受控迁移流程；"
+    "程序不会自动移动、复制、覆盖或删除旧数据。"
+)
+
+
+@dataclass(frozen=True)
+class DataPaths:
+    """一次路径选择的结果；只计算路径，不创建或修改任何文件。"""
+
+    mode: str
+    selection: str
+    home: Path
+    config_file: Path
+    database_file: Path
+    log_file: Path
+    legacy_home: Optional[Path] = None
+    migration_required: bool = False
+    database_read_only: bool = False
+
+
+def migration_message(selected) -> str:
+    if not selected.migration_required:
+        return ''
+    if selected.selection == 'conflict':
+        return MIGRATION_CONFLICT_MESSAGE
+    return MIGRATION_REQUIRED_MESSAGE
 
 
 def project_root() -> Path:
@@ -10,20 +55,115 @@ def project_root() -> Path:
     return Path(__file__).resolve().parents[3]
 
 
-def runtime_home() -> Path:
+def config_relative_path(config_format='json') -> Path:
+    if config_format == 'json':
+        return Path('user_config.json')
+    if config_format == 'yaml':
+        return Path('config') / 'config.yaml'
+    raise ValueError("配置格式仅支持 json 或 yaml")
+
+
+def paths_for_home(home, selection='explicit', config_format='json') -> DataPaths:
+    home = Path(home).expanduser().resolve()
+    return DataPaths(
+        mode=selection,
+        selection=selection,
+        home=home,
+        config_file=home / config_relative_path(config_format),
+        database_file=home / 'data' / 'bids.db',
+        log_file=home / 'output_log.txt',
+    )
+
+
+def configured_mode() -> str:
+    configured = os.environ.get('BIDMONITOR_DESKTOP_MODE', '').strip().lower()
+    if configured and configured not in ('portable', 'installed'):
+        raise ValueError("BIDMONITOR_DESKTOP_MODE 仅支持 portable 或 installed")
+    return configured
+
+
+def runtime_mode(root) -> str:
+    configured = configured_mode()
+    if configured:
+        return configured
+    return 'installed' if (Path(root) / '.bidmonitor-installed').is_file() else 'portable'
+
+
+def installed_home() -> Path:
+    local_app_data = os.environ.get('LOCALAPPDATA')
+    if not local_app_data:
+        raise RuntimeError("安装模式需要当前 Windows 用户的 LOCALAPPDATA；也可显式设置 BIDMONITOR_DESKTOP_HOME")
+    return Path(local_app_data).expanduser().resolve() / 'BidMonitor' / 'Desktop'
+
+
+def select_data_paths(config_format='json') -> DataPaths:
+    root = project_root()
+    mode = runtime_mode(root)
     override = os.environ.get('BIDMONITOR_DESKTOP_HOME')
     if override:
-        return Path(override).expanduser().resolve()
-    root = project_root()
+        return paths_for_home(override, config_format=config_format)
     legacy = root / 'original_desktop'
-    if any((legacy / name).is_file() for name in ('user_config.json', 'config/config.yaml', 'data/bids.db', 'output_log.txt')):
-        return legacy
-    return root / 'runtime' / 'desktop'
+    legacy_names = ('user_config.json', 'config/config.yaml', 'data/bids.db', 'output_log.txt')
+    if mode == 'installed' and not any((legacy / name).is_file() for name in legacy_names):
+        previous_default = root / 'runtime' / 'desktop'
+        if any((previous_default / name).is_file() for name in legacy_names):
+            legacy = previous_default
+    if any((legacy / name).is_file() for name in legacy_names):
+        selected = paths_for_home(legacy, selection='legacy', config_format=config_format)
+        if mode == 'portable':
+            return replace(selected, mode=mode, legacy_home=legacy)
+        home = installed_home()
+        migration_required = any((legacy / name).is_file() for name in legacy_names[:3])
+        has_installed_data = any((home / name).is_file() for name in legacy_names[:3])
+        if migration_required and has_installed_data:
+            selected = paths_for_home(home, selection='conflict', config_format=config_format)
+            config_file = selected.config_file
+            if not config_file.is_file():
+                other_format = 'yaml' if config_format == 'json' else 'json'
+                other_config = home / config_relative_path(other_format)
+                if other_config.is_file():
+                    config_file = other_config
+            return replace(
+                selected,
+                mode=mode,
+                config_file=config_file,
+                legacy_home=legacy,
+                migration_required=True,
+            )
+        config_relative = config_relative_path(config_format)
+        legacy_config = legacy / config_relative
+        if not legacy_config.is_file():
+            other_format = 'yaml' if config_format == 'json' else 'json'
+            other_config = legacy / config_relative_path(other_format)
+            if other_config.is_file():
+                legacy_config = other_config
+        return DataPaths(
+            mode=mode,
+            selection='legacy',
+            home=home,
+            config_file=legacy_config if legacy_config.is_file() else home / config_relative,
+            database_file=(legacy / 'data' / 'bids.db' if (legacy / 'data' / 'bids.db').is_file()
+                           else home / 'data' / 'bids.db'),
+            log_file=home / 'output_log.txt',
+            legacy_home=legacy,
+            migration_required=migration_required,
+            database_read_only=(legacy / 'data' / 'bids.db').is_file(),
+        )
+    home = installed_home() if mode == 'installed' else root / 'runtime' / 'desktop'
+    return paths_for_home(home, selection=mode, config_format=config_format)
+
+
+def runtime_home() -> Path:
+    return select_data_paths().home
 
 
 def database_path() -> Path:
-    return runtime_home() / 'data' / 'bids.db'
+    return select_data_paths().database_file
 
 
 def config_path() -> Path:
-    return runtime_home() / 'user_config.json'
+    return select_data_paths().config_file
+
+
+def cli_config_path() -> Path:
+    return select_data_paths(config_format='yaml').config_file
