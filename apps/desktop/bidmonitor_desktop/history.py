@@ -9,8 +9,14 @@ from . import paths
 
 
 class History:
-    def __init__(self, path=None):
-        self.path = Path(paths.database_path() if path is None else path).resolve()
+    def __init__(self, path=None, forbid_wal_sidecar=None):
+        if path is None:
+            selected = paths.select_data_paths()
+            path = selected.database_file
+            if forbid_wal_sidecar is None:
+                forbid_wal_sidecar = selected.database_read_only
+        self.path = Path(path).resolve()
+        self.forbid_wal_sidecar = bool(forbid_wal_sidecar)
 
     def connect(self):
         from .crawler.listing import is_notice_noise
@@ -24,6 +30,8 @@ class History:
             has_pending_wal = wal_path.stat().st_size > 0
         except FileNotFoundError:
             has_pending_wal = False
+        if has_pending_wal and self.forbid_wal_sidecar:
+            raise RuntimeError(paths.PENDING_WAL_MESSAGE)
         if not has_pending_wal:
             uri += '&immutable=1'
         db = sqlite3.connect(uri, uri=True, timeout=10)

@@ -1268,8 +1268,8 @@ class MonitorGUI:
     def __init__(self, application=None):
         self.application = application or DesktopApplication()
         self.CONFIG_FILE = self.application.config_file
-        self.LOG_FILE = self.application.home / 'output_log.txt'
-        self.CONFIG_FILE.parent.mkdir(parents=True, exist_ok=True)
+        self.LOG_FILE = self.application.log_file
+        self.LOG_FILE.parent.mkdir(parents=True, exist_ok=True)
         self.root = tk.Tk()
         self.root.title("招标信息监控系统 · 原版修复版 1.7.6")
         self.root.geometry("720x920")
@@ -1464,6 +1464,12 @@ class MonitorGUI:
         
         # 启动时输出欢迎信息
         self.log("🚀 招投标监控系统启动成功")
+        diagnostics = self.application.data_diagnostics()
+        self.log(f"📁 数据目录：{diagnostics['data_home']}")
+        if diagnostics['legacy_home']:
+            self.log(f"旧版数据目录：{diagnostics['legacy_home']}")
+        if diagnostics['migration_required']:
+            self.log(diagnostics['message'])
         self.log(f"📧 邮箱: {len(self.email_configs)} 个已配置")
         self.log(f"📱 短信: {len(self.sms_config.get('phone_list', []))} 个号码")
         self.log(f"💬 微信: {'已配置' if self.wechat_config.get('token') else '未配置'}")
@@ -1566,7 +1572,7 @@ class MonitorGUI:
         # 处理背景图片
         if self.theme_config['mode'] == 'image' and self.theme_config['image_path'] and PIL_AVAILABLE:
             try:
-                image_path = paths.runtime_home() / self.theme_config['image_path']
+                image_path = self.application.home / self.theme_config['image_path']
                 if os.path.exists(image_path):
                     # 加载图片
                     pil_image = Image.open(image_path)

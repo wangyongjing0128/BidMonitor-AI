@@ -15,16 +15,20 @@ def load_config(config_path: str) -> dict:
     return DesktopApplication(config_file=config_path).load_config()
 
 
-def setup_logging(config: dict):
+def setup_logging(config: dict, data_home=None, application=None):
     """配置日志。"""
     log_config = config.get("logging", {})
     level = getattr(logging, log_config.get("level", "INFO").upper())
     log_file = log_config.get("file")
     handlers = [logging.StreamHandler()]
     if log_file:
-        log_file = Path(log_file)
-        if not log_file.is_absolute():
-            log_file = paths.runtime_home() / log_file
+        if application is not None:
+            log_file = application.resolve_log_file(log_file)
+        else:
+            log_file = Path(log_file)
+            if not log_file.is_absolute():
+                home = Path(data_home).expanduser().resolve() if data_home is not None else paths.runtime_home()
+                log_file = home / log_file
         log_file.parent.mkdir(parents=True, exist_ok=True)
         handlers.append(logging.FileHandler(log_file, encoding="utf-8"))
     logging.basicConfig(
@@ -37,13 +41,14 @@ def setup_logging(config: dict):
 def _parser():
     parser = argparse.ArgumentParser(description="招标信息监控系统桌面版 CLI")
     parser.add_argument(
-        "--config", "-c", default=str(paths.runtime_home() / "config" / "config.yaml"),
-        help="配置文件路径（默认：config/config.yaml）",
+        "--config", "-c", default=None,
+        help="配置文件路径（默认：实际数据目录下 config/config.yaml）",
     )
     parser.add_argument("--crawl-once", action="store_true", help="使用启动时的配置快照执行一次采集")
     parser.add_argument("--test-email", action="store_true", help="发送测试邮件")
     parser.add_argument("--add-source", nargs=2, metavar=("名称", "URL"), help="登记一个自定义公开来源")
     parser.add_argument("--history", action="store_true", help="查看本机历史结果")
+    parser.add_argument("--data-paths", action="store_true", help="显示实际数据目录、配置、数据库和日志路径")
     return parser
 
 
@@ -58,10 +63,36 @@ def _print_history(application):
     return 0
 
 
+def _print_data_paths(application):
+    diagnostics = application.data_diagnostics()
+    modes = {"portable": "便携模式", "installed": "安装模式", "explicit": "显式目录"}
+    print(f"运行模式：{modes.get(diagnostics['mode'], diagnostics['mode'])}")
+    print(f"数据目录：{diagnostics['data_home']}")
+    print(f"配置文件：{diagnostics['config_file']}")
+    print(f"数据库：{diagnostics['database_file']}")
+    print(f"日志文件：{diagnostics['log_file']}")
+    if diagnostics["legacy_home"]:
+        print(f"旧版数据目录：{diagnostics['legacy_home']}")
+    if diagnostics["migration_required"]:
+        print(f"状态：{diagnostics['message']}")
+    else:
+        print("状态：路径选择不会自动移动、复制、覆盖或删除旧数据")
+
+
 def main(argv=None, application=None):
     args = _parser().parse_args(argv)
-    app = application or DesktopApplication(config_file=args.config)
+    app = application
     try:
+        if args.data_paths and any((
+                args.add_source, args.test_email, args.crawl_once, args.history)):
+            raise ValueError("--data-paths 是只读诊断，不能与采集、来源、邮件或历史操作同时使用")
+        if app is None:
+            config_file = args.config if args.config is not None else paths.cli_config_path()
+            app = DesktopApplication(config_file=config_file)
+        if args.data_paths:
+            _print_data_paths(app)
+            return 0
+
         if args.add_source:
             name, url = args.add_source
             app.register_source(name, url)
@@ -69,7 +100,7 @@ def main(argv=None, application=None):
 
         if args.test_email:
             config = app.load_config()
-            setup_logging(config)
+            setup_logging(config, app.home, application=app)
             email_config = config.get("email")
             if not email_config:
                 print("错误：尚未配置邮件参数", file=sys.stderr)
@@ -81,7 +112,7 @@ def main(argv=None, application=None):
 
         if args.crawl_once:
             config = app.load_config()
-            setup_logging(config)
+            setup_logging(config, app.home, application=app)
             result = app.run_once(app.snapshot(config))
             print(f"本次新增 {result['new_count']} 条；本次初始化采集器 {result['total_crawlers']} 个")
             source_status = app.source_status()
@@ -105,7 +136,7 @@ def main(argv=None, application=None):
 
         if not any((args.add_source, args.test_email, args.crawl_once, args.history)):
             config = app.load_config()
-            setup_logging(config)
+            setup_logging(config, app.home, application=app)
             snapshot = app.snapshot(config)
             configuration_error = app.validate_run(snapshot)
             if configuration_error:
@@ -127,7 +158,8 @@ def main(argv=None, application=None):
         print(f"错误：{error}", file=sys.stderr)
         return 1
     finally:
-        app.close()
+        if app is not None:
+            app.close()
 
 
 if __name__ == "__main__":
