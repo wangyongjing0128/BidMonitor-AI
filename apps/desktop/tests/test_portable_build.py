@@ -17,6 +17,7 @@ LAUNCHER_MODULE = "apps.desktop.bidmonitor_desktop.launcher"
 APPLICATION_MODULE = "apps.desktop.bidmonitor_desktop.application"
 CREDENTIALS_MODULE = "apps.desktop.bidmonitor_desktop.credentials"
 REDACTION_MODULE = "apps.desktop.bidmonitor_desktop.redaction"
+DATA_PROTECTION_MODULE = "apps.desktop.bidmonitor_desktop.data_protection"
 
 
 def module_path(module):
@@ -83,6 +84,7 @@ class PortableBuildCommandTest(unittest.TestCase):
         self.assertIn(APPLICATION_MODULE, graph[LAUNCHER_MODULE])
         self.assertIn(CREDENTIALS_MODULE, graph[APPLICATION_MODULE])
         self.assertIn(REDACTION_MODULE, graph[APPLICATION_MODULE])
+        self.assertIn(DATA_PROTECTION_MODULE, graph[APPLICATION_MODULE])
         self.assertTrue(all(
             module == "apps.desktop" or module.startswith("apps.desktop.")
             for module in graph

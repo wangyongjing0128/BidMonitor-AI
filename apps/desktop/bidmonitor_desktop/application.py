@@ -27,6 +27,10 @@ from .credentials import (
     contains_secret_value, get_secret, iter_secret_values, namespace_for_config, public_config,
     remove_secret, set_secret, validate_no_embedded_credentials,
 )
+from .data_protection import (
+    BackupError, create_backup_archive, delete_data_directory, restore_backup_archive,
+    verify_backup_archive,
+)
 from .history import History
 from .monitor_core import MonitorCore, get_default_sites
 from .notifier.service import NotificationService
@@ -70,7 +74,8 @@ class DesktopApplication:
         selected = paths.paths_for_home(home) if home is not None else paths.select_data_paths()
         self.home = selected.home
         self.config_file = (Path(config_file).expanduser().resolve()
-                            if config_file is not None else selected.config_file)
+                            if config_file is not None else paths.prefer_existing_config_file(
+                                selected.config_file))
         self.database_file = (Path(database_file).expanduser().resolve()
                               if database_file is not None else selected.database_file)
         self.log_file = selected.log_file
@@ -258,6 +263,82 @@ class DesktopApplication:
         destination.write_text(
             json.dumps(safe, ensure_ascii=False, indent=2), encoding="utf-8")
         return destination
+
+    def create_backup(self, destination):
+        """Create and independently verify a local config/SQLite archive without secrets."""
+        if not self.config_file.is_file():
+            raise BackupError("普通配置文件不存在；为避免发布空配置备份，未创建备份")
+        configuration = self.load_config()
+        if not isinstance(configuration, dict) or not configuration:
+            raise BackupError("普通配置为空或格式无效；为避免发布空配置备份，未创建备份")
+        secrets = [value for _key, value in iter_secret_values(configuration)]
+        return create_backup_archive(
+            configuration,
+            self.database_file,
+            destination,
+            created_at=self._clock(),
+            application_version=self.version_info()["display_version"],
+            secrets=secrets,
+            database_read_only=self._database_read_only,
+        )
+
+    def _refresh_secrets_for_backup_validation(self):
+        """Load known values for free-text scans; malformed old config must not block recovery."""
+        try:
+            self.load_config()
+        except (CredentialStoreError, OSError, ValueError, TypeError, yaml.YAMLError):
+            # Unavailable old secrets cannot be imported by this secret-free format.
+            # Keep strict archive checks, but do not make them block data recovery.
+            return
+
+    def verify_backup(self, backup_file):
+        """Validate archive structure, hashes, ordinary config and real SQLite integrity."""
+        self._refresh_secrets_for_backup_validation()
+        return verify_backup_archive(backup_file, self._known_secrets)
+
+    def restore_backup(self, backup_file, confirmed=False):
+        """Restore only after explicit confirmation; never import or rebind OS secrets."""
+        if confirmed is not True:
+            return {
+                "status": "confirmation_required",
+                "message": "恢复会替换当前普通配置和数据库。明确确认后才会验证备份并保护、替换现有数据。",
+            }
+        self._require_writable_data()
+        self._refresh_secrets_for_backup_validation()
+        with self._state_lock:
+            if self._running or self._monitoring or self._single_pending is not None:
+                raise RuntimeError("请先停止采集或监控，再恢复备份")
+            return restore_backup_archive(
+                backup_file,
+                config_file=self.config_file,
+                database_file=self.database_file,
+                data_home=self.home,
+                yaml_config=self._yaml_config,
+                secrets=self._known_secrets,
+            )
+
+    def delete_all_data(self, confirmation=None):
+        """Delete the selected desktop home only after its independent exact phrase."""
+        required = "彻底删除桌面数据"
+        if confirmation != required:
+            return {
+                "status": "confirmation_required",
+                "data_home": str(self.home),
+                "required_confirmation": required,
+                "message": f"彻底删除只作用于 {self.home}；此操作与恢复确认相互独立。",
+            }
+        self._require_writable_data()
+        for label, selected_file in (
+                ("配置", self.config_file), ("数据库", self.database_file), ("日志", self.log_file)):
+            try:
+                selected_file.relative_to(self.home)
+            except ValueError:
+                raise RuntimeError(
+                    f"当前{label}路径不在选定桌面数据目录内；为避免越界，未删除任何内容") from None
+        with self._state_lock:
+            if self._running or self._monitoring or self._single_pending is not None:
+                raise RuntimeError("请先停止采集或监控，再彻底删除桌面数据")
+            return delete_data_directory(self.home)
 
     @staticmethod
     def _credential_refs(config):
@@ -1117,7 +1198,7 @@ class DesktopApplication:
         except Exception as error:
             # 配置记忆损坏不能阻止用户关闭窗口；本次活动中关闭重新询问。
             config = {}
-            preference_error = str(error)
+            preference_error = self.redact_sensitive(str(error))
         if "remember_close_action" in config:
             close_action = config.get("close_action")
             remembered = (bool(config.get("remember_close_action")) and

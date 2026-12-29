@@ -2990,6 +2990,162 @@ class MonitorGUI:
         # 关闭按钮
         ttk.Button(main_frame, text="关闭", command=about_window.destroy, width=10).pack(pady=15)
     
+    def _close_data_file_logs(self):
+        """Release this data directory's persistent logs before Windows deletion/restart."""
+        import logging
+        root_logger = logging.getLogger()
+        for handler in list(root_logger.handlers):
+            if not isinstance(handler, logging.FileHandler):
+                continue
+            try:
+                same_file = (os.path.realpath(handler.baseFilename)
+                             == os.path.realpath(self.LOG_FILE))
+            except (OSError, ValueError):
+                same_file = False
+            if same_file:
+                root_logger.removeHandler(handler)
+                handler.close()
+
+    def _restore_data_file_log(self):
+        """Reopen only this GUI's log after a refused/failed delete; avoid duplicates."""
+        import logging
+        root_logger = logging.getLogger()
+        for handler in root_logger.handlers:
+            if (isinstance(handler, logging.FileHandler)
+                    and os.path.realpath(handler.baseFilename) == os.path.realpath(self.LOG_FILE)
+                    and handler.stream is not None):
+                return
+        handler = logging.FileHandler(self.LOG_FILE, encoding="utf-8")
+        handler.setFormatter(logging.Formatter(
+            "%(asctime)s [%(levelname)s] %(name)s: %(message)s"))
+        handler.addFilter(SecretRedactionFilter(self.application.redact_sensitive))
+        root_logger.addHandler(handler)
+
+    def _data_protection_error(self, action, error):
+        safe = self.application.redact_sensitive(str(error))
+        self.log(f"{action}失败：{safe}")
+        messagebox.showerror(f"{action}失败", safe, parent=self.root)
+
+    def _data_protection_busy(self):
+        if self.application.lifecycle_status()["busy"]:
+            messagebox.showinfo(
+                "请先停止监控", "请先停止检索/监控并等待当前任务结束，再执行恢复或彻底删除。",
+                parent=self.root,
+            )
+            return True
+        return False
+
+    def _create_local_backup(self):
+        destination = filedialog.asksaveasfilename(
+            parent=self.root, title="创建不含秘密的本机备份", defaultextension=".zip",
+            filetypes=[("桌面版备份", "*.zip")],
+        )
+        if not destination:
+            return
+        try:
+            result = self.application.create_backup(destination)
+        except Exception as error:
+            self._data_protection_error("创建备份", error)
+            return
+        self.log("本机备份已创建并通过独立验证；不包含 Windows 凭据或认证材料")
+        messagebox.showinfo(
+            "备份完成",
+            f"备份已创建并验证：{result['backup_file']}\n\n"
+            "包含普通配置和一致性 SQLite 数据库，不含 Windows 凭据或认证材料。",
+            parent=self.root,
+        )
+
+    def _restore_local_backup(self):
+        if self._data_protection_busy():
+            return
+        backup = filedialog.askopenfilename(
+            parent=self.root, title="选择要验证和恢复的备份",
+            filetypes=[("桌面版备份", "*.zip")],
+        )
+        if not backup:
+            return
+        try:
+            verified = self.application.verify_backup(backup)
+        except Exception as error:
+            self._data_protection_error("验证备份", error)
+            return
+        confirmed = messagebox.askyesno(
+            "明确确认恢复",
+            f"选定备份有效，包含 {verified['database']['notice_count']} 条公告。\n\n"
+            f"恢复将替换当前目录 {self.application.home} 中的普通配置和数据库。"
+            "执行前会保护现有数据，失败时自动回滚。\n\n"
+            "备份不含秘密；恢复并重启后，AI、邮箱和通知秘密需要重新授权。\n\n"
+            "是否明确确认恢复？",
+            parent=self.root,
+        )
+        try:
+            result = self.application.restore_backup(backup, confirmed=confirmed)
+        except Exception as error:
+            self._data_protection_error("恢复备份", error)
+            return
+        if result["status"] != "restored":
+            return
+        self.log("普通配置和数据库已恢复；请重启并重新授权秘密")
+        messagebox.showinfo("恢复完成", result["message"], parent=self.root)
+        # 旧窗口仍持有恢复前内存配置；关闭以避免下一次保存将其写回。
+        self._quit_app()
+
+    def _export_redacted_diagnostics(self):
+        destination = filedialog.asksaveasfilename(
+            parent=self.root, title="导出已遮蔽诊断", defaultextension=".json",
+            filetypes=[("JSON 诊断", "*.json")],
+        )
+        if not destination:
+            return
+        try:
+            result = self.application.export_diagnostics(destination)
+        except Exception as error:
+            self._data_protection_error("导出诊断", error)
+            return
+        self.log("诊断已导出；秘密和认证材料已遮蔽，历史公告未清理")
+        messagebox.showinfo(
+            "诊断已导出", f"已导出：{result}\n秘密已遮蔽；未自动清理历史公告。",
+            parent=self.root,
+        )
+
+    def _delete_all_desktop_data(self):
+        if self._data_protection_busy():
+            return
+        pending = self.application.delete_all_data()
+        confirmation = simpledialog.askstring(
+            "独立确认彻底删除",
+            prompt=(
+                f"此操作只彻底删除选定桌面数据目录：{pending['data_home']}\n\n"
+                "公告、普通配置、日志和该目录内其他内容将不可恢复；"
+                "其他应用上下文和 Windows 凭据不受影响。\n\n"
+                f"请输入完整短语：{pending['required_confirmation']}"
+            ),
+            parent=self.root,
+        )
+        if confirmation is None:
+            return
+        if confirmation != pending["required_confirmation"]:
+            messagebox.showwarning(
+                "确认短语不匹配", "未删除任何内容。确认短语必须与提示完全一致。", parent=self.root)
+            return
+        # Windows 不能彻底删除仍由 FileHandler 打开的文件；只关闭本目录日志。
+        # 应用与托盘在确认成功前保持原状态；Module 拒绝时立即重开日志。
+        self._close_data_file_logs()
+        try:
+            result = self.application.delete_all_data(confirmation=confirmation)
+        except Exception as error:
+            self._restore_data_file_log()
+            self._data_protection_error("彻底删除", error)
+            return
+        if result["status"] == "confirmation_required":
+            self._restore_data_file_log()
+            messagebox.showwarning(
+                "确认短语不匹配", "未删除任何内容。确认短语必须与提示完全一致。", parent=self.root)
+            return
+        messagebox.showinfo("删除完成", result["message"], parent=self.root)
+        # 统一退出可避免关闭后的日志或配置动作重新创建刚删除的数据目录。
+        self._quit_app()
+
     def _create_menu_bar(self):
         """创建菜单栏"""
         # 创建菜单栏
@@ -3002,6 +3158,13 @@ class MonitorGUI:
         self.menubar.add_command(label="规则预览", command=lambda: show_rules(self))
         self.menubar.add_command(
             label="秘密凭据迁移", command=lambda: self._offer_credential_migration(show_status=True))
+        data_menu = tk.Menu(self.menubar, tearoff=False)
+        data_menu.add_command(label="创建并验证备份", command=self._create_local_backup)
+        data_menu.add_command(label="验证并恢复备份", command=self._restore_local_backup)
+        data_menu.add_command(label="导出诊断", command=self._export_redacted_diagnostics)
+        data_menu.add_separator()
+        data_menu.add_command(label="彻底删除数据", command=self._delete_all_desktop_data)
+        self.menubar.add_cascade(label="数据管理", menu=data_menu)
         self.menubar.add_command(label="帮助", command=self._show_help)
         self.menubar.add_command(label="关于", command=self._show_about_dialog)
         self.menubar.add_command(label="检查更新", command=self._check_update)
@@ -3944,6 +4107,8 @@ class MonitorGUI:
                     self.root.after_cancel(callback)
                 except (tk.TclError, RuntimeError):
                     pass
+        # 正常关闭、恢复后重启和彻底删除共用同一生命周期与日志释放路径。
+        self._close_data_file_logs()
         self.root.destroy()
 
     def run(self):

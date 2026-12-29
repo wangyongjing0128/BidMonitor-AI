@@ -1,7 +1,10 @@
 import tempfile
 import threading
 import unittest
+from unittest.mock import patch
 from pathlib import Path
+
+import yaml
 
 from apps.desktop.bidmonitor_desktop.application import DesktopApplication
 from apps.desktop.bidmonitor_desktop.storage.storage import BidInfo
@@ -363,6 +366,26 @@ class DesktopLifecycleTest(unittest.TestCase):
         self.assertEqual("ask", active_result["action"])
         self.assertEqual("exit", exit_result["action"])
         self.assertFalse(worker.is_alive())
+
+    def test_corrupt_yaml_close_diagnostic_redacts_authentication_material(self):
+        secret = "ci-close-yaml-secret-not-a-real-credential"
+        config_file = self.home / "config" / "config.yaml"
+        config_file.parent.mkdir(parents=True)
+        # The unterminated quote makes PyYAML include this source line in its error.
+        config_file.write_text(f'ai:\n  api_key: "{secret}\n', encoding="utf-8")
+        application = DesktopApplication(
+            home=self.home, config_file=config_file)
+
+        with patch(
+                "apps.desktop.bidmonitor_desktop.application.yaml.safe_load",
+                side_effect=yaml.YAMLError(f'api_key: "{secret}"')):
+            status = application.lifecycle_status()
+            close_result = application.request_close()
+
+        self.assertTrue(status["close_preference_error"])
+        self.assertNotIn(secret, status["close_preference_error"])
+        self.assertIn("已遮蔽", status["close_preference_error"])
+        self.assertEqual("exit", close_result["action"])
 
     def test_tray_start_must_return_true_instead_of_none(self):
         crawler = BlockingCrawler()
