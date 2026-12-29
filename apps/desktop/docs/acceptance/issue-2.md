@@ -1,42 +1,62 @@
 # Issue #2 验证记录
 
-验证日期：2026-12-29（UTC+08:00）。本记录只覆盖 Issue #2，不代表 Windows 便携包、安装器或其他子票据已经完成。
+验证日期：2026-12-29（UTC+08:00）。本记录只覆盖 Issue #2，不代表 Windows 便携包、安装器或其他子票据已经完成。旧完成报告只作为待复核材料；以下结论来自本轮代码审查、重新执行的测试和受控采集。
 
-## 确定性验证
+## 验收项对照
 
-在隔离的 Python 3.12 环境执行：
+| # | 验收项 | 本轮状态与证据 |
+| --- | --- | --- |
+| 1 | GUI 与 CLI 的单来源单次采集共用 Module，并使用明确运行快照 | **有证据。** `test_cli` 让来源登记、单次采集、历史查询经过同一 `DesktopApplication`；`test_run_uses_an_explicit_snapshot_of_one_source` 验证启动后修改原配置不影响本轮。真实 Tk 功能冒烟由 GUI 保存一个来源并执行单次采集，随后通过 Interface 查到结果。Windows 真实缩放仍见第 7 项。 |
+| 2 | 该链路不在 GUI/CLI 直接修改核心配置、调用私有初始化或分别拼接结果处理 | **代码审计通过。** GUI 的 `_capture_run_config` 调用 `application.snapshot()`，`_do_crawl` 只调用 `application.run_once()`；来源和历史窗口也使用 Module。CLI 同样调用 `register_source()`、`snapshot()`、`run_once()` 与 `query_history()`。该链路没有直接写 `core.config`、调用 `_init_crawlers()` 或在 GUI 拼接通知；通知由 Module 内部组合。 |
+| 3 | 确定性 Adapter、临时 SQLite/目录覆盖结果、停止、重启保留 | **8 项测试全部通过。** 覆盖结果查询/CSV、配置快照、停止和重复停止、存储初始化失败后的重试、Adapter 初始化失败后的同实例重试、Module 重建后历史保留。常规测试不访问实时网站、AI 或通知服务。 |
+| 4 | 历史结果可从现有用户入口查看，测试不依赖私有 Tk 控件或内部 SQL | **有证据。** 保留「历史结果」菜单及查询/导出页面；公共 Interface 测试覆盖历史与 CSV。Tk 功能冒烟按可见菜单打开历史窗口，并确认两条公告标题实际出现在可见结果表。业务断言不执行内部 SQL。 |
+| 5 | 至少一个旧配置和旧数据库样本只读兼容且不修改 | **有证据。** 覆盖旧 GUI JSON、旧 CLI YAML 和旧 SQLite 表；旧数据库额外使用真实旧版会采用的 WAL 模式。读取前后逐文件比较 SHA-256，并检查目录文件集合，确保不会新增 `-wal`/`-shm`。本轮先复现了 WAL 样本产生 sidecar 的缺陷，再以休眠/已检查点数据库的 immutable 只读打开方式修复。 |
+| 6 | 至少一个公开来源受控真实采集，记录来源、时间、结果；常规测试不依赖实时网站 | **有证据，范围受限。** 澳门财政局采购资讯页于 2026-12-29 09:40:21–09:40:23（UTC+08:00）提取 50 个链接，以「开标」为关键词新增 16 条；新 CLI 进程随后查询到 16 条，两个退出码均为 0。完整记录见 `evidence/issue-2-controlled-public-source-20261229.json`。这些是开标/开启报价结果链接，发布日期显示未知；未验证详情正文，不承诺持续可用或完整覆盖。 |
+| 7 | 核心新增界面为简体中文，并验证 Windows 100%/150% 缩放关键操作可达 | **部分完成，Windows 验证未运行。** 新增错误状态与冒烟文本使用简体中文；Linux/Xvfb 的真实 Tk 功能调试通过，但明确标记 `not_run_functional_only`，不构成 Windows 验收。Windows 10/11 的 96/144 DPI、100%/150% 两轮真实 GUI 和截图证据仍为 **TODO/未运行**。 |
+
+## 确定性测试
+
+标准复播命令（仓库根目录、已安装根依赖）：
 
 ```bash
 python -m unittest discover -s apps/desktop/tests -v
 ```
 
-覆盖来源登记、单来源单次采集、显式配置快照、历史查询与 CSV 导出、停止与重复停止、存储初始化失败后的重试、Module 重建后的数据保留，以及旧 GUI JSON、旧 CLI YAML 和旧 SQLite 数据库的只读兼容。测试只通过 `DesktopApplication` 驱动确定性采集 Adapter；实时网站、AI 和通知服务均不是常规测试依赖。旧配置与旧数据库样本在读取前后比较 SHA-256，保持不变。
+本轮在隔离 Python 3.12 环境针对指定 worktree 执行，结果为 `Ran 8 tests ... OK`。此外，真实 Tk 功能调试执行了：
+
+```bash
+python -m apps.desktop.tests.windows_gui_smoke \
+  --scale 100 --functional-only --timeout 30 --evidence-dir <隔离证据目录>
+```
+
+功能调试结果为 `status=passed`、`windows_acceptance=not_run_functional_only`，覆盖 GUI 保存来源、首次采集、停止、异常状态、异常后重试和历史窗口可见结果。该 Linux 结果不能替代下节的 Windows 验收。
+
+## Windows 100% / 150% 真实 GUI 验收（TODO，未运行）
+
+可复用入口为 `apps/desktop/tests/windows_gui_smoke.py`。它使用临时数据目录、确定性采集 Adapter、无网络通知 Adapter、关闭的 AI 和 dummy 联系人；不读取真实凭据，不访问真实网络或通知服务。它按可见中文控件操作真实 Tk 页面，滚动关键按钮进入视口，采集 PNG 截图、截图 SHA-256、控件几何、实际 DPI、操作检查点和历史结果 JSON。业务结果只通过 `DesktopApplication` 查询。
+
+在 **Windows 10/11 的真实交互桌面** 中分别设置系统显示缩放为 100% 和 150%，必要时注销并重新登录，然后从新进程各运行一次：
+
+```powershell
+py -3.12 -m apps.desktop.tests.windows_gui_smoke --scale 100 --evidence-dir artifacts\issue-2\scale-100
+# 在系统设置中改为 150%，按 Windows 提示重新登录后：
+py -3.12 -m apps.desktop.tests.windows_gui_smoke --scale 150 --evidence-dir artifacts\issue-2\scale-150
+```
+
+脚本使用 `GetDpiForWindow` 核验 100%=96 DPI、150%=144 DPI；不匹配会失败，不会伪造通过。`--functional-only` 只能用于非 Windows 功能调试，其 JSON 永远写入 `windows_acceptance=not_run_functional_only`。
+
+**证据状态：未运行，无 Windows PNG/JSON 通过证据。** 需要 #3 的 Windows 工作流或等价的交互式 Windows 验收集市调用上述两条命令并上传 `gui-smoke-100.json`、`gui-smoke-150.json` 及 PNG；本票据不新增打包工作流。完成前第 7 项不得标记通过。
 
 ## 受控真实公开来源采集
 
-所有真实验证均使用 `/tmp/opencode` 下的独立配置和数据库，未读取或覆盖用户运行数据；使用普通 HTTP 采集，不启用 Chrome、AI 或通知。
+最新正结果采集使用 `/tmp/opencode/bidmonitor-issue-2-controlled-dsf` 下的独立配置和数据库，普通 HTTP、单列表页、无 Chrome、无 AI、无通知：
 
-### 已完成的真实采集
+- 来源：澳门特别行政区政府财政局「采购资讯」。
+- URL：https://www.dsf.gov.mo/zh-hans/about/tenderInfo
+- 时间：2026-12-29 09:40:21–09:40:23（UTC+08:00）。
+- 结果：提取 50 个链接，「开标」命中并新增 16 条，`failed_sites` 为空，采集退出码 0；新进程历史查询共 16 条，退出码 0。
+- 边界：只证明当时的列表请求、通用链接解析、关键词筛选、入库和重启进程查询。标题是开标/开启报价结果，发布日期未提取；没有请求或验证 PDF/详情内容。
 
-- 来源：香港财经事务及库务局「招标公告」页面。
-- URL：https://www.fstb.gov.hk/tb/sc/business/gov_procurement/tender-notices.htm
-- 时间：2026-12-29 08:50:06–08:50:08（UTC+08:00）。
-- 范围：一个公开列表页面；关键词为「采购、招标、採購、招標、Tender、Procurement」。
-- 结果：进程退出码 0；加载 1 个自定义来源；页面请求成功并提取 57 个链接；`failed_sites` 为空；标题关键词命中及新增入库均为 0 条。新 CLI 进程随后报告 `历史结果共 0 条`。
-- 结论：证明本次真实请求、解析、筛选和历史查询链路已执行；不证明该站存在匹配公告，不宣称公告详情采集、持续可用或完整覆盖已经验证。
+旧记录中香港财经事务及库务局「招标公告」页面于 08:50 请求成功、提取 57 个链接但新增 0 条。它只证明请求和空结果处理链路执行，**不作为已验证公告正结果证据**。此前中国政府采购网 403、中国采购与招标网 405 等尝试也均不作为成功采集证据。
 
-### 其他受控尝试（均不作为成功公告采集证据）
-
-| 时间（UTC+08:00） | 公开入口 | 实际结果 |
-| --- | --- | --- |
-| 2026-12-29 08:47:09 | https://www.ccgp.gov.cn/cggg/zygg/ | HTTP 403，新增 0 条，退出码 1 |
-| 2026-12-29 08:47:47 | https://www.chinabidding.cn/ | HTTP 405，新增 0 条，退出码 1 |
-| 2026-12-29 08:48:28 | http://www.ccgp.gov.cn/cggg/zygg/ | HTTP 403，新增 0 条，退出码 1 |
-| 2026-12-29 08:48:49 | https://www.dsf.gov.mo/zh-hans/about/tenderInfo | 页面可访问并提取 50 个链接；仅一个导航链接被命中，不作为有效公告解析证据 |
-| 2026-12-29 08:49:43 | 上述香港财经事务及库务局页面 | 页面可访问并提取 57 个链接；新增 0 条，退出码 0 |
-
-## 界面与缩放
-
-新增 CLI 文本及 Module 错误信息使用简体中文。现有 GUI 的「网站源管理」「立即检索」「停止」「历史结果」入口保持原位置，业务调用迁移到 Module。
-
-当前执行环境为 Linux 且没有 Tkinter/Windows 桌面会话，因此 **Windows 10/11 的 100% 与 150% 缩放验证未运行**，GUI 实际点击和视觉验收也未运行。不得据此宣称该项验收已经通过；需在 Windows 环境补充验证来源保存、单次采集、停止和历史结果按钮的可达性。
+实时来源结果不会被写进常规测试预期，常规 CI 不依赖上述网站。
