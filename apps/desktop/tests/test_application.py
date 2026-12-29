@@ -122,13 +122,61 @@ class DesktopApplicationTest(unittest.TestCase):
             "name": "快照来源", "url": "https://snapshot.test/notices",
         }], observed_configs[0]["custom_sites"])
         self.assertEqual([], observed_configs[0]["crawler"]["enabled_sites"])
+        self.assertNotIn("_legacy_email", snapshot.config())
+        self.assertNotIn("_legacy_email", observed_configs[0])
+
+    def test_source_replacement_validates_and_preserves_existing_configuration(self):
+        application = self.application()
+        original = self.config()
+        original["theme"] = {"mode": "color", "accent": "#123456"}
+        application.save_config(original)
+        before = application.config_file.read_bytes()
+
+        with self.assertRaisesRegex(ValueError, "列表页 URL 无效"):
+            application.save_sources([], [{"name": "空主机", "url": "https://"}])
+        with self.assertRaisesRegex(ValueError, "该来源 URL 已登记"):
+            application.save_sources([], [
+                {"name": "来源一", "url": "https://duplicate.test/notices"},
+                {"name": "来源二", "url": "https://duplicate.test/notices"},
+            ])
+        self.assertEqual(before, application.config_file.read_bytes())
+
+        saved = application.save_sources(
+            ["chinabidding"],
+            [{"name": "GUI 来源", "url": "https://gui.test/notices"}],
+        )
+
+        self.assertEqual(["chinabidding"], saved["enabled_sites"])
+        self.assertEqual("GUI 来源", saved["custom_sites"][0]["name"])
+        self.assertEqual(original["keywords"], saved["keywords"])
+        self.assertEqual(original["theme"], saved["theme"])
+
+    def test_pre_stopped_run_token_prevents_adapter_execution(self):
+        calls = []
+
+        class CountingCrawler(StaticCrawler):
+            def crawl(self, stop_event=None):
+                calls.append("crawl")
+                return super().crawl(stop_event=stop_event)
+
+        application = self.application(crawler_factory=lambda config: [CountingCrawler()])
+        application.save_config(self.config())
+        application.register_source("预停止来源", "https://pre-stop.test/notices")
+        stop_event = threading.Event()
+        stop_event.set()
+
+        result = application.run_once(application.snapshot(), stop_event=stop_event)
+
+        self.assertTrue(result["stopped"])
+        self.assertEqual(0, result["new_count"])
+        self.assertEqual([], calls)
+        self.assertEqual((0, []), application.query_history())
 
     def test_stop_interrupts_the_active_crawler_and_is_idempotent(self):
         crawler = BlockingCrawler()
         application = self.application(crawler_factory=lambda config: [crawler])
         application.save_config(self.config())
         application.register_source("可停止来源", "https://stop.test/notices")
-        application.stop()
         outcome = {}
         worker = threading.Thread(
             target=lambda: outcome.setdefault(

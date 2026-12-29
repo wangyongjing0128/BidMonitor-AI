@@ -19,10 +19,11 @@ class RunSnapshot:
     """一次运行独占的配置快照；调用者后续修改不会影响本轮运行。"""
 
     _config: dict
+    legacy_email_enabled: bool = False
 
     @classmethod
-    def capture(cls, config):
-        return cls(copy.deepcopy(config))
+    def capture(cls, config, legacy_email_enabled=False):
+        return cls(copy.deepcopy(config), legacy_email_enabled)
 
     @property
     def interval(self):
@@ -67,7 +68,8 @@ class DesktopApplication:
                 json.dump(config, stream, ensure_ascii=False, indent=2)
         return copy.deepcopy(config)
 
-    def register_source(self, name, url):
+    @staticmethod
+    def _validate_source(name, url):
         name = str(name or "").strip()
         url = str(url or "").strip()
         parsed = urlsplit(url)
@@ -75,6 +77,10 @@ class DesktopApplication:
             raise ValueError("来源名称不能为空")
         if parsed.scheme.lower() not in ("http", "https") or not parsed.hostname:
             raise ValueError("列表页 URL 无效，请填写完整的 http:// 或 https:// 地址")
+        return name, url
+
+    def register_source(self, name, url):
+        name, url = self._validate_source(name, url)
         config = self.load_config()
         if not config:
             config = {
@@ -90,10 +96,36 @@ class DesktopApplication:
         config["custom_sites"] = sources
         return self.save_config(config)
 
+    def save_sources(self, enabled_sites, custom_sites):
+        """保存 GUI 的整组来源；与 CLI 共用名称、URL 和重复校验。"""
+        sources = []
+        seen_urls = set()
+        for site in copy.deepcopy(custom_sites or []):
+            if not isinstance(site, dict):
+                raise ValueError("来源配置格式错误，请重新添加")
+            name, url = self._validate_source(site.get("name"), site.get("url"))
+            if url in seen_urls:
+                raise ValueError("该来源 URL 已登记")
+            seen_urls.add(url)
+            site["name"], site["url"] = name, url
+            sources.append(site)
+        config = self.load_config()
+        if not config:
+            config = {
+                "keywords": {"include": ["无人机"], "exclude": []}
+                if self._yaml_config else "无人机",
+                "crawler": {"enabled_sites": [], "use_selenium": False},
+                "custom_sites": [],
+            }
+        config["enabled_sites"] = list(dict.fromkeys(
+            str(site) for site in (enabled_sites or [])))
+        config["custom_sites"] = sources
+        return self.save_config(config)
+
     def snapshot(self, config=None):
         config = copy.deepcopy(self.load_config() if config is None else config)
         keyword_config = config.get("keywords", {})
-        config["_legacy_email"] = isinstance(keyword_config, dict) and isinstance(config.get("email"), dict)
+        legacy_email_enabled = isinstance(keyword_config, dict) and isinstance(config.get("email"), dict)
         if isinstance(keyword_config, dict):
             config["keywords"] = keyword_config.get("include", [])
             config["exclude"] = config.get("exclude", keyword_config.get("exclude", []))
@@ -104,16 +136,18 @@ class DesktopApplication:
             "enabled_sites", crawler_config.get("enabled_sites", []))
         config["use_selenium"] = config.get(
             "use_selenium", crawler_config.get("use_selenium", False))
-        return RunSnapshot.capture(config)
+        return RunSnapshot.capture(config, legacy_email_enabled)
 
-    def run_once(self, snapshot, progress_callback=None, log_callback=None):
+    def run_once(self, snapshot, progress_callback=None, log_callback=None, stop_event=None):
         if not isinstance(snapshot, RunSnapshot):
             raise TypeError("run_once 需要 snapshot() 创建的运行配置快照")
         with self._state_lock:
             if self._running:
                 raise RuntimeError("已有采集任务正在运行")
             self._running = True
-            self._stop_event = threading.Event()
+            # GUI 在启动请求时创建令牌；即使用户在线程进入本方法前停止，
+            # 该令牌也不会被新 Event 覆盖。无令牌的独立运行仍可在 idle stop 后开始。
+            self._stop_event = stop_event if stop_event is not None else threading.Event()
             stop_event = self._stop_event
         storage = None
         try:
@@ -127,7 +161,7 @@ class DesktopApplication:
             crawler_config["enabled_sites"] = list(config.get("enabled_sites", []))
             crawler_config["use_selenium"] = bool(config.get("use_selenium", False))
             core_config["crawler"] = crawler_config
-            legacy_email = config.get("email") if config.get("_legacy_email") else None
+            legacy_email = config.get("email") if snapshot.legacy_email_enabled else None
             core = MonitorCore(
                 keywords=keywords,
                 exclude_keywords=exclude,

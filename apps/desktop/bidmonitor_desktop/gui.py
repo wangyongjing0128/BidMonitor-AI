@@ -2209,13 +2209,19 @@ class MonitorGUI:
         threading.Thread(target=test_thread, daemon=True).start()
     
     def _manage_sites(self):
-        """管理网站"""
+        """管理网站；校验与落盘统一经过桌面 Module。"""
         dialog = SiteManagerDialog(self.root, self.enabled_sites, self.custom_sites)
         result = dialog.show()
         if result:
-            self.enabled_sites = result['enabled_sites']
-            self.custom_sites = result['custom_sites']
-            self._save_config()
+            try:
+                saved = self.application.save_sources(
+                    result['enabled_sites'], result['custom_sites'])
+            except (OSError, TypeError, ValueError) as error:
+                self.log(f"保存网站配置失败: {error}")
+                messagebox.showerror("来源配置未保存", str(error), parent=self.root)
+                return
+            self.enabled_sites = saved['enabled_sites']
+            self.custom_sites = saved['custom_sites']
             self.log(f"更新网站配置: 启用 {len(self.enabled_sites)} 个内置, {len(self.custom_sites)} 个自定义")
 
     def _update_contact_listbox(self):
@@ -3230,6 +3236,7 @@ class MonitorGUI:
                 self.run_config,
                 progress_callback=progress_callback,
                 log_callback=self.queue_log,
+                stop_event=self.stop_event,
             )
             new_count = result.get('new_count', 0)
             if result.get('source_error'):
