@@ -1,8 +1,8 @@
-"""Issue #5 的真实 Tk GUI 冒烟；保留 Issue #2 全流程与 Windows 缩放证据。
+"""Issue #6 的真实 Tk GUI 冒烟；保留 #2/#5 全流程并覆盖中文更新弹窗。
 
 默认模式只在 Windows 10/11 上运行，并要求系统实际 DPI 与 --scale 一致。
 --functional-only 仅用于其他桌面环境调试，永远不会把结果记为 Windows 验收。
-业务结果只通过 DesktopApplication Interface 查询；采集与通知 Adapter 均无网络。
+业务结果只通过 DesktopApplication Interface 查询；采集、通知和更新 Adapter 均无网络。
 """
 import argparse
 import ctypes
@@ -21,11 +21,19 @@ from pathlib import Path
 
 from apps.desktop.bidmonitor_desktop.application import DesktopApplication
 from apps.desktop.bidmonitor_desktop.storage.storage import BidInfo
+from apps.desktop.bidmonitor_desktop.updates import InvalidReleaseResponse, UpdateNetworkError
 
 
 SOURCE_NAME = "确定性 UI 来源"
 SOURCE_URL = "https://example.test/notices"
 NOTICE_TITLES = ("无人机巡检服务采购公告", "无人机设备采购公告")
+UPDATE_URL = "https://github.com/wangyongjing0128/BidMonitor-AI/releases/tag/v1.8.1"
+UPDATE_NOTES = (
+    "桌面版 1.8.1 更新说明\n"
+    "1. 统一窗口、关于与便携包版本。\n"
+    "2. 修复来源失败状态的可追溯性。\n"
+    "3. 保留用户数据，不自动下载或安装。"
+)
 
 
 def utc_now():
@@ -127,8 +135,38 @@ class NoNetworkNotifications:
         self.calls += 1
 
 
+class ControlledUpdates:
+    """四种用户可见结果的内存 Releases Adapter；打开页面也只记录。"""
+    def __init__(self):
+        self.calls = 0
+        self.opened = []
+        self.responses = (
+            {"tag_name": "v1.8.1", "body": UPDATE_NOTES, "html_url": UPDATE_URL},
+            {
+                "tag_name": "v1.8.0-dev", "body": "与当前开发构建同版",
+                "html_url": (
+                    "https://github.com/wangyongjing0128/BidMonitor-AI/"
+                    "releases/tag/v1.8.0-dev"
+                ),
+            },
+            UpdateNetworkError("确定性 DNS 失败"),
+            InvalidReleaseResponse("确定性非法 JSON"),
+        )
+
+    def fetch_latest_release(self):
+        response = self.responses[self.calls]
+        self.calls += 1
+        if isinstance(response, Exception):
+            raise response
+        return dict(response)
+
+    def open_release(self, url):
+        self.opened.append(url)
+        return True
+
+
 class GuiSmoke:
-    def __init__(self, root, view, application, crawler, notifications, args, evidence):
+    def __init__(self, root, view, application, crawler, notifications, updates, args, evidence):
         import tkinter as tk
         from tkinter import ttk
 
@@ -139,6 +177,7 @@ class GuiSmoke:
         self.application = application
         self.crawler = crawler
         self.notifications = notifications
+        self.updates = updates
         self.args = args
         self.evidence = evidence
         self.finished = False
@@ -221,16 +260,17 @@ class GuiSmoke:
             raise AssertionError(f"状态文本 {fragments!r} 应恰好有一个可见标签，实际 {len(matches)} 个")
         return self.reveal(matches[0])
 
-    def capture(self, name):
+    def capture(self, name, window=None):
         from PIL import ImageGrab
-        self.root.update_idletasks()
+        target = window or self.root
+        target.update_idletasks()
         self.screenshot_number += 1
         filename = f"{self.screenshot_number:02d}-{name}.png"
         path = Path(self.args.evidence_dir) / filename
         bounds = (
-            self.root.winfo_rootx(), self.root.winfo_rooty(),
-            self.root.winfo_rootx() + self.root.winfo_width(),
-            self.root.winfo_rooty() + self.root.winfo_height(),
+            target.winfo_rootx(), target.winfo_rooty(),
+            target.winfo_rootx() + target.winfo_width(),
+            target.winfo_rooty() + target.winfo_height(),
         )
         image = ImageGrab.grab(bbox=bounds, all_screens=True)
         if all(low == high for low, high in image.getextrema()):
@@ -260,8 +300,163 @@ class GuiSmoke:
             "screen_height": self.root.winfo_screenheight(),
             "tk_scaling": float(self.root.tk.call("tk", "scaling")),
         }
+        version = self.application.version_info()
+        assert self.root.title() == version["window_title"]
+        assert version["development"] and len(version["commit"]) == 40
+        self.checkpoint("窗口标题使用统一开发版本和完整提交", version=version)
         self.capture("ready")
-        self.schedule(self.run_empty_source, 150)
+        self.schedule(self.open_about, 150)
+
+    def open_about(self):
+        menu = self.root.nametowidget(self.root.cget("menu"))
+        for index in range(menu.index("end") + 1):
+            if menu.type(index) == "command" and menu.entrycget(index, "label") == "关于":
+                menu.invoke(index)
+                break
+        else:
+            raise AssertionError("找不到“关于”菜单")
+        self.schedule(self.verify_about, 150)
+
+    def verify_about(self):
+        dialog = find_toplevel(self.root, "关于")
+        version = self.application.version_info()
+        labels = [
+            visible_text(widget, self.root) for widget in walk_widgets(dialog)
+            if isinstance(widget, (self.tk.Label, self.ttk.Label))
+        ]
+        for expected in (version["display_version"], "开发构建", version["commit"]):
+            if not any(expected in text for text in labels):
+                raise AssertionError(f"关于窗口缺少统一版本身份：{expected}")
+        self.reveal(self.button("关闭", dialog))
+        self.checkpoint("关于窗口展示统一版本、开发标识和完整提交")
+        self.capture("about-version", dialog)
+        self.activate(self.button("关闭", dialog))
+        assert self.updates.calls == 0
+        self.schedule(self.check_new_update)
+
+    def invoke_menu(self, label):
+        menu = self.root.nametowidget(self.root.cget("menu"))
+        for index in range(menu.index("end") + 1):
+            if menu.type(index) == "command" and menu.entrycget(index, "label") == label:
+                menu.invoke(index)
+                return
+        raise AssertionError(f"找不到菜单：{label}")
+
+    def wait_for_update_text(self, text, callback):
+        def visible():
+            dialog = next(
+                (widget for widget in walk_widgets(self.root)
+                 if isinstance(widget, self.tk.Toplevel) and widget.title() == "检查更新"),
+                None,
+            )
+            return dialog is not None and any(
+                text in visible_text(widget, self.root)
+                for widget in walk_widgets(dialog)
+                if isinstance(widget, (self.tk.Label, self.ttk.Label))
+            )
+        self.wait_until(visible, callback, f"更新结果可见：{text}")
+
+    def assert_download_unavailable(self, dialog):
+        assert not any(
+            visible_text(widget, self.root) == "打开下载页面" and widget.winfo_ismapped()
+            for widget in walk_widgets(dialog)
+            if isinstance(widget, (self.tk.Button, self.ttk.Button))
+        )
+
+    def check_new_update(self):
+        assert self.updates.calls == 0
+        self.invoke_menu("检查更新")
+        self.wait_for_update_text("发现新版本：1.8.1", self.verify_new_update)
+
+    def verify_new_update(self):
+        dialog = find_toplevel(self.root, "检查更新")
+        version = self.application.version_info()
+        self.reveal(self.button("打开下载页面", dialog))
+        self.reveal(self.button("关闭", dialog))
+        labels = [
+            visible_text(widget, self.root) for widget in walk_widgets(dialog)
+            if isinstance(widget, (self.tk.Label, self.ttk.Label))
+        ]
+        assert any(version["display_version"] in text for text in labels)
+        assert any(version["commit"] in text for text in labels)
+        notes = [
+            widget.get("1.0", "end-1c") for widget in walk_widgets(dialog)
+            if isinstance(widget, self.tk.Text)
+        ]
+        assert any(UPDATE_NOTES in text for text in notes)
+        assert self.updates.opened == []
+        self.checkpoint("新版弹窗展示版本、完整提交、说明和可达操作", update_calls=self.updates.calls)
+        self.capture("update-available", dialog)
+        self.activate(self.button("打开下载页面", dialog))
+        self.schedule(self.cancel_update_download, 100)
+
+    def cancel_update_download(self):
+        dialog = find_toplevel(self.root, "确认打开下载页面")
+        self.reveal(self.button("确认打开", dialog))
+        self.reveal(self.button("取消", dialog))
+        self.capture("update-download-confirmation", dialog)
+        self.activate(self.button("取消", dialog))
+        assert self.updates.opened == []
+        self.checkpoint("取消下载入口确认不产生外部行为")
+        update_dialog = find_toplevel(self.root, "检查更新")
+        self.activate(self.button("打开下载页面", update_dialog))
+        self.schedule(self.confirm_update_download, 100)
+
+    def confirm_update_download(self):
+        dialog = find_toplevel(self.root, "确认打开下载页面")
+        self.activate(self.button("确认打开", dialog))
+        assert self.updates.opened == [UPDATE_URL]
+        assert self.updates.calls == 1
+        self.checkpoint("用户二次确认后仅打开 Fork Release 入口", opened=self.updates.opened)
+        update_dialog = find_toplevel(self.root, "检查更新")
+        self.activate(self.button("关闭", update_dialog))
+        self.schedule(self.check_no_update)
+
+    def check_no_update(self):
+        self.invoke_menu("检查更新")
+        self.wait_for_update_text("没有发现新版本", self.verify_no_update)
+
+    def verify_no_update(self):
+        dialog = find_toplevel(self.root, "检查更新")
+        self.reveal(self.button("关闭", dialog))
+        self.assert_download_unavailable(dialog)
+        assert self.updates.opened == [UPDATE_URL]
+        self.checkpoint("无新版与新版结果不同且不提供下载按钮")
+        self.capture("update-none", dialog)
+        self.activate(self.button("关闭", dialog))
+        self.schedule(self.check_update_network_error)
+
+    def check_update_network_error(self):
+        self.invoke_menu("检查更新")
+        self.wait_for_update_text("更新检查请求失败", self.verify_update_network_error)
+
+    def verify_update_network_error(self):
+        dialog = find_toplevel(self.root, "检查更新")
+        self.visible_label("无法确认是否有新版本")
+        self.visible_label("确定性 DNS 失败")
+        self.reveal(self.button("关闭", dialog))
+        self.assert_download_unavailable(dialog)
+        self.checkpoint("网络失败与无新版结果不同且原因真实")
+        self.capture("update-network-error", dialog)
+        self.activate(self.button("关闭", dialog))
+        self.schedule(self.check_update_invalid_response)
+
+    def check_update_invalid_response(self):
+        self.invoke_menu("检查更新")
+        self.wait_for_update_text("非法响应", self.verify_update_invalid_response)
+
+    def verify_update_invalid_response(self):
+        dialog = find_toplevel(self.root, "检查更新")
+        self.visible_label("无法确认是否有新版本")
+        self.visible_label("确定性非法 JSON")
+        self.reveal(self.button("关闭", dialog))
+        self.assert_download_unavailable(dialog)
+        assert self.updates.calls == 4
+        assert self.updates.opened == [UPDATE_URL]
+        self.checkpoint("非法响应与网络失败、无新版结果不同")
+        self.capture("update-invalid-response", dialog)
+        self.activate(self.button("关闭", dialog))
+        self.schedule(self.run_empty_source)
 
     def run_empty_source(self):
         self.activate(self.button("🔍 立即检索"))
@@ -444,6 +639,8 @@ class GuiSmoke:
         total, rows = self.application.query_history()
         self.evidence["history"] = {"total": total, "titles": [row["title"] for row in rows]}
         self.evidence["notification_adapter_calls"] = self.notifications.calls
+        self.evidence["update_adapter_calls"] = self.updates.calls
+        self.evidence["update_opened"] = list(self.updates.opened)
         self.evidence["status"] = "passed"
         self.evidence["windows_acceptance"] = (
             "not_run_functional_only" if self.args.functional_only else f"scale_{self.args.scale}_passed")
@@ -514,15 +711,16 @@ def main(argv=None):
     args.evidence_dir.mkdir(parents=True, exist_ok=True)
     prepare_windows_dpi_awareness()
     evidence = {
-        "schema_version": 2, "issue": 5,
+        "schema_version": 3, "issue": 6,
         "mode": "functional_only" if args.functional_only else "windows_gui_acceptance",
         "status": "running", "windows_acceptance": "not_run",
         "requested_scale_percent": args.scale, "platform": platform.platform(),
         "python": sys.version, "started_at": utc_now(), "actions": [],
         "controls": [], "screenshots": [],
         "external_effects": {
-            "network": "none; deterministic crawler",
+            "network": "none; deterministic crawler and Releases Adapters",
             "notifications": "none; in-memory no-network Adapter",
+            "updates": "none; four deterministic results and in-memory page opener",
             "credentials": "none", "ai": False,
         },
     }
@@ -534,6 +732,7 @@ def main(argv=None):
     with tempfile.TemporaryDirectory(prefix="isolated-data-", dir=args.evidence_dir) as directory:
         crawler = ControlledCrawler()
         notifications = NoNetworkNotifications()
+        updates = ControlledUpdates()
         factory_calls = []
 
         def crawler_factory(config):
@@ -544,12 +743,13 @@ def main(argv=None):
 
         application = DesktopApplication(
             home=Path(directory), crawler_factory=crawler_factory,
-            notification_factory=notifications,
+            notification_factory=notifications, update_adapter=updates,
         )
         application.save_config(initial_config())
         from apps.desktop.bidmonitor_desktop.gui import MonitorGUI
         view = MonitorGUI(application=application)
-        smoke = GuiSmoke(view.root, view, application, crawler, notifications, args, evidence)
+        smoke = GuiSmoke(
+            view.root, view, application, crawler, notifications, updates, args, evidence)
         try:
             smoke.schedule(smoke.start, 100)
             view.root.mainloop()

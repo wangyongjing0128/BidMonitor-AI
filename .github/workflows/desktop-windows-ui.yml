@@ -96,7 +96,7 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference = "Stop"
-          $env:EVIDENCE_DIR = Join-Path $env:GITHUB_WORKSPACE "artifacts\issue-5\scale-150"
+          $env:EVIDENCE_DIR = Join-Path $env:GITHUB_WORKSPACE "artifacts\issue-6\scale-150"
           New-Item -ItemType Directory -Force -Path $env:EVIDENCE_DIR | Out-Null
           $resolution = [ordered]@{
             reference = "https://github.com/actions/runner-images/issues/2935#issuecomment-799501809"
@@ -379,11 +379,11 @@ jobs:
           PYTHONDONTWRITEBYTECODE: "1"
         run: |
           $env:BIDMONITOR_DESKTOP_HOME = Join-Path $env:RUNNER_TEMP "bidmonitor-ui-guard-$env:SCALE"
-          $evidence = Join-Path $env:GITHUB_WORKSPACE "artifacts\issue-5\scale-$env:SCALE"
+          $evidence = Join-Path $env:GITHUB_WORKSPACE "artifacts\issue-6\scale-$env:SCALE"
           python -m apps.desktop.tests.windows_gui_smoke --scale $env:SCALE --evidence-dir $evidence --timeout 90
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Upload real DPI JSON and PNG evidence
-        # 测试失败时 GUI 未运行，不上传空证据；原测试步骤仍使 run 失败。
+        # 单测失败时不上传空 GUI 证据；单测通过后保留冒烟成功或失败的真实证据。
         if: ${{ always() && steps.desktop_tests.conclusion == 'success' }}
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
@@ -391,5 +391,5 @@ jobs:
           if-no-files-found: error
           retention-days: 14
           path: |
-            artifacts/issue-5/scale-${{ matrix.scale }}/*.json
-            artifacts/issue-5/scale-${{ matrix.scale }}/*.png
+            artifacts/issue-6/scale-${{ matrix.scale }}/*.json
+            artifacts/issue-6/scale-${{ matrix.scale }}/*.png

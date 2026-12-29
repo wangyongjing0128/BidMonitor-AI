@@ -71,6 +71,8 @@ class PortablePackageCommandTest(unittest.TestCase):
             self.assertEqual("2", build_info["github_run_attempt"])
 
         manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+        self.assertEqual("1.8.0-dev", manifest["version"])
+        self.assertEqual(COMMIT, manifest["commit"])
         self.assertEqual(digest, manifest["archive_sha256"])
         self.assertEqual(archive.stat().st_size, manifest["archive_size_bytes"])
         self.assertEqual(len(manifest["files"]), manifest["file_count"])
