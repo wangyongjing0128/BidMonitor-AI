@@ -1,6 +1,9 @@
 import unittest
 from unittest.mock import patch
 
+from apps.desktop.bidmonitor_desktop.ai_config import (
+    AI_ACKNOWLEDGEMENT_KEY, acknowledgement,
+)
 from apps.desktop.bidmonitor_desktop.ai_guard import AIGuard
 from apps.desktop.bidmonitor_desktop.notifier.email import EmailNotifier
 from apps.desktop.bidmonitor_desktop.notifier.wechat import PushPlusNotifier
@@ -41,17 +44,23 @@ class SecretRedactionTest(unittest.TestCase):
     def test_ai_callback_exception_and_returned_reason_are_redacted(self):
         key = "ci-ai-key-secret"
         derived = "ci-derived-signature-secret"
+        endpoint = "https://ai.example.test/v1/chat/completions"
+        criteria = "显式筛选标准"
+
+        class FailingAIAdapter:
+            def request(self, *args, **kwargs):
+                raise RuntimeError(f"Authorization: Bearer {key}; Signature={derived}")
+
         guard = AIGuard({
-            "enable": True, "api_key": key, "base_url": "https://ai.example.test/v1",
-            "model": "test-model",
-        })
+            "enable": True, "api_key": key, "base_url": endpoint,
+            "model": "test-model", "prompt": criteria,
+            AI_ACKNOWLEDGEMENT_KEY: acknowledgement(endpoint, criteria, "test-model"),
+        }, adapter=FailingAIAdapter())
         callbacks = []
         guard.log_callback = callbacks.append
 
-        with patch("requests.post", side_effect=RuntimeError(
-                f"Authorization: Bearer {key}; Signature={derived}")):
-            with self.assertLogs("AIGuard", level="INFO") as logs:
-                _relevant, reason = guard.check_relevance("测试公告")
+        with self.assertLogs("AIGuard", level="INFO") as logs:
+            _relevant, reason = guard.check_relevance("测试公告")
 
         output = "\n".join(logs.output + callbacks + [reason])
         self.assertNotIn(key, output)

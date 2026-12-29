@@ -102,7 +102,7 @@ class MonitorCore:
                  ai_config: Dict[str, Any] = None,
                  storage=None,
                  config: Dict[str, Any] = None,
-                 crawler_factory=None):
+                 crawler_factory=None, ai_adapter=None):
         """
         初始化监控核心
         
@@ -119,6 +119,7 @@ class MonitorCore:
             storage: 桌面 Module 为本轮提供的存储；旧调用者可省略
             config: 桌面 Module 冻结快照对应的配置副本
             crawler_factory: 内部采集 Adapter 工厂；生产默认使用现有来源加载器
+            ai_adapter: 内部 AI 网络 Adapter；测试使用确定性无网络实现
         """
         self.keywords = keywords
         self.exclude_keywords = exclude_keywords or []
@@ -155,10 +156,10 @@ class MonitorCore:
         
         # 初始化 AI 守卫
         self.ai_guard = None
-        if ai_config and ai_config.get('enable'):
+        if ai_config and ai_config.get('enable') is True:
             try:
                 from apps.desktop.bidmonitor_desktop.ai_guard import AIGuard
-                self.ai_guard = AIGuard(ai_config, log_callback=self.log)
+                self.ai_guard = AIGuard(ai_config, log_callback=self.log, adapter=ai_adapter)
                 self.log("✅ [AI] 智能过滤已启用")
             except Exception as e:
                 self.log(f"[WARN] AI初始化失败: {e}")

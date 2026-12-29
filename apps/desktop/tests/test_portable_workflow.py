@@ -23,6 +23,7 @@ class PortableWorkflowTest(unittest.TestCase):
         self.assertIn("issue/3-windows-portable", self.triggers["push"]["branches"])
         self.assertIn("issue/6-version-update", self.triggers["push"]["branches"])
         self.assertIn("issue/7-credential-manager", self.triggers["push"]["branches"])
+        self.assertIn("issue/9-ai-transparency", self.triggers["push"]["branches"])
         self.assertIn("issue/13-tray-lifecycle", self.triggers["push"]["branches"])
         self.assertIn("pull_request", self.triggers)
         self.assertNotIn("paths", self.triggers["push"])
@@ -69,7 +70,7 @@ class PortableWorkflowTest(unittest.TestCase):
         self.assertIn(".manifest.json", commands)
 
 
-    def test_update_dialogs_run_in_real_windows_both_scales_and_upload_issue6_pngs(self):
+    def test_desktop_dialogs_run_in_real_windows_both_scales_and_upload_issue9_pngs(self):
         text = UI_WORKFLOW.read_text(encoding="utf-8")
         workflow = yaml.safe_load(text)
         job = workflow["jobs"]["gui-smoke"]
@@ -84,7 +85,7 @@ class PortableWorkflowTest(unittest.TestCase):
             step for step in job["steps"]
             if step.get("name") == "Upload real DPI JSON and PNG evidence"
         )
-        self.assertIn("artifacts/issue-6/scale-", upload["with"]["path"])
+        self.assertIn("artifacts/issue-9/scale-", upload["with"]["path"])
         self.assertIn("*.png", upload["with"]["path"])
         self.assertIn("*.json", upload["with"]["path"])
         self.assertNotIn("artifacts/issue-5", text)

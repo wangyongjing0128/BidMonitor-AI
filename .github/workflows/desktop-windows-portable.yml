@@ -8,6 +8,7 @@ on:
       - issue/3-windows-portable
       - issue/6-version-update
       - issue/7-credential-manager
+      - issue/9-ai-transparency
       - issue/13-tray-lifecycle
   pull_request: {}
   workflow_dispatch:

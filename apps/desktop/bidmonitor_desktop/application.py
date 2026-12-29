@@ -14,6 +14,13 @@ from urllib.parse import urlsplit
 import yaml
 
 from . import paths
+from .ai_api import (
+    RequestsAIAdapter, chat_endpoint, list_models, model_list_endpoint, test_model,
+)
+from .ai_config import (
+    AIConsentRequired, AIConfigurationError, ai_disclosure as build_ai_disclosure,
+    prepare_ai_save, validate_enabled_ai,
+)
 from .browser import SystemChromeAdapter
 from .credentials import (
     CREDENTIAL_REFS_KEY, CredentialRecoveryError, CredentialStoreError, WindowsCredentialStore,
@@ -58,7 +65,7 @@ class DesktopApplication:
     def __init__(self, home=None, config_file=None, database_file=None,
                  crawler_factory=None, notification_factory=NotificationService, clock=None,
                  browser_adapter=None, build_version=None, update_adapter=None,
-                 credential_store=None, autostart_adapter=None):
+                 credential_store=None, autostart_adapter=None, ai_adapter=None):
         paths.configured_mode()  # 即使显式 home 优先，也不能静默忽略非法模式配置。
         selected = paths.paths_for_home(home) if home is not None else paths.select_data_paths()
         self.home = selected.home
@@ -75,6 +82,7 @@ class DesktopApplication:
         self._database_read_only = (selected.database_read_only and
                                     self.database_file == selected.database_file)
         self._crawler_factory = crawler_factory
+        self._ai_adapter = ai_adapter if ai_adapter is not None else RequestsAIAdapter()
         self._notification_factory = notification_factory
         self._clock = clock or (lambda: datetime.now(timezone.utc).isoformat())
         self._browser_adapter = browser_adapter or SystemChromeAdapter()
@@ -445,14 +453,83 @@ class DesktopApplication:
                 "凭据操作失败，已恢复原配置与原凭据；未保留新明文，请排除故障后重试。"
                 f"原因：{reason}") from None
 
-    def save_config(self, config):
+    def ai_disclosure(self, config=None):
+        """Return the complete outbound/cost disclosure before enabling AI."""
+        effective = self.load_config() if config is None else copy.deepcopy(config)
+        return build_ai_disclosure(effective, self._load_raw_config())
+
+    def ai_model_list_disclosure(self, config=None):
+        effective = self.load_config() if config is None else config
+        ai = effective.get("ai", {})
+        endpoint = model_list_endpoint(ai.get("base_url", ""))
+        message = (
+            "获取模型列表会向以下完整地址发送一次 GET 请求：\n"
+            f"{endpoint}\n\n"
+            "请求会在 Authorization 中携带用户填写的 API Key，不发送公告或筛选标准。"
+            "服务提供方可能计费或记录请求，相关责任与费用由用户承担。"
+            "该操作不会自动启用正式 AI 筛选，也不会保存或修改启用状态。"
+        )
+        return {"endpoint": endpoint, "message": message}
+
+    def list_ai_models(self, config=None, consent=False):
+        """Disclose the exact models URL and key use before user-initiated discovery."""
+        effective = self.load_config() if config is None else config
+        disclosure = self.ai_model_list_disclosure(effective)
+        if consent is not True:
+            raise AIConsentRequired(disclosure["message"])
+        ai = effective.get("ai", {})
+        return list_models(
+            chat_endpoint(ai.get("base_url", "")), ai.get("api_key", ""),
+            adapter=self._ai_adapter,
+        )
+
+    def ai_model_test_disclosure(self, config=None):
+        effective = self.load_config() if config is None else config
+        ai = effective.get("ai", {})
+        endpoint = chat_endpoint(ai.get("base_url", ""))
+        message = (
+            "模型测试会向以下用户端点发送一次简短请求：\n"
+            f"{endpoint}\n\n"
+            "请求文本仅为“Reply with OK only.”，最多请求 64 个输出 token；"
+            "不包含公告标题、正文或 AI 筛选标准。\n"
+            "该请求可能产生费用，费用由用户承担。测试不会自动启用正式 AI 筛选，"
+            "也不会保存或修改启用状态。"
+        )
+        return {"endpoint": endpoint, "message": message}
+
+    def test_ai_model(self, config=None, consent=False):
+        """Run one disclosed short test without saving or enabling formal screening."""
+        effective = self.load_config() if config is None else config
+        disclosure = self.ai_model_test_disclosure(effective)
+        if consent is not True:
+            return {"status": "consent_required", **disclosure}
+        ai = effective.get("ai", {})
+        test_model(
+            disclosure["endpoint"], ai.get("api_key", ""), ai.get("model", ""),
+            adapter=self._ai_adapter,
+        )
+        return {
+            "status": "passed",
+            "message": "模型简短测试已通过；正式 AI 筛选启用状态未改变。",
+        }
+
+    def save_config(self, config, ai_consent=False, preserve_ai=False):
         self._require_writable_data()
-        validate_no_embedded_credentials(config)
         current = self._load_raw_config()
         if any(iter_secret_values(current)):
             raise CredentialStoreError(
                 "检测到旧版明文凭据；保存前必须创建无秘密备份并经明确同意迁移，未继续写入")
         effective = public_config(copy.deepcopy(config))
+        if preserve_ai and self.config_file.exists():
+            # Ordinary/source saves never submit AI edits or require AI consent.
+            current_effective = self.load_config()
+            if "ai" in current_effective:
+                effective["ai"] = copy.deepcopy(current_effective["ai"])
+            else:
+                effective.pop("ai", None)
+        validate_no_embedded_credentials(effective)
+        if not preserve_ai:
+            prepare_ai_save(effective, current, consent=ai_consent)
         ordinary = copy.deepcopy(effective)
         previous_refs = self._credential_refs(current)
         secret_values = dict(iter_secret_values(ordinary))
@@ -497,7 +574,7 @@ class DesktopApplication:
             raise ValueError("该来源 URL 已登记")
         sources.append({"name": name, "url": url})
         config["custom_sites"] = sources
-        return self.save_config(config)
+        return self.save_config(config, preserve_ai=True)
 
     def save_sources(self, enabled_sites, custom_sites):
         """保存 GUI 的整组来源；与 CLI 共用名称、URL 和重复校验。"""
@@ -523,7 +600,7 @@ class DesktopApplication:
         config["enabled_sites"] = list(dict.fromkeys(
             str(site) for site in (enabled_sites or [])))
         config["custom_sites"] = sources
-        return self.save_config(config)
+        return self.save_config(config, preserve_ai=True)
 
     def browser_status(self):
         """返回可选浏览器环境；此检测不影响普通采集，也不等于来源验证。"""
@@ -698,6 +775,25 @@ class DesktopApplication:
         if not isinstance(snapshot, RunSnapshot):
             raise TypeError("validate_run 需要 snapshot() 创建的运行配置快照")
         config = snapshot.config()
+        try:
+            validate_enabled_ai(config)
+        except AIConfigurationError as error:
+            message = str(error)
+            return {
+                "error_code": "AI_CONFIGURATION_ERROR",
+                "configuration_error": message,
+                "source_error": message,
+            }
+        if build_ai_disclosure(config)["confirmation_required"]:
+            message = (
+                "AI 端点和筛选标准尚未经用户明确确认；本轮不会创建 AI 请求。"
+                "请在 AI 设置中查看完整披露并确认。"
+            )
+            return {
+                "error_code": "AI_CONFIRMATION_REQUIRED",
+                "configuration_error": message,
+                "source_error": message,
+            }
         sources = self._registered_sources(config)
         if not any(source["valid"] for source in sources):
             invalid_details = "；".join(
@@ -775,6 +871,7 @@ class DesktopApplication:
                 storage=storage,
                 config=core_config,
                 crawler_factory=self._crawler_factory,
+                ai_adapter=self._ai_adapter,
             )
             result = core.run_once(
                 progress_callback=progress_callback,
@@ -1050,7 +1147,7 @@ class DesktopApplication:
             config = self.load_config()
             config["close_action"] = action
             config["remember_close_action"] = True
-            self.save_config(config)
+            self.save_config(config, preserve_ai=True)
             result["remembered"] = True
         except Exception as error:
             result["warning"] = f"关闭选择已执行，但记忆保存失败：{error}"
@@ -1061,7 +1158,7 @@ class DesktopApplication:
         config = self.load_config()
         config["close_action"] = None
         config["remember_close_action"] = False
-        self.save_config(config)
+        self.save_config(config, preserve_ai=True)
         return {"ok": True, "message": "已清除关闭选择记忆；监控中关闭时将重新询问"}
 
     def request_close(self, action=None, remember=False, tray_adapter=None):
