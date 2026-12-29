@@ -26,6 +26,12 @@ def show_history(gui):
     win.title('历史结果 · 查询与导出')
     win.geometry('1100x620')
     history, variables, offset = gui.application, {}, [0]
+    try:
+        sources = history.history_sources()
+    except (ValueError, sqlite3.Error, RuntimeError) as error:
+        messagebox.showerror('历史结果不可用', str(error), parent=win)
+        win.destroy()
+        return
     fields = ttk.Frame(win, padding=10)
     fields.pack(fill='x')
     for col, (key, label, width) in enumerate([('keyword','关键词（空格表示同时匹配）',24), ('source','来源',16), ('notified','通知状态',12), ('start','发布起始 YYYY-MM-DD',16), ('end','发布截止 YYYY-MM-DD',16)]):
@@ -34,7 +40,7 @@ def show_history(gui):
         ttk.Label(box, text=label).pack(anchor='w')
         variables[key] = tk.StringVar()
         if key in ('source', 'notified'):
-            values = ['全部来源'] + history.history_sources() if key == 'source' else ['全部状态','待通知','已完成通知']
+            values = ['全部来源'] + sources if key == 'source' else ['全部状态','待通知','已完成通知']
             variables[key].set(values[0])
             widget = ttk.Combobox(box, textvariable=variables[key], values=values, state='readonly', width=width)
         else:
@@ -80,7 +86,7 @@ def show_history(gui):
             status.set(f'共 {total} 条 · 第 {position // 100 + 1 if total else 0}/{(total + 99) // 100} 页 · 每页100条；已隐藏导航和平台服务信息，日期筛选不含未知发布日期。')
             previous.configure(state='normal' if position else 'disabled')
             following.configure(state='normal' if position + 100 < total else 'disabled')
-        except (ValueError, sqlite3.Error) as error:
+        except (ValueError, sqlite3.Error, RuntimeError) as error:
             messagebox.showerror('查询失败',str(error),parent=win)
     def page(delta):
         if filters() != active[0]: load(True); return
@@ -94,7 +100,7 @@ def show_history(gui):
             if path:
                 count = history.export_history(path,**values)
                 messagebox.showinfo('导出完成',f'已导出 {count} 条符合当前条件的记录。',parent=win)
-        except (ValueError,sqlite3.Error,OSError) as error:
+        except (ValueError,sqlite3.Error,OSError,RuntimeError) as error:
             messagebox.showerror('导出失败',str(error),parent=win)
     def open_link(event=None):
         selection = tree.selection()

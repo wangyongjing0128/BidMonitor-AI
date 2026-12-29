@@ -41,7 +41,11 @@ class Storage:
     """
     
     def __init__(self, db_path: str = None):
-        db_path = paths.database_path() if db_path is None else db_path
+        if db_path is None:
+            selected = paths.select_data_paths()
+            if selected.migration_required:
+                raise RuntimeError(paths.migration_message(selected))
+            db_path = selected.database_file
         self.db_path = db_path
         # 线程本地存储，用于复用数据库连接
         self._local = threading.local()

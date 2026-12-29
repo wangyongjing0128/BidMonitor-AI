@@ -150,19 +150,24 @@ PYTHONPATH=. .venv/bin/python scripts/verify_source_catalogue.py
 
 ## 配置与数据库位置
 
-程序使用明确路径，不再靠修改进程工作目录或 `sys.path` 来选择版本。不会自动移动、复制或覆盖已有私人配置、数据库。
+程序使用明确路径，不再靠修改进程工作目录或 `sys.path` 来选择版本。路径选择不会自动移动、复制、覆盖或删除已有私人配置、数据库和日志。
 
-| 应用 | 新安装默认目录 | 兼容原有数据 | 显式覆盖 |
+| 应用 | 默认私有数据目录 | 兼容原有数据 | 显式覆盖 |
 | --- | --- | --- | --- |
-| 桌面版 | `runtime/desktop/` | `original_desktop/` 下已有 JSON、YAML、数据库或日志时继续使用该目录 | `BIDMONITOR_DESKTOP_HOME` |
+| 桌面版（便携/源码） | 程序目录下 `runtime/desktop/` | `original_desktop/` 下已有 JSON、YAML、数据库或日志时继续使用该目录 | `BIDMONITOR_DESKTOP_HOME` |
+| 桌面版（安装模式） | 当前 Windows 用户 `%LOCALAPPDATA%\BidMonitor\Desktop` | 程序目录中的 `original_desktop/` 或上一版 `runtime/desktop/` 仅供只读识别，写入前需要受控迁移 | `BIDMONITOR_DESKTOP_HOME` |
 | 工作台 | `runtime/workbench/` | 根目录已有 `data/bids.db` 时继续使用根目录数据 | `BIDMONITOR_WORKBENCH_HOME`；数据库路径可用 `BIDMONITOR_DB` |
 | 历史 Web | `runtime/legacy_web/` | 已有根目录数据库或 `server/server_config.json` 时保留历史路径 | `BIDMONITOR_LEGACY_HOME`、`BIDMONITOR_LEGACY_DB` |
 
-- 桌面 JSON 为所选目录的 `user_config.json`，YAML 为 `config/config.yaml`，数据库为 `data/bids.db`；不会读取工作台的父目录配置。
-- 工作台显式传入的数据库路径优先；其次是 `BIDMONITOR_DB`，再根据所选运行目录确定路径。
-- 显式运行目录环境变量优先于旧目录识别。启动程序前设置变量，不要在运行中切换路径。
+- 桌面 JSON 为所选目录的 `user_config.json`，YAML 为 `config/config.yaml`，数据库为 `data/bids.db`，默认 GUI 日志为 `output_log.txt`；不会读取工作台的父目录配置。
+- 桌面没有安装标记时默认便携模式。程序目录中的 `.bidmonitor-installed` 标记表示安装模式；也可用 `BIDMONITOR_DESKTOP_MODE=portable` 或 `installed` 明确选择。安装器应在安装目录写入该标记，便携包不得包含它。
+- `BIDMONITOR_DESKTOP_HOME` 优先于模式、安装标记和旧目录识别。启动程序前设置变量，不要在运行中切换路径。
+- 安装模式检测到程序目录中的旧配置或数据库时，可以读取配置和历史；旧目录只有 JSON 或 YAML 其中一种时，GUI 与 CLI 都会回退读取实际存在的那一份。保存、采集与清除历史会提示先进入受控迁移；默认日志仍写入 LOCALAPPDATA，配置日志若指向安装目录会被拒绝。若旧库带尚未检查点的非空 WAL，只读查询会在连接前停止并提示关闭旧程序和受控迁移，不会为读取而创建 SHM。若旧目录与已有安装数据并存，则显示冲突诊断、读取安装数据并暂停写入，绝不自动合并。
+- 非法 `BIDMONITOR_DESKTOP_MODE` 即使同时设置显式目录也会明确报错；GUI 对这类启动路径错误提供中文控制台信息，并在显示服务可用时弹出中文提示。
+- GUI 启动日志显示实际数据目录。CLI 可执行 `python -m apps.desktop.bidmonitor_desktop.main --data-paths` 查看模式、配置、数据库、默认日志和迁移状态；该命令只读，不启动采集，也不能与采集、来源、邮件或历史动作组合。
+- CLI 的相对 `logging.file` 同样相对实际桌面数据目录；工作台显式传入的数据库路径优先，其次是 `BIDMONITOR_DB`，再根据所选运行目录确定路径。
 - 历史 Web 为兼容旧安装可能沿用根目录数据库；若与工作台并行使用，先为历史 Web 指定独立目录，避免两个服务写同一个旧库。迁移数据应另做备份与验证，本轮不会擅自迁移。
-- `runtime/`、私人配置、数据库和日志不提交到 Git。转发源码或发布包时，也应排除这些数据和访问凭据。
+- `runtime/`、LOCALAPPDATA 私人数据、配置、数据库和日志不提交到 Git。转发源码或发布包时，也应排除这些数据和访问凭据。
 
 桌面设置在开始检索、启动监控和保存网站配置等操作时写入本机；仅填写并测试 API 不等于已经保存全部设置。运行中修改规则或来源后，停止再启动才能应用新的本轮配置。
 

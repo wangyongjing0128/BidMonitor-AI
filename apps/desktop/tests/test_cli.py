@@ -1,9 +1,14 @@
 import contextlib
+import hashlib
 import io
+import logging
+import os
+import sys
 import tempfile
 import unittest
 from unittest import mock
 from pathlib import Path
+from unittest.mock import patch
 
 from apps.desktop.bidmonitor_desktop.application import DesktopApplication
 from apps.desktop.bidmonitor_desktop.main import main
@@ -90,6 +95,222 @@ class DesktopCliTest(unittest.TestCase):
                 self.assertIn("无人机巡检服务采购公告", output.getvalue())
             finally:
                 application.close()
+
+    def test_data_paths_are_visible_without_starting_or_writing_data(self):
+        with tempfile.TemporaryDirectory() as directory:
+            application = DesktopApplication(home=Path(directory))
+            output = io.StringIO()
+            with contextlib.redirect_stdout(output):
+                status = main(["--data-paths"], application=application)
+
+            self.assertEqual(0, status)
+            self.assertIn("数据目录：", output.getvalue())
+            self.assertIn(str(application.home), output.getvalue())
+            self.assertIn("配置文件：", output.getvalue())
+            self.assertIn(str(application.config_file), output.getvalue())
+            self.assertIn("数据库：", output.getvalue())
+            self.assertIn(str(application.database_file), output.getvalue())
+            self.assertIn("日志文件：", output.getvalue())
+            self.assertIn(str(application.log_file), output.getvalue())
+            self.assertFalse(application.config_file.exists())
+            self.assertFalse(application.database_file.exists())
+
+    def test_relative_cli_log_uses_the_application_data_home(self):
+        with tempfile.TemporaryDirectory() as directory, \
+                tempfile.TemporaryDirectory() as other_directory:
+            home = Path(directory)
+            application = DesktopApplication(
+                home=home,
+                crawler_factory=lambda config: [StaticCrawler()],
+            )
+            application.save_config({
+                "keywords": "无人机",
+                "exclude": "",
+                "must_contain": "",
+                "enabled_sites": [],
+                "custom_sites": [],
+                "use_selenium": False,
+                "contacts": [],
+                "email_enabled": False,
+                "sms_enabled": False,
+                "wechat_enabled": False,
+                "voice_enabled": False,
+                "ai": {"enable": False},
+                "logging": {"file": "logs/cli.log"},
+            })
+            application.register_source("确定性公开来源", "https://example.test/notices")
+            root_logger = logging.getLogger()
+            previous_handlers = root_logger.handlers[:]
+            previous_level = root_logger.level
+            for handler in previous_handlers:
+                root_logger.removeHandler(handler)
+            try:
+                with patch.dict(os.environ, {"BIDMONITOR_DESKTOP_HOME": other_directory}):
+                    with contextlib.redirect_stdout(io.StringIO()):
+                        status = main(["--crawl-once"], application=application)
+
+                self.assertEqual(0, status)
+                self.assertTrue((home / "logs" / "cli.log").is_file())
+                self.assertFalse((Path(other_directory) / "logs" / "cli.log").exists())
+            finally:
+                for handler in root_logger.handlers[:]:
+                    if handler not in previous_handlers:
+                        handler.close()
+                    root_logger.removeHandler(handler)
+                for handler in previous_handlers:
+                    root_logger.addHandler(handler)
+                root_logger.setLevel(previous_level)
+
+    def test_installed_legacy_yaml_is_the_selected_cli_config(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            program = root / "program"
+            legacy = program / "original_desktop"
+            yaml_file = legacy / "config" / "config.yaml"
+            yaml_file.parent.mkdir(parents=True)
+            yaml_file.write_text(
+                "keywords:\n  include: ['无人机']\n"
+                "crawler:\n  enabled_sites: ['chinabidding']\n",
+                encoding="utf-8",
+            )
+            (program / ".bidmonitor-installed").write_text("installed\n", encoding="utf-8")
+            before = {
+                str(path.relative_to(program)): hashlib.sha256(path.read_bytes()).hexdigest()
+                for path in program.rglob("*") if path.is_file()
+            }
+            environment = {
+                "LOCALAPPDATA": str(root / "local-app-data"),
+                "BIDMONITOR_DESKTOP_MODE": "installed",
+            }
+            output = io.StringIO()
+            with patch.dict(os.environ, environment, clear=True), \
+                    patch.object(sys, "executable", str(program / "BidMonitor.exe")), \
+                    patch.object(sys, "frozen", True, create=True), \
+                    contextlib.redirect_stdout(output):
+                status = main(["--data-paths"])
+
+            self.assertEqual(0, status)
+            self.assertIn(f"配置文件：{yaml_file.resolve()}", output.getvalue())
+            self.assertIn(f"旧版数据目录：{legacy.resolve()}", output.getvalue())
+            self.assertIn("受控迁移", output.getvalue())
+            self.assertFalse((root / "local-app-data").exists())
+            self.assertEqual(before, {
+                str(path.relative_to(program)): hashlib.sha256(path.read_bytes()).hexdigest()
+                for path in program.rglob("*") if path.is_file()
+            })
+
+    def test_installed_mode_rejects_an_absolute_log_inside_program_directory(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            program = root / "program"
+            program.mkdir()
+            (program / ".bidmonitor-installed").write_text("installed\n", encoding="utf-8")
+            environment = {
+                "LOCALAPPDATA": str(root / "local-app-data"),
+                "BIDMONITOR_DESKTOP_MODE": "installed",
+            }
+            root_logger = logging.getLogger()
+            previous_handlers = root_logger.handlers[:]
+            previous_level = root_logger.level
+            for handler in previous_handlers:
+                root_logger.removeHandler(handler)
+            try:
+                with patch.dict(os.environ, environment, clear=True), \
+                        patch.object(sys, "executable", str(program / "BidMonitor.exe")), \
+                        patch.object(sys, "frozen", True, create=True):
+                    application = DesktopApplication(
+                        crawler_factory=lambda config: [StaticCrawler()])
+                    application.save_config({
+                        "keywords": "无人机",
+                        "custom_sites": [{
+                            "name": "确定性公开来源",
+                            "url": "https://example.test/notices",
+                        }],
+                        "ai": {"enable": False},
+                        "logging": {"file": str(program / "output_log.txt")},
+                    })
+                    before = {
+                        str(path.relative_to(program)): hashlib.sha256(path.read_bytes()).hexdigest()
+                        for path in program.rglob("*") if path.is_file()
+                    }
+                    errors = io.StringIO()
+                    with contextlib.redirect_stdout(io.StringIO()), \
+                            contextlib.redirect_stderr(errors):
+                        status = main(["--crawl-once"], application=application)
+
+                self.assertEqual(1, status)
+                self.assertIn("安装目录", errors.getvalue())
+                self.assertEqual(before, {
+                    str(path.relative_to(program)): hashlib.sha256(path.read_bytes()).hexdigest()
+                    for path in program.rglob("*") if path.is_file()
+                })
+            finally:
+                for handler in root_logger.handlers[:]:
+                    handler.close()
+                    root_logger.removeHandler(handler)
+                for handler in previous_handlers:
+                    root_logger.addHandler(handler)
+                root_logger.setLevel(previous_level)
+
+
+    def test_injected_explicit_application_does_not_resolve_installed_default(self):
+        with tempfile.TemporaryDirectory() as directory:
+            application = DesktopApplication(home=Path(directory))
+            output = io.StringIO()
+            with patch.dict(os.environ, {"BIDMONITOR_DESKTOP_MODE": "installed"}, clear=True), \
+                    contextlib.redirect_stdout(output):
+                status = main(["--data-paths"], application=application)
+
+            self.assertEqual(0, status)
+            self.assertIn(f"数据目录：{Path(directory).resolve()}", output.getvalue())
+
+
+    def test_data_paths_rejects_combination_with_writing_actions(self):
+        with tempfile.TemporaryDirectory() as directory:
+            application = DesktopApplication(
+                home=Path(directory),
+                crawler_factory=lambda config: [StaticCrawler()],
+            )
+            errors = io.StringIO()
+            with contextlib.redirect_stdout(io.StringIO()), \
+                    contextlib.redirect_stderr(errors):
+                status = main(
+                    ["--data-paths", "--crawl-once"],
+                    application=application,
+                )
+
+            self.assertEqual(1, status)
+            self.assertIn("只读诊断", errors.getvalue())
+            self.assertIn("不能", errors.getvalue())
+            self.assertFalse(application.database_file.exists())
+            self.assertFalse(application.log_file.exists())
+
+
+    def test_installed_legacy_json_is_selected_when_cli_yaml_is_absent(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            program = root / "program"
+            legacy = program / "original_desktop"
+            legacy.mkdir(parents=True)
+            json_file = legacy / "user_config.json"
+            json_file.write_text('{"keywords": "旧 JSON"}\n', encoding="utf-8")
+            (program / ".bidmonitor-installed").write_text("installed\n", encoding="utf-8")
+            environment = {
+                "LOCALAPPDATA": str(root / "local-app-data"),
+                "BIDMONITOR_DESKTOP_MODE": "installed",
+            }
+            output = io.StringIO()
+            with patch.dict(os.environ, environment, clear=True), \
+                    patch.object(sys, "executable", str(program / "BidMonitor.exe")), \
+                    patch.object(sys, "frozen", True, create=True), \
+                    contextlib.redirect_stdout(output):
+                status = main(["--data-paths"])
+
+            self.assertEqual(0, status)
+            self.assertIn(f"配置文件：{json_file.resolve()}", output.getvalue())
+            self.assertNotIn("Desktop/config/config.yaml", output.getvalue())
+            self.assertIn("受控迁移", output.getvalue())
+            self.assertFalse((root / "local-app-data").exists())
 
 
 if __name__ == "__main__":
