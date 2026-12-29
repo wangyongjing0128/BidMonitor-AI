@@ -75,7 +75,7 @@ def main(arguments):
                 "--archive", archive, "--evidence-dir", evidence,
                 "--mode", "live", "--source-url", "https://public.test/notices",
                 "--keyword", "开标",
-            ], capture_output=True, text=True, timeout=30,
+            ], capture_output=True, text=True, encoding="utf-8", timeout=30, env=utf8_environment(),
         )
 
         self.assertNotEqual(0, completed.returncode)
@@ -97,7 +97,7 @@ def main(arguments):
                 "--mode", "live", "--source-url",
                 "https://user:plain-secret@public.test/notices",
                 "--keyword", "开标",
-            ], capture_output=True, text=True, timeout=30,
+            ], capture_output=True, text=True, encoding="utf-8", timeout=30, env=utf8_environment(),
         )
 
         self.assertNotEqual(0, completed.returncode)
@@ -112,6 +112,12 @@ def main(arguments):
 if __name__ == "__main__":
     raise SystemExit(main(sys.argv[1:]))
 '''
+
+
+def utf8_environment():
+    environment = os.environ.copy()
+    environment.update({"PYTHONUTF8": "1", "PYTHONIOENCODING": "utf-8"})
+    return environment
 
 
 @unittest.skipIf(os.name == "nt", "Python 脚本夹具仅在非 Windows 验证编排；Windows 必须运行真实打包 exe 验收")
@@ -138,7 +144,7 @@ class PortableAcceptanceCommandTest(unittest.TestCase):
                 sys.executable, "-P", str(PACKAGE_SCRIPT), "build",
                 "--onedir", onedir, "--output-dir", archive.parent,
                 "--commit", COMMIT, "--source-date-epoch", "1767000000",
-            ], capture_output=True, text=True, timeout=20,
+            ], capture_output=True, text=True, encoding="utf-8", timeout=20, env=utf8_environment(),
         )
         self.assertEqual(0, completed.returncode, completed.stderr)
         return archive
@@ -149,7 +155,7 @@ class PortableAcceptanceCommandTest(unittest.TestCase):
         private_home.mkdir()
         (private_home / "user_config.json").write_text('{"secret": "must-not-read"}', encoding="utf-8")
         evidence = self.root / "evidence"
-        environment = os.environ.copy()
+        environment = utf8_environment()
         environment.update({
             "HOME": str(private_home), "USERPROFILE": str(private_home),
             "RUNNER_PRIVATE_TOKEN": "must-not-reach-the-application",
@@ -161,7 +167,7 @@ class PortableAcceptanceCommandTest(unittest.TestCase):
                 "--archive", archive, "--evidence-dir", "evidence",
                 "--mode", "controlled",
             ],
-            capture_output=True, text=True, timeout=30, env=environment, cwd=self.root,
+            capture_output=True, text=True, encoding="utf-8", timeout=30, env=environment, cwd=self.root,
         )
 
         self.assertEqual(0, completed.returncode, completed.stderr)
@@ -192,7 +198,7 @@ class PortableAcceptanceCommandTest(unittest.TestCase):
                 "--archive", archive, "--evidence-dir", evidence,
                 "--mode", "live", "--source-url", "https://public.test/notices",
                 "--keyword", "开标",
-            ], capture_output=True, text=True, timeout=30,
+            ], capture_output=True, text=True, encoding="utf-8", timeout=30, env=utf8_environment(),
         )
 
         self.assertNotEqual(0, completed.returncode)
@@ -214,7 +220,7 @@ class PortableAcceptanceCommandTest(unittest.TestCase):
                 "--mode", "live", "--source-url",
                 "https://user:plain-secret@public.test/notices",
                 "--keyword", "开标",
-            ], capture_output=True, text=True, timeout=30,
+            ], capture_output=True, text=True, encoding="utf-8", timeout=30, env=utf8_environment(),
         )
 
         self.assertNotEqual(0, completed.returncode)

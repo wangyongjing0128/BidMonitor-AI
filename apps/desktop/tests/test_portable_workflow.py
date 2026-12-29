@@ -5,6 +5,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[3]
 WORKFLOW = ROOT / ".github" / "workflows" / "desktop-windows-portable.yml"
+UI_WORKFLOW = ROOT / ".github" / "workflows" / "desktop-windows-ui.yml"
 
 
 class PortableWorkflowTest(unittest.TestCase):
@@ -61,6 +62,23 @@ class PortableWorkflowTest(unittest.TestCase):
         self.assertIn(".zip", commands)
         self.assertIn(".sha256", commands)
         self.assertIn(".manifest.json", commands)
+
+
+    def test_desktop_workflows_use_utf8_and_ui_upload_does_not_mask_test_failure(self):
+        for workflow_path in (WORKFLOW, UI_WORKFLOW):
+            with self.subTest(workflow=workflow_path.name):
+                workflow = yaml.safe_load(workflow_path.read_text(encoding="utf-8"))
+                self.assertEqual("1", workflow["env"]["PYTHONUTF8"])
+                self.assertEqual("utf-8", workflow["env"]["PYTHONIOENCODING"])
+
+        ui = yaml.safe_load(UI_WORKFLOW.read_text(encoding="utf-8"))
+        steps = ui["jobs"]["gui-smoke"]["steps"]
+        test_step = next(step for step in steps if step.get("name") == "Run deterministic desktop Interface tests")
+        self.assertEqual("desktop_tests", test_step["id"])
+        upload = next(step for step in steps if step.get("name") == "Upload real DPI JSON and PNG evidence")
+        self.assertIn("always()", upload["if"])
+        self.assertIn("steps.desktop_tests.conclusion == 'success'", upload["if"])
+        self.assertEqual("error", upload["with"]["if-no-files-found"])
 
 
 if __name__ == "__main__":

@@ -34,6 +34,7 @@ class PortableBuildCommandTest(unittest.TestCase):
             environment = os.environ.copy()
             environment["PYTHONPATH"] = str(fake_module.parent)
             environment["FAKE_PYINSTALLER_RECORD"] = str(record)
+            environment.update({"PYTHONUTF8": "1", "PYTHONIOENCODING": "utf-8"})
             output = root / "delivery"
 
             completed = subprocess.run(
@@ -43,7 +44,7 @@ class PortableBuildCommandTest(unittest.TestCase):
                     "--commit", COMMIT, "--run-id", "12345", "--run-attempt", "1",
                     "--source-date-epoch", "1767000000",
                 ],
-                capture_output=True, text=True, timeout=20, env=environment,
+                capture_output=True, text=True, encoding="utf-8", timeout=20, env=environment,
             )
 
             self.assertEqual(0, completed.returncode, completed.stderr)
@@ -51,7 +52,7 @@ class PortableBuildCommandTest(unittest.TestCase):
             self.assertIn("--onedir", arguments)
             self.assertNotIn("--onefile", arguments)
             self.assertIn("apps.desktop.tests", arguments)
-            self.assertTrue(arguments[-1].endswith("packaging/portable_entry.py"))
+            self.assertEqual(SCRIPT.with_name("portable_entry.py"), Path(arguments[-1]))
             archive = output / (
                 "BidMonitorDesktop-1.8.0-dev.0123456789ab-windows-x64.zip"
             )

@@ -1,5 +1,6 @@
 import hashlib
 import json
+import os
 import subprocess
 import sys
 import tempfile
@@ -28,9 +29,11 @@ class PortablePackageCommandTest(unittest.TestCase):
         self.temporary_directory.cleanup()
 
     def command(self, *arguments):
+        environment = os.environ.copy()
+        environment.update({"PYTHONUTF8": "1", "PYTHONIOENCODING": "utf-8"})
         return subprocess.run(
             [sys.executable, "-P", str(SCRIPT), *map(str, arguments)],
-            capture_output=True, text=True, timeout=20,
+            capture_output=True, text=True, encoding="utf-8", timeout=20, env=environment,
         )
 
     def build(self):
