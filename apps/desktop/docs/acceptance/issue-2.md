@@ -12,7 +12,7 @@
 | 4 | 历史结果可从现有用户入口查看，测试不依赖私有 Tk 控件或内部 SQL | **有证据。** 保留「历史结果」菜单及查询/导出页面；公共 Interface 测试覆盖历史与 CSV。Tk 功能冒烟按可见菜单打开历史窗口，并确认两条公告标题实际出现在可见结果表。业务断言不执行内部 SQL。 |
 | 5 | 至少一个旧配置和旧数据库样本只读兼容且不修改 | **有证据。** 覆盖旧 GUI JSON、旧 CLI YAML 和旧 SQLite 表；旧数据库额外使用真实旧版会采用的 WAL 模式。读取前后逐文件比较 SHA-256，并检查目录文件集合，确保不会新增 `-wal`/`-shm`。本轮先复现了 WAL 样本产生 sidecar 的缺陷，再以休眠/已检查点数据库的 immutable 只读打开方式修复。 |
 | 6 | 至少一个公开来源受控真实采集，记录来源、时间、结果；常规测试不依赖实时网站 | **有证据，范围受限。** 澳门财政局采购资讯页于 2026-12-29 09:40:21–09:40:23（UTC+08:00）提取 50 个链接，以「开标」为关键词新增 16 条；新 CLI 进程随后查询到 16 条，两个退出码均为 0。完整记录见 `evidence/issue-2-controlled-public-source-20261229.json`。这些是开标/开启报价结果链接，发布日期显示未知；未验证详情正文，不承诺持续可用或完整覆盖。 |
-| 7 | 核心新增界面为简体中文，并验证 Windows 100%/150% 缩放关键操作可达 | **100% 已通过，150% 未通过。** Runs [52430060930](https://github.com/wangyongjing0128/BidMonitor-AI/actions/runs/52430060930) 和 [52431493686](https://github.com/wangyongjing0128/BidMonitor-AI/actions/runs/52431493686) 的 100% job 均实测 `actual_dpi=96`，6 个检查点和 6 张 PNG 全部通过。第二轮 150% 的 SPI 参数 1、0、2、-1、-2 虽均返回调用成功，但新 Tk 进程仍全部为 96，最终真实失败；该路径已移除。当前 CI-only DisplayConfig source DPI 尝试等待下一次云端运行，不提前标记通过。 |
+| 7 | 核心新增界面为简体中文，并验证 Windows 100%/150% 缩放关键操作可达 | **100% 已通过，150% 未通过。** Runs [52430060930](https://github.com/wangyongjing0128/BidMonitor-AI/actions/runs/52430060930)、[52431493686](https://github.com/wangyongjing0128/BidMonitor-AI/actions/runs/52431493686) 和 [52433965324](https://github.com/wangyongjing0128/BidMonitor-AI/actions/runs/52433965324) 的 100% job 均实测 `actual_dpi=96`，6 个检查点和 6 张 PNG 全部通过。第二轮 SPI 的所有候选均未改变新进程 DPI；第三轮 DisplayConfig GET 成功，但唯一 source 的 current/recommended=100、maximum=125，脚本正确拒绝超范围设置。当前最后的自动路径是先请求 1920x1080、重新枚举 DisplayConfig 再尝试 150%，等待下一次云端运行，不提前标记通过。 |
 
 ## 确定性测试
 
@@ -47,6 +47,12 @@ python -m apps.desktop.tests.windows_gui_smoke \
 - **150%：再次失败。** Job [162191858828](https://github.com/wangyongjing0128/BidMonitor-AI/actions/runs/52431493686/job/162191858828)，artifact `18107022789`；`gui-smoke-150.json` 为 `status=failed`、`actual_dpi=96`，0 个操作检查点、1 张失败 PNG。
 - `dpi-override-150.json` 显示参数 1、0、2、-1、-2 的 API `call_succeeded` 全为 true，新进程退出码均为 0，但每个 `actual_dpi` 都为 96，`verified=false`。因此不再使用 SPI override 路径。
 
+### 云端 run 52433965324
+
+- Run：https://github.com/wangyongjing0128/BidMonitor-AI/actions/runs/52433965324 ，运行记录的 HEAD 为 `150a3b4`。
+- **100%：第三次通过。** Job [162200223872](https://github.com/wangyongjing0128/BidMonitor-AI/actions/runs/52433965324/job/162200223872)，artifact `18108545971`；`actual_dpi=96`，6 个操作检查点和 6 张 PNG 齐备。
+- **150%：范围不支持，真实失败。** Job [162200224167](https://github.com/wangyongjing0128/BidMonitor-AI/actions/runs/52433965324/job/162200224167)，artifact `18107632526`。唯一活动 source 的 `get_result=0`、`current=100`、`recommended=100`、`maximum=125`，目标相对索引为 2、最大允许为 1，因此未调用 SET，`verified=false`；GUI 最终仍以 `actual_dpi=96` 失败。不是权限错误。
+
 可复用入口为 `apps/desktop/tests/windows_gui_smoke.py`。它使用临时数据目录、确定性采集 Adapter、无网络通知 Adapter、关闭的 AI 和 dummy 联系人；不读取真实凭据，不访问真实网络或通知服务。它按可见中文控件操作真实 Tk 页面，滚动关键按钮进入视口，采集 PNG 截图、截图 SHA-256、控件几何、实际 DPI、操作检查点和历史结果 JSON。业务结果只通过 `DesktopApplication` 查询。
 
 在 **Windows 10/11 的真实交互桌面** 中分别设置系统显示缩放为 100% 和 150%，必要时注销并重新登录，然后从新进程各运行一次：
@@ -63,9 +69,11 @@ py -3.12 -m apps.desktop.tests.windows_gui_smoke --scale 150 --evidence-dir arti
 
 工作流在每用户 `HKCU\Control Panel\Desktop` 写入 `Win8DpiScaling`/`LogPixels` 作为 DPI 请求，但不注销、不把注册表值当作生效证据；smoke 仍以真实窗口 DPI 为最终判定。若 Windows 要求注销，hosted 150% 任务应真实失败并上传失败证据；run 52430060930 已实际呈现这一结果。
 
-当前 workflow 已改用 hosted CI 专用 DisplayConfig source DPI API：`QueryDisplayConfig(QDC_ONLY_ACTIVE_PATHS)` 获取活动路径的 adapter/source，GET type=-3 读取 min/current/max 并计算 recommended，再按 `DPI_VALS=[100,125,150,...]` 求目标 150% 的相对索引，最后以 SET type=-4 调用 `DisplayConfigSetDeviceInfo`。实现参考 Unlicense 的 [imniko/SetDPI 固定提交 fb11d54403d825a38c96314d081af66ca00522a9](https://github.com/imniko/SetDPI/tree/fb11d54403d825a38c96314d081af66ca00522a9)，仅以 Python `ctypes` 调用系统 user32，没有运行时下载或第三方可执行依赖，也不进入产品。
+当前 workflow 在 hosted CI 专用 150% job 中先检查并调用一次 Windows Server 自带 `Set-DisplayResolution -Width 1920 -Height 1080 -Force`，参考 [actions/runner-images#2935](https://github.com/actions/runner-images/issues/2935#issuecomment-799501809)。`display-resolution-150.json` 记录命令是否可用、输出/异常，以及调用后的 CIM 与 `GetSystemMetrics` 最终分辨率；返回成功本身不算分辨率或 DPI 已生效。
 
-GET/SET 返回成功不等于缩放生效。每个已 SET 的 source 都会启动新的 Python/Tk 进程，以 `GetDpiForWindow` 实测；只有 144 才将 `displayconfig-dpi-150.json` 标为 `verified=true`，随后完整 smoke 再独立验证。不支持、权限失败、范围不足或新进程不是 144 都会记录真实返回码/错误并最终失败，不会跳过。该 DisplayConfig 尝试的云端效果目前 **未运行/未知**。手动 dispatch 仍可选择已交互登录、预先设置好 150% 的 Windows self-hosted x64 runner；重新登录后也需通过同一 DPI 与截图检查。截图为纯色仍会失败。主代理负责后续推送和观察云端结果；150% 实测通过前第 7 项不得整体标记通过。
+随后重新执行 `QueryDisplayConfig(QDC_ONLY_ACTIVE_PATHS)`，获取活动路径的 adapter/source，GET type=-3 读取新的 min/current/max 并计算 recommended，再按 `DPI_VALS=[100,125,150,...]` 求目标 150% 的相对索引，最后以 SET type=-4 调用 `DisplayConfigSetDeviceInfo`。实现参考 Unlicense 的 [imniko/SetDPI 固定提交 fb11d54403d825a38c96314d081af66ca00522a9](https://github.com/imniko/SetDPI/tree/fb11d54403d825a38c96314d081af66ca00522a9)，仅以 Python `ctypes` 调用系统 user32，没有运行时下载或第三方可执行依赖，也不进入产品。
+
+GET/SET 返回成功不等于缩放生效。每个已 SET 的 source 都会启动新的 Python/Tk 进程，以 `GetDpiForWindow` 实测；只有 144 才将 `displayconfig-dpi-150.json` 标为 `verified=true`，随后完整 smoke 再独立验证。不支持、权限失败、范围不足或新进程不是 144 都会记录真实返回码/错误并最终失败，不会跳过。该“1920x1080 + 重新枚举 DisplayConfig”尝试的云端效果目前 **未运行/未知**。若分辨率或 source 范围仍不支持，将保留真实失败，不再继续尝试 undocumented 偏方；需要人工在交互式 Windows 环境设置 150%，或使用已交互登录、预先设置好 150% 的 Windows self-hosted x64 runner，必要时注销重登。手动 dispatch 保留该路径，重新登录后也需通过同一 DPI 与截图检查。截图为纯色仍会失败。主代理负责后续推送和观察云端结果；150% 实测通过前第 7 项不得整体标记通过。
 
 ## 受控真实公开来源采集
 

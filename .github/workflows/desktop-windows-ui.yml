@@ -88,7 +88,60 @@ jobs:
         continue-on-error: true
         shell: pwsh
         run: |
+          $ErrorActionPreference = "Stop"
           $env:EVIDENCE_DIR = Join-Path $env:GITHUB_WORKSPACE "artifacts\issue-2\scale-150"
+          New-Item -ItemType Directory -Force -Path $env:EVIDENCE_DIR | Out-Null
+          $resolution = [ordered]@{
+            reference = "https://github.com/actions/runner-images/issues/2935#issuecomment-799501809"
+            requested_width = 1920
+            requested_height = 1080
+            command_available = $false
+            attempted = $false
+            command_succeeded = $false
+          }
+          $setDisplayResolution = Get-Command Set-DisplayResolution -ErrorAction SilentlyContinue
+          if ($null -ne $setDisplayResolution) {
+            $resolution.command_available = $true
+            $resolution.attempted = $true
+            try {
+              $resolution.output = (@(& Set-DisplayResolution -Width 1920 -Height 1080 -Force 2>&1) | Out-String).Trim()
+              $resolution.command_succeeded = $true
+            }
+            catch {
+              $resolution.error = $_.Exception.Message
+            }
+          }
+          else {
+            $resolution.error = "Set-DisplayResolution is not available on this runner"
+          }
+          Add-Type -TypeDefinition @"
+          using System;
+          using System.Runtime.InteropServices;
+          public static class DisplayResolutionProbe {
+            [DllImport("user32.dll")]
+            public static extern int GetSystemMetrics(int index);
+          }
+          "@
+          $resolution.final_system_metrics = [ordered]@{
+            width = [DisplayResolutionProbe]::GetSystemMetrics(0)
+            height = [DisplayResolutionProbe]::GetSystemMetrics(1)
+          }
+          try {
+            $resolution.final_video_controllers = @(
+              Get-CimInstance Win32_VideoController | ForEach-Object {
+                [ordered]@{
+                  name = $_.Name
+                  width = $_.CurrentHorizontalResolution
+                  height = $_.CurrentVerticalResolution
+                }
+              }
+            )
+          }
+          catch {
+            $resolution.video_controller_error = $_.Exception.Message
+          }
+          $resolution | ConvertTo-Json -Depth 6 | Set-Content -Encoding utf8 (Join-Path $env:EVIDENCE_DIR "display-resolution-150.json")
+          Write-Host ($resolution | ConvertTo-Json -Depth 6 -Compress)
           $code = @'
           import ctypes
           import json
@@ -171,7 +224,12 @@ jobs:
           Path(sys.argv[1]).write_text(json.dumps({"actual_dpi": dpi}), encoding="utf-8")
           root.destroy()
           """, encoding="utf-8")
+          resolution_path = evidence_dir / "display-resolution-150.json"
+          display_resolution = None
+          if resolution_path.exists():
+              display_resolution = json.loads(resolution_path.read_text(encoding="utf-8-sig"))
           evidence = {
+              "display_resolution": display_resolution,
               "reference": "https://github.com/imniko/SetDPI/tree/fb11d54403d825a38c96314d081af66ca00522a9",
               "api": "QueryDisplayConfig + DisplayConfig source DPI GET=-3 / SET=-4",
               "dpi_values": DPI_VALS, "target_dpi": 144, "verified": False,
