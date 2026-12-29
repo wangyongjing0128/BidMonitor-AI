@@ -90,6 +90,57 @@ class ToolTip:
             tw.destroy()
 
 
+class AITransparencyDialog(tk.Toplevel):
+    """Scrollable, Chinese confirmation for the exact AI disclosure being saved."""
+
+    def __init__(self, parent, disclosure, title="AI 数据外发与费用确认",
+                 confirm_text="确认并启用 AI"):
+        super().__init__(parent)
+        self.confirmed = False
+        self.title(title)
+        self.transient(parent)
+        width = min(760, max(560, parent.winfo_screenwidth() - 40))
+        height = min(680, max(480, parent.winfo_screenheight() - 80))
+        self.geometry(f"{width}x{height}")
+        self.minsize(480, 400)
+
+        main = ttk.Frame(self, padding=15)
+        main.pack(fill=tk.BOTH, expand=True)
+        buttons = ttk.Frame(main)
+        buttons.pack(side=tk.BOTTOM, fill=tk.X, pady=(10, 0))
+        ttk.Button(buttons, text=confirm_text, command=self._confirm).pack(
+            side=tk.LEFT, padx=5)
+        ttk.Button(buttons, text="取消", command=self._cancel).pack(side=tk.LEFT, padx=5)
+
+        text_frame = ttk.Frame(main)
+        text_frame.pack(fill=tk.BOTH, expand=True)
+        scrollbar = ttk.Scrollbar(text_frame, orient=tk.VERTICAL)
+        content = tk.Text(
+            text_frame, wrap=tk.WORD, font=("Microsoft YaHei", 10),
+            yscrollcommand=scrollbar.set, padx=8, pady=8,
+        )
+        scrollbar.config(command=content.yview)
+        scrollbar.pack(side=tk.RIGHT, fill=tk.Y)
+        content.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
+        content.insert("1.0", disclosure["message"])
+        content.config(state=tk.DISABLED)
+        self.protocol("WM_DELETE_WINDOW", self._cancel)
+        self.grab_set()
+        content.focus_set()
+
+    def _confirm(self):
+        self.confirmed = True
+        self.destroy()
+
+    def _cancel(self):
+        self.confirmed = False
+        self.destroy()
+
+    def show(self):
+        self.wait_window()
+        return self.confirmed
+
+
 class EmailDialog:
     """添加/编辑单个邮箱对话框"""
     
@@ -2192,7 +2243,7 @@ class MonitorGUI:
         row = ttk.Frame(ai_frame)
         row.pack(fill=tk.X, pady=5)
         ttk.Label(row, text="API URL:").pack(side=tk.LEFT)
-        self.ai_url_var = tk.StringVar(value="https://api.deepseek.com")
+        self.ai_url_var = tk.StringVar(value="")
         self.ai_url_combo = ttk.Entry(row, textvariable=self.ai_url_var, width=60)
         self.ai_url_combo.pack(side=tk.LEFT, padx=5, fill=tk.X, expand=True)
         row = ttk.Frame(ai_frame)
@@ -2214,9 +2265,12 @@ class MonitorGUI:
         self.ai_models_btn.pack(side=tk.LEFT, padx=5)
         self.ai_test_btn = ttk.Button(row, text="测试可用性", command=self._test_ai_connection)
         self.ai_test_btn.pack(side=tk.LEFT, padx=5)
-        self.ai_status_var = tk.StringVar(value="填写 URL 和 Key 后获取模型，再选择模型测试。")
+        ttk.Label(ai_frame, text="AI 筛选标准（会完整外发，可编辑）：").pack(anchor=tk.W, pady=(5, 0))
+        self.ai_prompt_text = tk.Text(ai_frame, height=9, width=70, wrap=tk.WORD, undo=True)
+        self.ai_prompt_text.pack(fill=tk.BOTH, expand=True, pady=5)
+        self.ai_status_var = tk.StringVar(value="AI 默认关闭；填写完整端点、Key、模型和可见筛选标准后再启用。")
         ttk.Label(ai_frame, textvariable=self.ai_status_var, wraplength=580, foreground='#555').pack(anchor=tk.W, pady=5)
-        ttk.Label(ai_frame, text="支持兼容聊天接口：根地址、/v1 或完整端点。模型列表仅表示接口可见，调用权限需测试确认。",
+        ttk.Label(ai_frame, text="请填写完整的 /chat/completions 或 /messages 端点；不会自动拼接或回退地址。模型列表仅表示接口可见。",
                   wraplength=580, foreground='#888').pack(anchor=tk.W)
         ttk.Label(ai_frame, text="测试会发送一次简短模型请求，可能消耗少量额度。", foreground='#888').pack(anchor=tk.W)
         ttk.Button(ai_frame, text="保存 AI 配置", command=self._save_ai_config).pack(anchor=tk.W, pady=5)
@@ -3387,13 +3441,19 @@ class MonitorGUI:
                     if hasattr(self, 'ai_enable_var'):
                         self.ai_enable_var.set(config['ai'].get('enable', False))
                     if hasattr(self, 'ai_url_var'):
-                        self.ai_url_var.set(config['ai'].get('base_url', 'https://api.deepseek.com'))
+                        self.ai_url_var.set(config['ai'].get('base_url', ''))
                     if hasattr(self, 'ai_key_var'):
                         self.ai_key_var.set(config['ai'].get('api_key', ''))
                     if hasattr(self, 'ai_model_var'):
                         self.ai_model_var.set(config['ai'].get('model', ''))
                         self.ai_model_combo.config(values=[self.ai_model_var.get()] if self.ai_model_var.get() else [])
-                        self.ai_status_var.set('已加载保存的模型；可重新获取列表并测试。' if self.ai_model_var.get() else '填写 URL 和 Key 后获取模型，再选择模型测试。')
+                        self.ai_status_var.set('已加载保存的模型；可重新获取列表并测试。' if self.ai_model_var.get() else '填写完整端点和 Key 后获取模型，再选择模型测试。')
+                    if hasattr(self, 'ai_prompt_text'):
+                        disclosure = self.application.ai_disclosure(config)
+                        self.ai_prompt_text.delete('1.0', tk.END)
+                        self.ai_prompt_text.insert('1.0', disclosure['criteria'])
+                        if disclosure['criteria_source'] == 'legacy_implicit':
+                            self.ai_status_var.set('已显式展开旧版隐式行业标准；用户确认前不会执行 AI。')
                 # 加载Selenium设置（只有在Selenium可用时才根据配置启用）
                 if hasattr(self, 'use_selenium_var'):
                     saved_selenium = config.get('use_selenium', True)
@@ -3422,7 +3482,7 @@ class MonitorGUI:
             except Exception as e:
                 self.log(f"加载配置失败: {e}")
     
-    def _save_config(self):
+    def _save_config(self, ai_update=False):
         lifecycle = self.application.lifecycle_status()
         config = {
             'keywords': self.keywords_var.get(),
@@ -3446,13 +3506,24 @@ class MonitorGUI:
             'theme': self.theme_config,
             'ai': {
                 'enable': self.ai_enable_var.get() if hasattr(self, 'ai_enable_var') else False,
-                'base_url': self.ai_url_var.get() if hasattr(self, 'ai_url_var') else 'https://api.deepseek.com',
+                'base_url': self.ai_url_var.get() if hasattr(self, 'ai_url_var') else '',
                 'api_key': self.ai_key_var.get() if hasattr(self, 'ai_key_var') else '',
                 'model': self.ai_model_var.get().strip() if hasattr(self, 'ai_model_var') else '',
+                'prompt': self.ai_prompt_text.get('1.0', 'end-1c') if hasattr(self, 'ai_prompt_text') else '',
             },
         }
         try:
-            self.application.save_config(config)
+            ai_consent = False
+            if ai_update:
+                disclosure = self.application.ai_disclosure(config)
+                if disclosure['confirmation_required']:
+                    dialog = AITransparencyDialog(self.root, disclosure)
+                    if not dialog.show():
+                        self.ai_status_var.set('已取消启用；AI 配置未保存，未创建 AI 请求。')
+                        return False
+                    ai_consent = True
+            self.application.save_config(
+                config, ai_consent=ai_consent, preserve_ai=not ai_update)
         except Exception as e:
             safe_error = self.application.redact_sensitive(str(e))
             self.log(f"保存配置失败: {safe_error}")
@@ -3461,7 +3532,7 @@ class MonitorGUI:
         return True
 
     def _save_ai_config(self):
-        if self._save_config():
+        if self._save_config(ai_update=True):
             self.ai_status_var.set("AI 配置已保存；API Key 由当前用户凭据存储保护。")
             self.log("AI 配置已通过桌面 Module 安全保存")
 
@@ -3482,10 +3553,19 @@ class MonitorGUI:
     def _run_ai_api_action(self, action):
         if self._ai_api_busy:
             return
-        url, key, model = self.ai_url_var.get().strip(), self.ai_key_var.get().strip(), self.ai_model_var.get().strip()
+        ai_config = {
+            'enable': self.ai_enable_var.get(),
+            'base_url': self.ai_url_var.get().strip(),
+            'api_key': self.ai_key_var.get().strip(),
+            'model': self.ai_model_var.get().strip(),
+            'prompt': self.ai_prompt_text.get('1.0', 'end-1c'),
+        }
+        module_config = {'ai': ai_config}
+        url, key, model = (
+            ai_config['base_url'], ai_config['api_key'], ai_config['model'])
         try:
-            from .ai_api import endpoints, ApiError, list_models, test_model
-            endpoints(url)
+            from .ai_api import ApiError, chat_endpoint
+            chat_endpoint(url)
             if not key:
                 raise ApiError('请先填写 API Key。')
             if action == 'test' and not model:
@@ -3493,16 +3573,30 @@ class MonitorGUI:
         except ValueError as exc:
             self.ai_status_var.set(str(exc))
             return
+        if action == 'test':
+            disclosure = self.application.ai_model_test_disclosure(module_config)
+            title, confirm_text = '模型简短请求与费用确认', '确认并发送简短测试'
+        else:
+            disclosure = self.application.ai_model_list_disclosure(module_config)
+            title, confirm_text = '模型列表请求与 Key 外发确认', '确认并获取模型列表'
+        dialog = AITransparencyDialog(
+            self.root, disclosure, title=title, confirm_text=confirm_text)
+        if not dialog.show():
+            self.ai_status_var.set('已取消模型接口操作；未创建请求，也未启用正式 AI 筛选。')
+            return
         self._ai_api_busy = True
         self.ai_models_btn.config(state=tk.DISABLED)
         self.ai_test_btn.config(state=tk.DISABLED)
-        self.ai_status_var.set('正在获取接口返回的模型列表...' if action == 'models' else '正在实际调用所选模型...')
+        self.ai_status_var.set(
+            '正在获取接口返回的模型列表...' if action == 'models'
+            else '正在调用所选模型进行一次已确认的简短测试...')
 
         def finish(result, error):
             self._ai_api_busy = False
             self.ai_models_btn.config(state=tk.NORMAL)
             self.ai_test_btn.config(state=tk.NORMAL)
-            if (url, key) != (self.ai_url_var.get().strip(), self.ai_key_var.get().strip()) or (action == 'test' and model != self.ai_model_var.get().strip()):
+            if ((url, key) != (self.ai_url_var.get().strip(), self.ai_key_var.get().strip())
+                    or (action == 'test' and model != self.ai_model_var.get().strip())):
                 self.ai_status_var.set('配置已修改，已忽略旧检测结果，请重新检测。')
                 return
             if error:
@@ -3512,17 +3606,20 @@ class MonitorGUI:
                 self.ai_model_var.set(model if model in result else result[0])
                 self.ai_status_var.set(f'已获取 {len(result)} 个模型，请选择后测试可用性。')
             else:
-                self.ai_status_var.set('测试通过：所选模型已返回有效文本，URL 和 Key 可用。')
+                self.ai_status_var.set(result['message'])
 
         def worker():
             try:
-                result = list_models(url, key) if action == 'models' else test_model(url, key, model)
+                result = (
+                    self.application.list_ai_models(module_config, consent=True) if action == 'models'
+                    else self.application.test_ai_model(module_config, consent=True)
+                )
                 error = None
             except ApiError as exc:
                 result, error = None, str(exc)
             except Exception:
                 result, error = None, '检测失败，服务响应异常；请核对地址和接口兼容性。'
-            self.root.after(0, lambda:finish(result, error))
+            self._post_to_ui(finish, result, error)
         threading.Thread(target=worker, daemon=True).start()
 
     def _validate_input(self) -> bool:
@@ -3566,7 +3663,9 @@ class MonitorGUI:
         return True
     
     def _capture_run_config(self):
-        """在 UI 线程读取 Tk 变量，并冻结为 Module 运行快照。"""
+        """冻结普通 UI 设置和 Module 中实际保存的 AI 配置。"""
+        persisted_ai = copy.deepcopy(
+            self.application.load_config().get('ai', {'enable': False}))
         self.run_config = self.application.snapshot({
             'keywords': self.keywords_var.get() or self.DEFAULT_KEYWORDS,
             'exclude': self.exclude_var.get(),
@@ -3575,12 +3674,7 @@ class MonitorGUI:
             'enabled_sites': self.enabled_sites,
             'custom_sites': self.custom_sites,
             'use_selenium': self.use_selenium_var.get(),
-            'ai': {
-                'enable': self.ai_enable_var.get(),
-                'base_url': self.ai_url_var.get().strip(),
-                'api_key': self.ai_key_var.get().strip(),
-                'model': self.ai_model_var.get().strip(),
-            },
+            'ai': persisted_ai,
             'contacts': self.contacts,
             'email_enabled': self.email_enabled.get(),
             'sms_enabled': self.sms_enabled.get(),

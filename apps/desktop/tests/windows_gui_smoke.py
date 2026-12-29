@@ -1,4 +1,4 @@
-"""Issue #6/#7 的真实 Tk GUI 冒烟；保留 #2/#3/#4/#5 全流程、更新弹窗和凭据保存。
+"""Issue #9 的真实 Tk GUI 冒烟；保留 #2–#7 全流程并验证 AI 透明配置。
 
 默认模式只在 Windows 10/11 上运行，并要求系统实际 DPI 与 --scale 一致。
 --functional-only 仅用于其他桌面环境调试，永远不会把结果记为 Windows 验收。
@@ -18,6 +18,7 @@ import time
 import traceback
 from datetime import datetime, timezone
 from pathlib import Path
+from unittest.mock import patch
 
 from apps.desktop.bidmonitor_desktop.application import DesktopApplication
 from apps.desktop.bidmonitor_desktop.storage.storage import BidInfo
@@ -27,6 +28,8 @@ from apps.desktop.bidmonitor_desktop.updates import InvalidReleaseResponse, Upda
 SOURCE_NAME = "确定性 UI 来源"
 SOURCE_URL = "https://example.test/notices"
 NOTICE_TITLES = ("无人机巡检服务采购公告", "无人机设备采购公告")
+AI_ENDPOINT = "https://user-ai.example.test/v1/chat/completions"
+AI_CRITERIA = "只保留无人机巡检服务；排除单纯设备采购。"
 UPDATE_URL = "https://github.com/wangyongjing0128/BidMonitor-AI/releases/tag/v1.8.1"
 UPDATE_NOTES = (
     "桌面版 1.8.1 更新说明\n"
@@ -122,6 +125,27 @@ class ControlledCrawler:
         )
 
 
+class ControlledAIResponse:
+    status_code = 200
+
+    def json(self):
+        return {"choices": [{"message": {"content": "OK"}}]}
+
+
+class ControlledAI:
+    """Deterministic AI Adapter; no request can reach a real or paid endpoint."""
+
+    def __init__(self):
+        self.requests = []
+
+    def request(self, method, url, headers, payload, timeout):
+        self.requests.append({
+            "method": method, "url": url, "headers": headers,
+            "payload": payload, "timeout": timeout,
+        })
+        return ControlledAIResponse()
+
+
 class SmokeCredentialStore:
     """Process-local test Adapter; never touches Windows or developer credentials."""
 
@@ -182,7 +206,7 @@ class ControlledUpdates:
 
 
 class GuiSmoke:
-    def __init__(self, root, view, application, crawler, notifications, updates, args, evidence):
+    def __init__(self, root, view, application, crawler, notifications, updates, ai, args, evidence):
         import tkinter as tk
         from tkinter import ttk
 
@@ -194,6 +218,7 @@ class GuiSmoke:
         self.crawler = crawler
         self.notifications = notifications
         self.updates = updates
+        self.ai = ai
         self.args = args
         self.evidence = evidence
         self.finished = False
@@ -481,22 +506,104 @@ class GuiSmoke:
                    if isinstance(widget, self.ttk.Entry)
                    and str(widget.cget("textvariable")) == str(self.view.ai_key_var)]
         assert len(entries) == 1
+        self.view.ai_url_var.set(AI_ENDPOINT)
         entries[0].delete(0, self.tk.END)
         entries[0].insert(0, secret)
+        self.view.ai_model_combo.config(values=["deterministic-model"])
+        self.view.ai_model_var.set("deterministic-model")
+        self.view.ai_prompt_text.delete("1.0", self.tk.END)
+        self.view.ai_prompt_text.insert("1.0", AI_CRITERIA)
+        assert not self.view.ai_enable_var.get()
         save_button = self.button("保存 AI 配置")
-        self.reveal(save_button)
         self.activate(save_button)
+        loaded = self.application.load_config()
+        assert loaded["ai"]["api_key"] == secret
+        assert loaded["ai"]["prompt"] == AI_CRITERIA
+        assert not loaded["ai"]["enable"]
         assert secret not in self.application.config_file.read_text(encoding="utf-8")
-        assert self.application.load_config()["ai"]["api_key"] == secret
         derived = "ci-derived-signature-not-a-real-credential"
         self.view.log(f"Authorization: Bearer {secret}")
         logging.getLogger("credential-smoke").error(f"Signature={derived}")
         log_text = self.application.log_file.read_text(encoding="utf-8")
         assert secret not in log_text
         assert derived not in log_text
-        self.checkpoint("GUI 新 AI Key 经 Module 进入隔离凭据 Adapter，日志保持遮蔽")
-        self.capture("credential-saved")
+        self.checkpoint("GUI 筛选标准与 AI Key 经 Module 分别保存，日志保持遮蔽")
+        self.reveal(self.view.ai_prompt_text)
+        self.root.update()
+        self.capture("ai-criteria-visible", self.view.ai_prompt_text)
+        self.schedule(self.open_model_test_confirmation, 150)
+
+    def open_model_test_confirmation(self):
+        self.schedule(self.verify_model_test_confirmation, 100)
+        self.activate(self.button("测试可用性"))
+        self.wait_until(
+            lambda: (not self.view._ai_api_busy and
+                     "正式 AI 筛选启用状态未改变" in self.view.ai_status_var.get()),
+            self.verify_model_test_finished, "模型简短测试完成且正式筛选未启用")
+
+    def verify_model_test_confirmation(self):
+        dialog = find_toplevel(self.root, "模型简短请求与费用确认")
+        content = "\n".join(
+            widget.get("1.0", self.tk.END) for widget in walk_widgets(dialog)
+            if isinstance(widget, self.tk.Text))
+        for expected in (AI_ENDPOINT, "简短请求", "Reply with OK only.",
+                         "费用", "不会自动启用"):
+            assert expected in content
+        self.reveal(self.button("确认并发送简短测试", dialog))
+        self.capture("ai-model-test-disclosure", dialog)
+        self.activate(self.button("确认并发送简短测试", dialog))
+
+    def verify_model_test_finished(self):
+        assert len(self.ai.requests) == 1
+        request = self.ai.requests[0]
+        assert request["url"] == AI_ENDPOINT
+        assert request["payload"] == {
+            "model": "deterministic-model",
+            "messages": [{"role": "user", "content": "Reply with OK only."}],
+            "max_tokens": 64,
+        }
+        assert not self.view.ai_enable_var.get()
+        assert not self.application.load_config()["ai"]["enable"]
+        self.checkpoint("模型测试已说明费用，短请求经确定性 Adapter 且不自动启用正式筛选")
+        self.capture("ai-model-test-finished")
+        self.schedule(self.open_ai_enable_disclosure, 150)
+
+    def open_ai_enable_disclosure(self):
+        toggle = find_by_text(
+            self.root, "启用 AI 智能分析 (二次筛选)", (self.ttk.Checkbutton,))
+        self.activate(toggle)
+        assert self.view.ai_enable_var.get()
+        self.schedule(self.verify_ai_enable_disclosure, 100)
+        self.activate(self.button("保存 AI 配置"))
+        loaded = self.application.load_config()
+        assert loaded["ai"]["enable"]
+        assert loaded["ai"]["prompt"] == AI_CRITERIA
+        assert not self.application.ai_disclosure()["confirmation_required"]
+        assert len(self.ai.requests) == 1
+        self.checkpoint("首次启用完整展示端点、完整标题、正文前 800 字符、标准和费用责任")
+        self.reveal(self.view.ai_prompt_text)
+        self.root.update()
+        self.capture("ai-enabled-after-confirmation", self.view.ai_prompt_text)
+
+        # 后续既有采集继续以 AI 关闭运行，不制造公告外发。
+        self.view.ai_enable_var.set(False)
+        self.activate(self.button("保存 AI 配置"))
+        assert not self.application.load_config()["ai"]["enable"]
+        assert self.application.load_config()["ai"]["prompt"] == AI_CRITERIA
+        self.checkpoint("普通保存保留自定义标准；后续采集保持 AI 关闭")
         self.schedule(self.run_empty_source, 150)
+
+    def verify_ai_enable_disclosure(self):
+        dialog = find_toplevel(self.root, "AI 数据外发与费用确认")
+        content = "\n".join(
+            widget.get("1.0", self.tk.END) for widget in walk_widgets(dialog)
+            if isinstance(widget, self.tk.Text))
+        for expected in (AI_ENDPOINT, "完整标题", "正文前 800 字符",
+                         AI_CRITERIA, "费用由用户承担"):
+            assert expected in content
+        self.reveal(self.button("确认并启用 AI", dialog))
+        self.capture("ai-enable-disclosure", dialog)
+        self.activate(self.button("确认并启用 AI", dialog))
 
     def run_empty_source(self):
         self.activate(self.button("🔍 立即检索"))
@@ -751,7 +858,7 @@ def main(argv=None):
     args.evidence_dir.mkdir(parents=True, exist_ok=True)
     prepare_windows_dpi_awareness()
     evidence = {
-        "schema_version": 3, "issue": 6, "merged_issues": [2, 3, 4, 5, 6, 7],
+        "schema_version": 4, "issue": 9, "merged_issues": [2, 3, 4, 5, 6, 7, 9],
         "mode": "functional_only" if args.functional_only else "windows_gui_acceptance",
         "status": "running", "windows_acceptance": "not_run",
         "requested_scale_percent": args.scale, "platform": platform.platform(),
@@ -762,7 +869,7 @@ def main(argv=None):
             "notifications": "none; in-memory no-network Adapter",
             "updates": "none; four deterministic results and in-memory page opener",
             "credentials": "process-local isolated Adapter only; no OS/private credential reads",
-            "ai": False,
+            "ai": "deterministic Adapter only; no real model endpoint",
         },
     }
     evidence_path = args.evidence_dir / f"gui-smoke-{args.scale}.json"
@@ -774,6 +881,7 @@ def main(argv=None):
         crawler = ControlledCrawler()
         notifications = NoNetworkNotifications()
         updates = ControlledUpdates()
+        ai = ControlledAI()
         credentials = SmokeCredentialStore()
         factory_calls = []
 
@@ -786,16 +894,20 @@ def main(argv=None):
         application = DesktopApplication(
             home=Path(directory), crawler_factory=crawler_factory,
             notification_factory=notifications, update_adapter=updates,
-            credential_store=credentials,
+            credential_store=credentials, ai_adapter=ai,
         )
         application.save_config(initial_config())
         from apps.desktop.bidmonitor_desktop.gui import MonitorGUI
         view = MonitorGUI(application=application)
         smoke = GuiSmoke(
-            view.root, view, application, crawler, notifications, updates, args, evidence)
+            view.root, view, application, crawler, notifications, updates, ai, args, evidence)
         try:
             smoke.schedule(smoke.start, 100)
-            view.root.mainloop()
+            def real_request_forbidden(*request_args, **request_kwargs):
+                raise AssertionError("Windows GUI 冒烟禁止真实网络请求")
+            with patch("requests.request", side_effect=real_request_forbidden), \
+                    patch("requests.post", side_effect=real_request_forbidden):
+                view.root.mainloop()
             exit_code = getattr(smoke, "exit_code", 1)
         except Exception as error:
             evidence["status"] = "failed"

@@ -1,12 +1,14 @@
 import json
 import logging
-from .ai_api import endpoints, uses_messages
+from .ai_api import RequestsAIAdapter, chat_endpoint, uses_messages
+from .ai_config import ai_disclosure
 from .redaction import redact_text
 
 class AIGuard:
-    def __init__(self, config=None, log_callback=None):
+    def __init__(self, config=None, log_callback=None, adapter=None):
         self.logger = logging.getLogger("AIGuard")
         self.log_callback = log_callback  # GUI日志回调
+        self.adapter = adapter if adapter is not None else RequestsAIAdapter()
         self.update_config(config)
 
     def log(self, message):
@@ -17,15 +19,15 @@ class AIGuard:
         self.logger.info(message)
 
     def update_config(self, config):
-        if not config:
-            self.enabled = False
-            return
-            
-        self.api_key = config.get('api_key', '')
-        self.base_url = config.get('base_url', 'https://cc.honoursoft.cn/').rstrip('/')
-        self.model = config.get('model', 'claude-sonnet-4-5-20250929-thinking')
-        self.enabled = config.get('enable', False)
-        self.custom_prompt = config.get('prompt', '')
+        config = config or {}
+        self.api_key = str(config.get('api_key', '') or '')
+        # No provider, model or endpoint defaults: only explicit user configuration is valid.
+        self.base_url = str(config.get('base_url', '') or '').strip()
+        self.model = str(config.get('model', '') or '').strip()
+        self.enabled = config.get('enable', False) is True
+        prompt = config.get('prompt', '')
+        self.custom_prompt = prompt if isinstance(prompt, str) else ''
+        self.confirmed = not ai_disclosure({'ai': config})['confirmation_required']
 
     def check_relevance(self, title, content="", raise_on_error=False, stop_event=None):
         """
@@ -40,29 +42,18 @@ class AIGuard:
                 raise ValueError("AI未配置Key")
             return None, "待复核：AI未配置Key"
 
+        if not self.confirmed:
+            if raise_on_error:
+                raise ValueError("AI端点和筛选标准尚未经用户明确确认")
+            return None, "待复核：AI端点和筛选标准尚未确认"
+
         self.log(f"🤖 [AI分析] 开始分析: {title[:40]}...")
 
-        system_prompt = (
-            "你是一个专业的招投标项目筛选专家。我们公司是做【光伏巡检无人机】和【风电巡检无人机】的，"
-            "产品主要用于光伏发电板巡检（含红外热斑检测）和风力发电设施巡检（含叶片检测）。\n\n"
-            "请判断该项目是否适合我们公司投标。\n\n"
-            "【符合条件】：\n"
-            "- 光伏电站/光伏发电项目的无人机巡检服务采购\n"
-            "- 风电场/风力发电项目的无人机巡检服务采购\n"
-            "- 光伏组件红外检测、热斑检测服务\n"
-            "- 风机叶片无人机检测服务\n"
-            "- 新能源电站无人机运维服务\n\n"
-            "【排除条件】：\n"
-            "- 单纯采购无人机设备（非服务）\n"
-            "- 测绘、航拍、农业植保、消防等其他领域无人机\n"
-            "- 光伏/风电的工程建设、设备安装（无巡检需求）\n"
-            "- 清洗、清洁、运输等非巡检服务\n"
-            "- 监理、咨询、设计类服务\n\n"
-            "返回JSON: {\"relevant\": true/false, \"reason\": \"50字以内的判断理由\"}"
-        )
-        
-        if self.custom_prompt:
-            system_prompt = self.custom_prompt
+        system_prompt = self.custom_prompt
+        if not system_prompt.strip():
+            if raise_on_error:
+                raise ValueError("AI筛选标准为空或未显式展示")
+            return None, "待复核：AI筛选标准为空或未确认"
 
         user_content = f"项目标题: {title}\n项目内容: {content[:800]}"
 
@@ -93,9 +84,9 @@ class AIGuard:
                 "max_tokens": 300
             }
 
-        # 直接使用用户提供的URL，不添加任何后缀
+        # 只使用用户填写的完整端点，不添加后缀或尝试其他地址。
         try:
-            urls = endpoints(self.base_url, 'messages' if is_claude_native else 'chat/completions')
+            url = chat_endpoint(self.base_url)
         except ValueError:
             if raise_on_error:
                 raise
@@ -123,11 +114,9 @@ class AIGuard:
                     return None, "待复核：任务已停止"
                 try:
                     self.log(f"⏳ [AI分析] 正在等待AI响应...")
-                    for index, url in enumerate(urls):
-                        resp = requests.post(url, headers=headers, json=payload, timeout=(10, 45), allow_redirects=False)
-                        if resp.status_code not in (404, 405) or index + 1 == len(urls):
-                            break
-                    
+                    resp = self.adapter.request(
+                        'POST', url, headers=headers, payload=payload, timeout=(10, 45))
+
                     if resp.status_code != 200:
                         self.log(f"❌ [AI分析] API返回错误: HTTP {resp.status_code}")
                         raise Exception(f"HTTP {resp.status_code}：请检查模型权限、额度和 API 地址")
