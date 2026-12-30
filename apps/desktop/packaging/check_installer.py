@@ -4,6 +4,7 @@ import ctypes
 import getpass
 import hashlib
 import json
+import ntpath
 import os
 import re
 import subprocess
@@ -525,10 +526,17 @@ def run_standard_user_acceptance(args, evidence):
     result["orchestrator_exit_code"] = completed.returncode
     result["orchestrator_output"] = "omitted_to_protect_credentials_and_environment"
     evidence["scenarios"]["standard_user"] = result
+    native = result.get("native_result", {})
+    expected_home = ntpath.join(native.get("local_app_data", ""), "BidMonitor", "Desktop")
     if (completed.returncode != 0 or result.get("status") != "passed"
-            or result.get("native_result", {}).get("is_administrator") is not False
+            or result.get("user_created") is not True
             or result.get("user_deleted") is not True
-            or result.get("owned_data_removed") is not True):
+            or result.get("owned_data_removed") is not True
+            or result.get("child_exit_code") != 0
+            or native.get("is_administrator") is not False
+            or native.get("current_user_registry") is not True
+            or native.get("data_home") != expected_home
+            or native.get("build_info", {}).get("display_version") != evidence["version"]):
         raise AcceptanceError(
             f"一次性标准用户原生验收未通过或被安全策略阻止：{result.get('status')}")
 

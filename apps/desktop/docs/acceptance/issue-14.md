@@ -2,7 +2,7 @@
 
 验证日期：2026-12-29；2026-12-30 追加首次云端失败及修复。分支 `issue/14-per-user-installer`，基线 `aa224b6cd152e44923dad539a034204d0883ae83`（已集成 #2–#9/#13）。本子分支只提交本地实现，并按主代理明确要求合并 integration 修复；不推送、不关闭 Issue，也不创建正式 Release。
 
-**当前结论：最新 run 52661139415 的 17 个真实进程及既有完整场景均成功，但证据仍正确保留跨版本/标准用户边界。当前 HEAD 已新增真实旧版升级和一次性标准用户原生场景，二者尚未云端执行；`full_issue_14_acceptance` 只有它们与全部既有场景实际成功才会变为 `passed`。**
+**当前结论：run 52664374157 已真实通过 1.7.9-dev → 1.8.0-dev 跨版本升级、备份、历史和清理；标准用户仍失败，用户已创建/删除但子进程 exit 1、拥有数据未清理且发生 CimException。当前 HEAD 修复隔离 ACL、阶段诊断和 profile 清理，但尚未云端复验，完整验收仍不是 `passed`。**
 
 ## 2026-12-30 首次云端失败与修复
 
@@ -125,6 +125,26 @@ workflow 必须分别成功构建当前安装器和 `previous-delivery` 中的�
 `overall_acceptance_status()` 现在要求既有八类场景、错误确认、跨版本升级和标准用户全部 `status=passed` 才返回 `passed`。缺少任何一项、标准用户被策略阻止或跨版本任一步失败都会保留未通过状态。
 
 本轮桌面全套 **216 tests，OK（17.602s）**，actionlint 1.7.7 全部 workflow 无诊断，compileall/diff 通过。新增 PowerShell/标准用户/跨版本原生场景**尚未运行**，不能把本地结果写成它们已通过。
+
+## 2026-12-30 跨版本通过与标准用户隔离/清理诊断修复
+
+Run [52664374157](https://github.com/wangyongjing0128/BidMonitor-AI/actions/runs/52664374157) 有 26 个主记录进程。**真实跨版本升级已通过**：旧 exe 报告 `1.7.9-dev`，当前 exe 报告 `1.8.0-dev`，自动备份创建并验证、历史保留、注册卸载器及清理全部成功。原始证据保存为 `evidence/issue-14-native-52664374157.json`。
+
+标准用户部分仍真实失败：`user_created=true`、`user_deleted=true`，但 `owned_data_removed=false`、child exit 1、cleanup 为 CimException。旧父层只记录“child exited 1”，且清理异常中断了后续日志复制/目录删除，无法知道子进程实际失败在 profile、安装器读取、目录写入还是注册读回。独立失败记录另存为 `evidence/issue-14-standard-user-52664374157.json`。
+
+### 隔离与诊断修正
+
+- 一次性工作目录从 `D:\a\...\dist\evidence` 移到唯一 `%ProgramData%\BidMonitorCI-<GUID>`，不再给测试用户任何 runner 工作区/私人目录授权。目录关闭继承，仅显式授予 SYSTEM、Administrators 和该一次性用户完整控制；安装器复制到该目录后才运行。
+- 子进程按 `profile_resolve`、`profile_initialize`、`installer_read`、`program_write`、`native_install`、`install_stability`、`data_paths`、`build_info`、`identity_non_admin`、`hkcu_readback` 推进。profile/LOCALAPPDATA 和 `/DIR` 都先做真实写入探针，安装器先做真实读取探针。
+- 失败证据只写 `failure_stage`、`.NET child_error_type` 和 sanitized 父阶段/类型；原始异常文本、密码和 runner 环境输出均省略。父层不再只有“child exit 1”。
+
+### Profile 与拥有数据清理修正
+
+- Win32_UserProfile 只枚举一次，不再删除后重复 CIM 查询；CIM provider 异常记录为 sanitized cleanup warning，并继续使用已枚举的 LocalPath/唯一预期测试 profile 做受限文件清理。
+- 只允许删除叶目录名等于本次唯一用户名的 profile 路径；工作目录、profile、用户删除和进程停止分别执行，单个 provider 错误不再中断其他清理。
+- `owned_data_removed` 仅由真实目录消失计算；任何实际清理错误、`blocked/failed`、非管理员 token、HKCU/路径/版本不匹配都阻止通过。
+
+本轮桌面全套 **217 tests，OK（15.414s）**；actionlint 1.7.7 全部 workflow 无诊断。新的标准用户场景尚未在新 HEAD 运行，因此不能宣称标准用户或整票已通过。跨版本场景的真实通过结论则来自上述 run，不受本地测试替代。
 
 ## 验收项逐项证据
 

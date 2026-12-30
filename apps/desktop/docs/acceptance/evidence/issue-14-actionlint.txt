@@ -62,3 +62,12 @@ Added controlled real 1.7.9-dev installer to current-version upgrade and disposa
 Full acceptance now requires both new scenarios plus every existing scenario; blocked policy is recorded and fails.
 Tests: 216 desktop tests OK (17.602s); actionlint all workflows exit 0, no diagnostics; compileall/diff checks passed.
 Boundary: new standard-user and cross-version native scenarios have not run locally or on the new HEAD.
+
+2026-12-30 standard-user staged diagnosis and cleanup fix after run 52664374157:
+Cross-version 1.7.9-dev -> 1.8.0-dev actually passed with backup/history/cleanup.
+Standard user failed: created/deleted=true, owned_data_removed=false, child exit 1, CimException.
+Fix: unique ProgramData directory with only SYSTEM/Administrators/disposable-user ACL; no D:\a grants.
+Added non-secret stage codes and sanitized error types; raw errors/environment/password omitted.
+Profile cleanup uses one CIM enumeration only plus scoped path verification, not repeated post-delete CIM queries.
+Tests: 217 desktop tests OK (15.414s); actionlint all workflows exit 0, no diagnostics.
+Boundary: standard-user native fix has not run on the new HEAD; full acceptance remains not passed.

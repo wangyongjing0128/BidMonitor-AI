@@ -148,5 +148,17 @@ class InstallerWorkflowTest(unittest.TestCase):
         self.assertIn("standard-user.json", upload["with"]["path"])
 
 
+    def test_standard_user_has_stage_codes_scoped_acl_and_single_cim_enumeration(self):
+        script = (ROOT / "apps/desktop/packaging/standard_user_acceptance.ps1").read_text(encoding="utf-8")
+        for required in (
+                "ProgramData", "/inheritance:r", "profile_resolve", "profile_initialize",
+                "installer_read", "program_write", "native_install", "data_paths",
+                "failure_stage", "child_error_type", "cleanup_errors"):
+            self.assertIn(required, script)
+        self.assertEqual(1, script.count("Get-CimInstance Win32_UserProfile"))
+        self.assertNotIn("$remainingProfile =", script)
+        self.assertNotIn("$state.error = $message", script)
+
+
 if __name__ == "__main__":
     unittest.main()
