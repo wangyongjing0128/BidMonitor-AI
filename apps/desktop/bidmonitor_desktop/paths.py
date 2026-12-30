@@ -3,6 +3,7 @@ import hashlib
 import json
 import os
 import sys
+import zipfile
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Optional
@@ -142,14 +143,24 @@ def completed_legacy_migration(home, legacy_home) -> bool:
         }
         if (backup.parent != home / "backups" / "upgrades"
                 or config not in allowed_configs or database != home / "data" / "bids.db"
-                or not backup.is_file() or not config.is_file() or not database.is_file()):
+                or not backup.is_file()):
+            return False
+        from .data_protection import (
+            CONFIG_MEMBER, DATABASE_MEMBER, archived_backup_members,
+        )
+
+        members = archived_backup_members(backup)
+        # Partial upgrade backups restore only the members they actually archived.
+        if ((CONFIG_MEMBER not in members and DATABASE_MEMBER not in members)
+                or (CONFIG_MEMBER in members and not config.is_file())
+                or (DATABASE_MEMBER in members and not database.is_file())):
             return False
         digest = hashlib.sha256()
         with backup.open("rb") as stream:
             for block in iter(lambda: stream.read(1024 * 1024), b""):
                 digest.update(block)
         return digest.hexdigest() == value["backup_sha256"]
-    except (OSError, ValueError, TypeError, AttributeError):
+    except (OSError, ValueError, TypeError, AttributeError, zipfile.BadZipFile):
         return False
 
 

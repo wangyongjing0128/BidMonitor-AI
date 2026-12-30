@@ -13,6 +13,9 @@ from apps.desktop.bidmonitor_desktop.application import DesktopApplication
 from apps.desktop.tests.test_application import StaticCrawler
 from apps.desktop.tests.test_credentials import IsolatedCredentialStore
 from apps.desktop.tests.test_lifecycle import FakeAutoStart
+from apps.desktop.tests.test_notification_channels import (
+    prepare_mismatched_restore_with_verified_email_setup,
+)
 from apps.desktop.tests.test_notification_ledger import DeterministicNotificationAdapter
 
 
@@ -225,6 +228,25 @@ class GuiNotificationTest(unittest.TestCase):
         self.assertEqual({
             "email": True, "sms": True, "wechat": True, "voice": True,
         }, self.switches(legacy_view))
+
+    def test_restored_other_target_config_is_not_shown_as_verified_channel(self):
+        adapter = DeterministicNotificationAdapter([True])
+        application = self.application(self.home / "evidence-gui", notification_adapter=adapter)
+        backup_b, email_cfg_a = prepare_mismatched_restore_with_verified_email_setup(application)
+        self.assertEqual(
+            "verified",
+            application.test_notification("email", email_cfg_a, consent=True)["verification_state"])
+
+        before_view = self.view(application)
+        self.assertIn("邮件：已验证", before_view.notification_channel_status_var.get())
+        before_view.root.destroy()
+
+        application.restore_backup(backup_b, confirmed=True)
+        after_view = self.view(application)
+
+        text = after_view.notification_channel_status_var.get()
+        self.assertIn("邮件：未验证", text)
+        self.assertNotIn("邮件：已验证", text)
 
 
     def test_email_dialog_uses_module_for_explicit_test_send(self):

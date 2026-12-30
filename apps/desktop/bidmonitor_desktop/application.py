@@ -6,7 +6,7 @@ import os
 import sqlite3
 import tempfile
 import threading
-from contextlib import closing
+from contextlib import closing, contextmanager
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -111,6 +111,8 @@ class DesktopApplication:
         self._autostart_adapter = autostart_adapter or AutoStart
         self._operation_lock = operation_lock or DesktopOperationLock()
         self._state_lock = threading.Lock()
+        self._evidence_epoch = 0
+        self._active_channel_tests = 0
         self._stop_event = threading.Event()
         self._running = False
         self._monitoring = False
@@ -388,23 +390,27 @@ class DesktopApplication:
             json.dumps(safe, ensure_ascii=False, indent=2), encoding="utf-8")
         return destination
 
-    def _create_backup(self, destination, allow_missing_credentials=False):
-        if not self.config_file.is_file():
+    def _create_backup(self, destination, allow_missing_credentials=False,
+                       allow_partial=False):
+        has_config = self.config_file.is_file()
+        if not allow_partial and not has_config:
             raise BackupError("普通配置文件不存在；为避免发布空配置备份，未创建备份")
+        configuration = None
         credentials_available = True
-        try:
-            configuration = self.load_config()
-        except CredentialStoreError:
-            if not allow_missing_credentials:
-                raise
-            # The archive format never imports references or plaintext secrets. A missing OS
-            # credential therefore cannot block a secret-free upgrade safety backup.
-            configuration = self._load_raw_config()
-            credentials_available = False
-        if not isinstance(configuration, dict) or not configuration:
-            raise BackupError("普通配置为空或格式无效；为避免发布空配置备份，未创建备份")
+        if has_config:
+            try:
+                configuration = self.load_config()
+            except CredentialStoreError:
+                if not allow_missing_credentials:
+                    raise
+                # The archive format never imports references or plaintext secrets. A missing OS
+                # credential therefore cannot block a secret-free upgrade safety backup.
+                configuration = self._load_raw_config()
+                credentials_available = False
+            if not isinstance(configuration, dict) or (not configuration and not allow_partial):
+                raise BackupError("普通配置为空或格式无效；为避免发布空配置备份，未创建备份")
         secrets = set(self._known_secrets)
-        secrets.update(value for _key, value in iter_secret_values(configuration))
+        secrets.update(value for _key, value in iter_secret_values(configuration or {}))
         verified = create_backup_archive(
             configuration,
             self.database_file,
@@ -413,6 +419,7 @@ class DesktopApplication:
             application_version=self.version_info()["display_version"],
             secrets=secrets,
             database_read_only=self._database_read_only,
+            allow_partial=allow_partial,
         )
         return verified, credentials_available
 
@@ -483,58 +490,66 @@ class DesktopApplication:
         else:
             raise BackupError("无法分配唯一的升级备份文件名；程序和数据未改动")
         verified, credentials_available = self._create_backup(
-            destination, allow_missing_credentials=True)
+            destination, allow_missing_credentials=True, allow_partial=True)
         migration = "not_required"
         restart_required = False
         reauthorization_required = False
-        message = "升级前普通配置和数据库备份已创建并验证。"
+        has_config_backup = verified.get("configuration") is not None
+        has_database_backup = verified.get("database") is not None
+        if has_config_backup and has_database_backup:
+            message = "升级前普通配置和数据库备份已创建并验证。"
+        elif has_config_backup:
+            message = "升级前普通配置备份已创建并验证（当前无数据库）。"
+        else:
+            message = "升级前数据库备份已创建并验证（当前无普通配置）。"
         if self._migration_required:
             target_config = self.home / paths.config_relative_path(
                 "yaml" if self._yaml_config else "json")
-            restore_backup_archive(
-                destination,
-                config_file=target_config,
-                database_file=self.home / "data" / "bids.db",
-                data_home=self.home,
-                yaml_config=self._yaml_config,
-                secrets=self._known_secrets,
-            )
-            receipt = self.home / "legacy-migration.json"
-            target_database = self.home / "data" / "bids.db"
-            try:
-                self._atomic_write_text(receipt, json.dumps({
-                    "format": "bidmonitor-desktop-legacy-migration",
-                    "format_version": 1,
-                    "legacy_home": str(self._legacy_home.resolve()),
-                    "config_file": str(target_config.resolve()),
-                    "database_file": str(target_database.resolve()),
-                    "backup_file": str(destination.resolve()),
-                    "backup_sha256": hashlib.sha256(destination.read_bytes()).hexdigest(),
-                    "contains_credentials": False,
-                }, ensure_ascii=False, indent=2) + "\n")
-            except Exception as error:
-                withdrawal_failed_paths = []
-                for created in (target_config, target_database):
-                    try:
-                        created.unlink(missing_ok=True)
-                    except OSError:
-                        withdrawal_failed_paths.append(str(created))
-                for suffix in ("-wal", "-shm"):
-                    sidecar = target_database.with_name(target_database.name + suffix)
-                    try:
-                        sidecar.unlink(missing_ok=True)
-                    except OSError:
-                        withdrawal_failed_paths.append(str(sidecar))
-                if withdrawal_failed_paths:
-                    raise BackupRecoveryError(
-                        f"迁移回执发布失败且目标撤回不完整"
-                        f"（回执异常：{type(error).__name__}）；"
-                        f"未撤回目标文件：{'、'.join(withdrawal_failed_paths)}；"
-                        f"旧目录和已验证备份仍保留在 {self._legacy_home}、{destination}。"
-                        "请记录上述路径并排除文件占用或权限故障后重试升级，切勿手工删除旧目录。") from None
-                raise BackupError(
-                    f"迁移回执发布失败（{type(error).__name__}）；本次目标配置和数据库已撤回，"
-                    f"旧目录未改动，已验证备份保留在 {destination}") from None
+            with self._channel_evidence_retired_during():
+                restore_backup_archive(
+                    destination,
+                    config_file=target_config,
+                    database_file=self.home / "data" / "bids.db",
+                    data_home=self.home,
+                    yaml_config=self._yaml_config,
+                    secrets=self._known_secrets,
+                )
+                receipt = self.home / "legacy-migration.json"
+                target_database = self.home / "data" / "bids.db"
+                try:
+                    self._atomic_write_text(receipt, json.dumps({
+                        "format": "bidmonitor-desktop-legacy-migration",
+                        "format_version": 1,
+                        "legacy_home": str(self._legacy_home.resolve()),
+                        "config_file": str(target_config.resolve()),
+                        "database_file": str(target_database.resolve()),
+                        "backup_file": str(destination.resolve()),
+                        "backup_sha256": hashlib.sha256(destination.read_bytes()).hexdigest(),
+                        "contains_credentials": False,
+                    }, ensure_ascii=False, indent=2) + "\n")
+                except Exception as error:
+                    withdrawal_failed_paths = []
+                    for created in (target_config, target_database):
+                        try:
+                            created.unlink(missing_ok=True)
+                        except OSError:
+                            withdrawal_failed_paths.append(str(created))
+                    for suffix in ("-wal", "-shm"):
+                        sidecar = target_database.with_name(target_database.name + suffix)
+                        try:
+                            sidecar.unlink(missing_ok=True)
+                        except OSError:
+                            withdrawal_failed_paths.append(str(sidecar))
+                    if withdrawal_failed_paths:
+                        raise BackupRecoveryError(
+                            f"迁移回执发布失败且目标撤回不完整"
+                            f"（回执异常：{type(error).__name__}）；"
+                            f"未撤回目标文件：{'、'.join(withdrawal_failed_paths)}；"
+                            f"旧目录和已验证备份仍保留在 {self._legacy_home}、{destination}。"
+                            "请记录上述路径并排除文件占用或权限故障后重试升级，切勿手工删除旧目录。") from None
+                    raise BackupError(
+                        f"迁移回执发布失败（{type(error).__name__}）；本次目标配置和数据库已撤回，"
+                        f"旧目录未改动，已验证备份保留在 {destination}") from None
             migration = "migrated"
             restart_required = True
             reauthorization_required = True
@@ -546,7 +561,8 @@ class DesktopApplication:
             "restart_required": restart_required,
             "reauthorization_required": reauthorization_required,
             "backup_file": verified["backup_file"],
-            "notice_count": verified["database"]["notice_count"],
+            "notice_count": (
+                verified["database"]["notice_count"] if has_database_backup else None),
             "contains_credentials": False,
             "credentials_available": credentials_available,
             "message": message + ("" if credentials_available else
@@ -567,26 +583,87 @@ class DesktopApplication:
         self._refresh_secrets_for_backup_validation()
         return verify_backup_archive(backup_file, self._known_secrets)
 
+    @contextmanager
+    def _channel_evidence_retired_during(self):
+        """Quarantine old channel evidence across restore/migration.
+
+        - Success: live evidence path stays absent so stale claims are never shown.
+        - Complete preflight failure or complete rollback: put matching evidence back.
+        - Incomplete rollback/withdrawal (BackupRecoveryError): never put old evidence
+          back onto possibly replaced data; discard quarantine best-effort.
+        Cleanup never fails a committed restore, and retained evidence is reported.
+        """
+        evidence_file = self._notification_evidence_file
+        quarantine = None
+        if evidence_file.exists():
+            descriptor, temporary_name = tempfile.mkstemp(
+                prefix=".notification-evidence-", suffix=".retire", dir=self.home)
+            os.close(descriptor)
+            quarantine = Path(temporary_name)
+            try:
+                os.replace(evidence_file, quarantine)
+            except OSError:
+                try:
+                    quarantine.unlink(missing_ok=True)
+                except OSError:
+                    pass
+                raise BackupError(
+                    "当前渠道验证证据文件被占用，无法安全退休；未开始恢复或迁移，"
+                    "现有配置和数据库未改动") from None
+        self._evidence_epoch += 1
+        try:
+            yield
+        except Exception as error:
+            if isinstance(error, BackupRecoveryError):
+                if quarantine is not None:
+                    try:
+                        quarantine.unlink(missing_ok=True)
+                    except OSError:
+                        pass
+                raise
+            restore_note = ""
+            if quarantine is not None and quarantine.exists():
+                try:
+                    os.replace(quarantine, evidence_file)
+                except OSError:
+                    # Live evidence path stays absent -> unverified. Keep quarantine
+                    # bytes (the only copy) and tell the caller its exact location.
+                    restore_note = (
+                        f"；恢复前渠道证据未能放回，原证据保留在 {quarantine}，"
+                        "当前不展示为已验证")
+            if restore_note and isinstance(error, BackupError):
+                raise BackupError(f"{error}{restore_note}") from error
+            raise
+        else:
+            if quarantine is not None:
+                try:
+                    quarantine.unlink(missing_ok=True)
+                except OSError:
+                    pass
+
     def restore_backup(self, backup_file, confirmed=False):
         """Restore only after explicit confirmation; never import or rebind OS secrets."""
         if confirmed is not True:
             return {
                 "status": "confirmation_required",
-                "message": "恢复会替换当前普通配置和数据库。明确确认后才会验证备份并保护、替换现有数据。",
+                "message": "恢复会用备份中包含的普通配置或数据库替换对应现有数据。明确确认后才会验证备份并保护、替换现有数据。",
             }
         self._require_writable_data()
         self._refresh_secrets_for_backup_validation()
         with self._state_lock:
             if self._running or self._monitoring or self._single_pending is not None:
                 raise RuntimeError("请先停止采集或监控，再恢复备份")
-            return restore_backup_archive(
-                backup_file,
-                config_file=self.config_file,
-                database_file=self.database_file,
-                data_home=self.home,
-                yaml_config=self._yaml_config,
-                secrets=self._known_secrets,
-            )
+            if self._active_channel_tests > 0:
+                raise RuntimeError("请先等待渠道验证结束，再恢复备份")
+            with self._channel_evidence_retired_during():
+                return restore_backup_archive(
+                    backup_file,
+                    config_file=self.config_file,
+                    database_file=self.database_file,
+                    data_home=self.home,
+                    yaml_config=self._yaml_config,
+                    secrets=self._known_secrets,
+                )
 
     def delete_all_data(self, confirmation=None):
         """Delete the selected desktop home only after its independent exact phrase."""
@@ -898,7 +975,9 @@ class DesktopApplication:
         if notification_config_changed(current_effective, effective):
             # Never leave a verified claim attached to a changed request or recipient.
             # If a later save step fails, losing evidence is safer than retaining a stale claim.
-            self._notification_evidence_file.unlink(missing_ok=True)
+            with self._state_lock:
+                self._evidence_epoch += 1
+                self._notification_evidence_file.unlink(missing_ok=True)
         self._save_with_credentials(ordinary, secret_values, previous_refs)
         self._known_secrets.update(secret_values.values())
         # Return the effective form of what was actually persisted, not the pre-redaction input.
@@ -1472,6 +1551,8 @@ class DesktopApplication:
         try:
             with self._state_lock:
                 begin_verification(self._notification_evidence_file, channel_id)
+                epoch = self._evidence_epoch
+                self._active_channel_tests += 1
         except (OSError, TypeError, ValueError):
             return {
                 "ok": False, "status": "evidence_unavailable", "status_label": "证据不可写",
@@ -1480,58 +1561,72 @@ class DesktopApplication:
                 "verified_at": None,
                 "message": "数据目录或验证证据不可写；未创建第三方请求。请先修复数据目录。",
             }
-        if error:
-            with self._state_lock:
-                record_evidence(
-                    self._notification_evidence_file, channel_id,
-                    {"status": "failed"}, self._clock())
-            return {
-                "ok": False, "status": "invalid_configuration", "status_label": "配置无效",
-                "channel": channel_id, "message": error,
-                "verification_state": "failed", "release_state": "unverified",
-                "verified_at": None,
-            }
-        if self._notification_adapter is None:
-            notifications = self._notification_factory(None, None)
-        else:
-            notifications = self._notification_factory(
-                None, None, adapter=self._notification_adapter)
-        result = notifications.send_test(channel, config, recipient)
         try:
-            with self._state_lock:
-                record_evidence(
-                    self._notification_evidence_file, channel_id, result, self._clock())
-        except (OSError, TypeError, ValueError):
+            if error:
+                with self._state_lock:
+                    if epoch == self._evidence_epoch:
+                        record_evidence(
+                            self._notification_evidence_file, channel_id,
+                            {"status": "failed"}, self._clock())
+                return {
+                    "ok": False, "status": "invalid_configuration", "status_label": "配置无效",
+                    "channel": channel_id, "message": error,
+                    "verification_state": "failed", "release_state": "unverified",
+                    "verified_at": None,
+                }
+            if self._notification_adapter is None:
+                notifications = self._notification_factory(None, None)
+            else:
+                notifications = self._notification_factory(
+                    None, None, adapter=self._notification_adapter)
+            result = notifications.send_test(channel, config, recipient)
+            stale_evidence = False
+            try:
+                with self._state_lock:
+                    if epoch != self._evidence_epoch:
+                        stale_evidence = True
+                        raise OSError("verification evidence epoch retired")
+                    record_evidence(
+                        self._notification_evidence_file, channel_id, result, self._clock())
+            except (OSError, TypeError, ValueError):
+                result.pop("provider_request_id", None)
+                detail = (
+                    "验证期间配置或备份已变更/恢复，本次证据未保存，不得记为已验证"
+                    if stale_evidence else "验证证据保存失败，本次不得记为已验证")
+                summary = (
+                    "渠道请求已结束，但因配置或恢复变更未保存验证证据。"
+                    if stale_evidence else "渠道请求已结束，但本次验证证据未能保存。")
+                result.update({
+                    "ok": False,
+                    "status_label": "证据保存失败",
+                    "channel": channel_id,
+                    "verification_state": "evidence_error",
+                    "verified_at": None,
+                    "release_state": "unverified",
+                    "evidence": {
+                        "status": "not_run",
+                        "summary": summary,
+                    },
+                    "message": (
+                        result["message"] + f" {detail}；请求已经发出，"
+                        "请不要直接重复可能收费的重试，先检查数据目录。"
+                    ),
+                })
+                return result
             result.pop("provider_request_id", None)
+            record = next(item for item in self.notification_channels()["channels"]
+                          if item["channel"] == channel_id)
             result.update({
-                "ok": False,
-                "status_label": "证据保存失败",
                 "channel": channel_id,
-                "verification_state": "evidence_error",
-                "verified_at": None,
-                "release_state": "unverified",
-                "evidence": {
-                    "status": "not_run",
-                    "summary": "渠道请求已结束，但本次验证证据未能保存。",
-                },
-                "message": (
-                    result["message"]
-                    + " 验证证据保存失败，本次不得记为已验证；请求已经发出，"
-                      "请不要直接重复可能收费的重试，先检查数据目录。"
-                ),
+                "verification_state": record["verification_state"],
+                "verified_at": record["verified_at"],
+                "release_state": record["release_state"],
+                "evidence": record["evidence"],
             })
             return result
-        result.pop("provider_request_id", None)
-        record = next(item for item in self.notification_channels()["channels"]
-                      if item["channel"] == channel_id)
-        result.update({
-            "channel": channel_id,
-            "verification_state": record["verification_state"],
-            "verified_at": record["verified_at"],
-            "release_state": record["release_state"],
-            "evidence": record["evidence"],
-        })
-        return result
+        finally:
+            with self._state_lock:
+                self._active_channel_tests -= 1
 
 
     def ai_review_status(self):
@@ -1722,10 +1817,13 @@ class DesktopApplication:
                 finished_callback()
 
     def start_monitoring(self, snapshot, progress_callback=None, log_callback=None,
-                         result_callback=None, finished_callback=None):
+                         result_callback=None, finished_callback=None,
+                         interval_minutes=None, run_immediately=True):
         """启动持续监控；等待下一轮期间仍保持可查询、可停止的运行状态。"""
         if not isinstance(snapshot, RunSnapshot):
             raise TypeError("start_monitoring 需要 snapshot() 创建的运行配置快照")
+        interval_seconds = max(1, int(
+            snapshot.interval if interval_minutes is None else interval_minutes)) * 60
         with self._state_lock:
             if self._monitoring or self._running or self._single_pending is not None:
                 raise RuntimeError("已有采集或监控任务正在运行")
@@ -1736,7 +1834,8 @@ class DesktopApplication:
             worker = threading.Thread(
                 target=self._monitoring_loop,
                 args=(snapshot, stop_event, progress_callback, log_callback,
-                      result_callback, finished_callback),
+                      result_callback, finished_callback, interval_seconds,
+                      run_immediately),
                 daemon=True,
                 name="BidMonitorMonitoring",
             )
@@ -1744,8 +1843,11 @@ class DesktopApplication:
             worker.start()
 
     def _monitoring_loop(self, snapshot, stop_event, progress_callback, log_callback,
-                         result_callback, finished_callback):
+                         result_callback, finished_callback, interval_seconds,
+                         run_immediately):
         try:
+            if not run_immediately and stop_event.wait(interval_seconds):
+                return
             while not stop_event.is_set():
                 try:
                     result = self.run_once(
@@ -1761,9 +1863,9 @@ class DesktopApplication:
                     break
                 if result_callback is not None:
                     result_callback(result)
-                if result.get("source_error"):
+                if result.get("source_error") or stop_event.is_set():
                     break
-                if stop_event.wait(snapshot.interval * 60):
+                if stop_event.wait(interval_seconds):
                     break
         finally:
             with self._state_lock:

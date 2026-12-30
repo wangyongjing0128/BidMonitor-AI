@@ -3287,10 +3287,24 @@ class MonitorGUI:
         except Exception as error:
             self._data_protection_error("验证备份", error)
             return
+        if verified.get("database") and verified.get("configuration"):
+            scope = (
+                f"选定备份有效，包含 {verified['database']['notice_count']} 条公告。\n\n"
+                f"恢复将替换当前目录 {self.application.home} 中的普通配置和数据库。"
+            )
+        elif verified.get("configuration"):
+            scope = (
+                "选定备份有效，包含普通配置（不含数据库）。\n\n"
+                f"恢复只替换当前目录 {self.application.home} 中的普通配置，现有数据库保持不变。"
+            )
+        else:
+            scope = (
+                f"选定备份有效，包含 {verified['database']['notice_count']} 条公告（不含普通配置）。\n\n"
+                f"恢复只替换当前目录 {self.application.home} 中的数据库，现有普通配置保持不变。"
+            )
         confirmed = messagebox.askyesno(
             "明确确认恢复",
-            f"选定备份有效，包含 {verified['database']['notice_count']} 条公告。\n\n"
-            f"恢复将替换当前目录 {self.application.home} 中的普通配置和数据库。"
+            scope +
             "执行前会保护现有数据，失败时自动回滚。\n\n"
             "备份不含秘密；恢复并重启后，AI、邮箱和通知秘密需要重新授权。\n\n"
             "是否明确确认恢复？",
@@ -3303,7 +3317,7 @@ class MonitorGUI:
             return
         if result["status"] != "restored":
             return
-        self.log("普通配置和数据库已恢复；请重启并重新授权秘密")
+        self.log(result["message"])
         messagebox.showinfo("恢复完成", result["message"], parent=self.root)
         # 旧窗口仍持有恢复前内存配置；关闭以避免下一次保存将其写回。
         self._quit_app()
@@ -4109,10 +4123,43 @@ class MonitorGUI:
         if not self._closing:
             self.ui_queue.put((callback, args))
 
+    def _prepare_ai_for_run_start(self):
+        """Persist the checkbox's AI switch at run start without bypassing #9 consent.
+
+        Ordinary non-run saves keep preserve_ai=True so unrelated saves never toggle AI.
+        """
+        if not hasattr(self, 'ai_enable_var'):
+            return True
+        try:
+            config = self.application.load_config()
+            persisted_ai = config.get('ai')
+            if not self.ai_enable_var.get():
+                if not persisted_ai or persisted_ai.get('enable', False) is not True:
+                    return True
+                merged_ai = copy.deepcopy(persisted_ai)
+                merged_ai['enable'] = False
+                config['ai'] = merged_ai
+                self.application.save_config(
+                    config, ai_consent=False, preserve_ai=False)
+                return True
+            if persisted_ai and persisted_ai.get('enable') is True:
+                return True
+        except Exception as error:
+            safe_error = self.application.redact_sensitive(str(error))
+            self.log(f"保存 AI 启用状态失败: {safe_error}")
+            messagebox.showerror("AI 配置未保存", safe_error, parent=self.root)
+            return False
+        if self._save_config(ai_update=True):
+            return True
+        self.ai_enable_var.set(False)
+        return False
+
     def _start_monitor(self):
         if self.application.lifecycle_status()["busy"]:
             return
         if not self._validate_input():
+            return
+        if not self._prepare_ai_for_run_start():
             return
         if not self._save_config():
             return
@@ -4157,6 +4204,8 @@ class MonitorGUI:
         if self.application.lifecycle_status()["busy"]:
             return
         if not self._validate_input():
+            return
+        if not self._prepare_ai_for_run_start():
             return
         if not self._save_config():
             return

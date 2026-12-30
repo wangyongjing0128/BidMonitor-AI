@@ -68,7 +68,7 @@ class NotificationService:
                     seen.add(key)
                     yield channel, recipient, address, email, contact.get("name", "联系人")
 
-    def _send(self, channel, address, email, config, bids):
+    def _send(self, channel, address, email, config, bids, stop_event=None):
         if self.adapter is not None:
             return self.adapter.send(channel, address, bids, config)
         if channel == "email":
@@ -85,7 +85,8 @@ class NotificationService:
         summary = {"count": len(bids), "source": "招标网站"}
         if channel == "sms":
             return SMSNotifier(config.get("sms_config", {})).send(address, bids, summary)
-        return VoiceNotifier(config.get("voice_config", {})).call(address, **summary)
+        return VoiceNotifier(config.get("voice_config", {})).call_with_evidence(
+            address, stop_event=stop_event, **summary)
 
     @staticmethod
     def _outcome(result):
@@ -106,6 +107,19 @@ class NotificationService:
             if status == "delivered":
                 return {"status": "failed", "error": "已送达声明缺少真实回执标识"}
             if status == "failed":
+                if result.get("stopped"):
+                    return {
+                        "status": "failed",
+                        "error": "已停止，呼叫未获提供方受理",
+                        "stopped": True,
+                        "request_sent": result.get("sent") is not False,
+                    }
+                if result.get("sent") is False:
+                    return {
+                        "status": "failed",
+                        "error": "未发出请求（DNS 解析失败，未创建语音呼叫）",
+                        "request_sent": False,
+                    }
                 return {"status": "failed", "error": "渠道返回失败"}
         return {"status": "failed"}
 
@@ -177,11 +191,16 @@ class NotificationService:
                     return attempted
                 batch = pending[start:start + batch_size]
                 try:
-                    attempted += 1
-                    raw_result = self._send(channel, address, email, config, batch)
+                    raw_result = self._send(
+                        channel, address, email, config, batch, stop_event=stop_event)
                     outcome = self._outcome(raw_result)
                 except Exception as error:
                     outcome = {"status": "failed", "error": type(error).__name__}
+                if outcome.get("stopped") and not outcome.get("request_sent", True):
+                    # Stop took effect before any request left this process: do not
+                    # fabricate a failed attempt or consume a retry budget for it.
+                    return attempted
+                attempted += 1
                 status = outcome["status"]
                 self.storage.record_delivery_state(
                     batch, channel, recipient, status,
@@ -195,6 +214,11 @@ class NotificationService:
                     self.log(f"📨 {channel} 通知已提交: {name}，{len(batch)} 条；不代表已送达")
                 else:
                     self.log(f"❌ {channel} 通知失败: {name}，保留待重试")
+                if stop_event and stop_event.is_set():
+                    # The attempt above is recorded exactly as observed; no further
+                    # targets or batches run and unattempted bids stay unnotified.
+                    return attempted
+                if status == "failed":
                     # Back off until the next round instead of hammering a failing channel.
                     complete.difference_update(b.unique_id for b in pending[start:])
                     break
