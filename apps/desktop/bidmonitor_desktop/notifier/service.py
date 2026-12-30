@@ -68,7 +68,7 @@ class NotificationService:
                     seen.add(key)
                     yield channel, recipient, address, email, contact.get("name", "联系人")
 
-    def _send(self, channel, address, email, config, bids):
+    def _send(self, channel, address, email, config, bids, stop_event=None):
         if self.adapter is not None:
             return self.adapter.send(channel, address, bids, config)
         if channel == "email":
@@ -85,7 +85,8 @@ class NotificationService:
         summary = {"count": len(bids), "source": "招标网站"}
         if channel == "sms":
             return SMSNotifier(config.get("sms_config", {})).send(address, bids, summary)
-        return VoiceNotifier(config.get("voice_config", {})).call(address, **summary)
+        return VoiceNotifier(config.get("voice_config", {})).call(
+            address, stop_event=stop_event, **summary)
 
     @staticmethod
     def _outcome(result):
@@ -178,7 +179,8 @@ class NotificationService:
                 batch = pending[start:start + batch_size]
                 try:
                     attempted += 1
-                    raw_result = self._send(channel, address, email, config, batch)
+                    raw_result = self._send(
+                        channel, address, email, config, batch, stop_event=stop_event)
                     outcome = self._outcome(raw_result)
                 except Exception as error:
                     outcome = {"status": "failed", "error": type(error).__name__}
@@ -195,6 +197,11 @@ class NotificationService:
                     self.log(f"📨 {channel} 通知已提交: {name}，{len(batch)} 条；不代表已送达")
                 else:
                     self.log(f"❌ {channel} 通知失败: {name}，保留待重试")
+                if stop_event and stop_event.is_set():
+                    # The attempt above is recorded exactly as observed; no further
+                    # targets or batches run and unattempted bids stay unnotified.
+                    return attempted
+                if status == "failed":
                     # Back off until the next round instead of hammering a failing channel.
                     complete.difference_update(b.unique_id for b in pending[start:])
                     break

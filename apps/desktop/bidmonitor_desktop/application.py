@@ -388,23 +388,29 @@ class DesktopApplication:
             json.dumps(safe, ensure_ascii=False, indent=2), encoding="utf-8")
         return destination
 
-    def _create_backup(self, destination, allow_missing_credentials=False):
-        if not self.config_file.is_file():
+    def _create_backup(self, destination, allow_missing_credentials=False,
+                       allow_partial=False):
+        has_config = self.config_file.is_file()
+        if not allow_partial and not has_config:
             raise BackupError("普通配置文件不存在；为避免发布空配置备份，未创建备份")
+        configuration = None
         credentials_available = True
-        try:
-            configuration = self.load_config()
-        except CredentialStoreError:
-            if not allow_missing_credentials:
-                raise
-            # The archive format never imports references or plaintext secrets. A missing OS
-            # credential therefore cannot block a secret-free upgrade safety backup.
-            configuration = self._load_raw_config()
-            credentials_available = False
-        if not isinstance(configuration, dict) or not configuration:
-            raise BackupError("普通配置为空或格式无效；为避免发布空配置备份，未创建备份")
+        if has_config:
+            try:
+                configuration = self.load_config()
+            except CredentialStoreError:
+                if not allow_missing_credentials:
+                    raise
+                # The archive format never imports references or plaintext secrets. A missing OS
+                # credential therefore cannot block a secret-free upgrade safety backup.
+                configuration = self._load_raw_config()
+                credentials_available = False
+            if not isinstance(configuration, dict) or (not configuration and not allow_partial):
+                raise BackupError("普通配置为空或格式无效；为避免发布空配置备份，未创建备份")
+        if allow_partial and not configuration:
+            configuration = None
         secrets = set(self._known_secrets)
-        secrets.update(value for _key, value in iter_secret_values(configuration))
+        secrets.update(value for _key, value in iter_secret_values(configuration or {}))
         verified = create_backup_archive(
             configuration,
             self.database_file,
@@ -413,6 +419,7 @@ class DesktopApplication:
             application_version=self.version_info()["display_version"],
             secrets=secrets,
             database_read_only=self._database_read_only,
+            allow_partial=allow_partial,
         )
         return verified, credentials_available
 
@@ -483,11 +490,18 @@ class DesktopApplication:
         else:
             raise BackupError("无法分配唯一的升级备份文件名；程序和数据未改动")
         verified, credentials_available = self._create_backup(
-            destination, allow_missing_credentials=True)
+            destination, allow_missing_credentials=True, allow_partial=True)
         migration = "not_required"
         restart_required = False
         reauthorization_required = False
-        message = "升级前普通配置和数据库备份已创建并验证。"
+        has_config_backup = verified.get("configuration") is not None
+        has_database_backup = verified.get("database") is not None
+        if has_config_backup and has_database_backup:
+            message = "升级前普通配置和数据库备份已创建并验证。"
+        elif has_config_backup:
+            message = "升级前普通配置备份已创建并验证（当前无数据库）。"
+        else:
+            message = "升级前数据库备份已创建并验证（当前无普通配置）。"
         if self._migration_required:
             target_config = self.home / paths.config_relative_path(
                 "yaml" if self._yaml_config else "json")
@@ -499,6 +513,7 @@ class DesktopApplication:
                 yaml_config=self._yaml_config,
                 secrets=self._known_secrets,
             )
+            self._notification_evidence_file.unlink(missing_ok=True)
             receipt = self.home / "legacy-migration.json"
             target_database = self.home / "data" / "bids.db"
             try:
@@ -539,7 +554,8 @@ class DesktopApplication:
             "restart_required": restart_required,
             "reauthorization_required": reauthorization_required,
             "backup_file": verified["backup_file"],
-            "notice_count": verified["database"]["notice_count"],
+            "notice_count": (
+                verified["database"]["notice_count"] if has_database_backup else None),
             "contains_credentials": False,
             "credentials_available": credentials_available,
             "message": message + ("" if credentials_available else
@@ -572,7 +588,7 @@ class DesktopApplication:
         with self._state_lock:
             if self._running or self._monitoring or self._single_pending is not None:
                 raise RuntimeError("请先停止采集或监控，再恢复备份")
-            return restore_backup_archive(
+            result = restore_backup_archive(
                 backup_file,
                 config_file=self.config_file,
                 database_file=self.database_file,
@@ -580,6 +596,10 @@ class DesktopApplication:
                 yaml_config=self._yaml_config,
                 secrets=self._known_secrets,
             )
+            # Restored targets/requests and reauthorization state can differ from the
+            # configuration that produced pre-restore evidence; only retire on success.
+            self._notification_evidence_file.unlink(missing_ok=True)
+            return result
 
     def delete_all_data(self, confirmation=None):
         """Delete the selected desktop home only after its independent exact phrase."""
@@ -1715,10 +1735,13 @@ class DesktopApplication:
                 finished_callback()
 
     def start_monitoring(self, snapshot, progress_callback=None, log_callback=None,
-                         result_callback=None, finished_callback=None):
+                         result_callback=None, finished_callback=None,
+                         interval_minutes=None, run_immediately=True):
         """启动持续监控；等待下一轮期间仍保持可查询、可停止的运行状态。"""
         if not isinstance(snapshot, RunSnapshot):
             raise TypeError("start_monitoring 需要 snapshot() 创建的运行配置快照")
+        interval_seconds = max(1, int(
+            snapshot.interval if interval_minutes is None else interval_minutes)) * 60
         with self._state_lock:
             if self._monitoring or self._running or self._single_pending is not None:
                 raise RuntimeError("已有采集或监控任务正在运行")
@@ -1729,7 +1752,8 @@ class DesktopApplication:
             worker = threading.Thread(
                 target=self._monitoring_loop,
                 args=(snapshot, stop_event, progress_callback, log_callback,
-                      result_callback, finished_callback),
+                      result_callback, finished_callback, interval_seconds,
+                      run_immediately),
                 daemon=True,
                 name="BidMonitorMonitoring",
             )
@@ -1737,8 +1761,13 @@ class DesktopApplication:
             worker.start()
 
     def _monitoring_loop(self, snapshot, stop_event, progress_callback, log_callback,
-                         result_callback, finished_callback):
+                         result_callback, finished_callback, interval_seconds=None,
+                         run_immediately=True):
         try:
+            if interval_seconds is None:
+                interval_seconds = max(1, int(snapshot.interval)) * 60
+            if not run_immediately and stop_event.wait(interval_seconds):
+                return
             while not stop_event.is_set():
                 try:
                     result = self.run_once(
@@ -1754,9 +1783,9 @@ class DesktopApplication:
                     break
                 if result_callback is not None:
                     result_callback(result)
-                if result.get("source_error"):
+                if result.get("source_error") or stop_event.is_set():
                     break
-                if stop_event.wait(snapshot.interval * 60):
+                if stop_event.wait(interval_seconds):
                     break
         finally:
             with self._state_lock:

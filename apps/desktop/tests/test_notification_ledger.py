@@ -4,6 +4,7 @@ from contextlib import closing
 import tempfile
 import unittest
 
+import requests
 import yaml
 from pathlib import Path
 from unittest.mock import patch
@@ -712,6 +713,94 @@ class NotificationLedgerTest(unittest.TestCase):
         self.assertEqual("receiver@example.test", sendmail.args[1])
         self.assertEqual(
             "submitted", application.notification_status()["entries"][0]["status"])
+
+    def test_stop_interrupts_production_voice_backoff_and_keeps_ledger_truthful(self):
+        # adapter=None selects the production NotificationService and VoiceNotifier path;
+        # only external HTTP/DNS/sleep boundaries are deterministic, never the Module.
+        application = self.application(None)
+        config = self.config(
+            voice_enabled=True,
+            voice_config={
+                "provider": "aliyun", "access_key_id": "ci-voice-access-id",
+                "access_key_secret": "ci-voice-access-secret", "tts_code": "TTS_ISOLATED",
+            },
+        )
+        config["contacts"] = [
+            {"name": "语音目标一", "enabled": True, "phone": "13800000001"},
+            {"name": "语音目标二", "enabled": True, "phone": "13800000002"},
+        ]
+        application.save_config(config)
+
+        http_calls = []
+        sleep_calls = []
+        fail_mode = {"fail": True}
+        first_failed = threading.Event()
+        release_sleep = threading.Event()
+        finished = threading.Event()
+        results = []
+
+        class VoiceResponse:
+            def json(self):
+                return {"Code": "OK", "CallId": "isolated-call-after-resume"}
+
+        def fake_get(url, params, timeout):
+            http_calls.append({"url": url, "phone": params.get("CalledNumber")})
+            if fail_mode["fail"]:
+                first_failed.set()
+                raise requests.exceptions.ConnectionError("deterministic voice connection reset")
+            return VoiceResponse()
+
+        def fake_sleep(seconds):
+            sleep_calls.append(seconds)
+            release_sleep.wait(seconds)
+
+        with patch(
+                "apps.desktop.bidmonitor_desktop.notifier.voice._pre_resolve_dns",
+                return_value=True), patch(
+                "apps.desktop.bidmonitor_desktop.notifier.voice.requests.get",
+                side_effect=fake_get), patch(
+                "apps.desktop.bidmonitor_desktop.notifier.voice.time.sleep",
+                side_effect=fake_sleep):
+            try:
+                application.start_single_run(
+                    application.snapshot(), result_callback=results.append,
+                    finished_callback=finished.set,
+                )
+                self.assertTrue(first_failed.wait(5), "首次语音请求未进入确定性失败路径")
+                application.stop()
+                stopped_promptly = finished.wait(1.5)
+            finally:
+                release_sleep.set()
+                application.stop()
+                finished.wait(5)
+
+            self.assertFalse(application.lifecycle_status()["busy"])
+            self.assertTrue(stopped_promptly, "停止未能中断生产阿里云语音内部退避")
+            self.assertEqual(1, len(http_calls), "停止后生产语音仍发出了后续请求")
+            self.assertEqual(["13800000001"], [call["phone"] for call in http_calls])
+            self.assertTrue(results[0]["stopped"])
+
+            status = application.notification_status()
+            self.assertEqual(
+                {"failed": 1, "submitted": 0, "delivered": 0}, status["summary"])
+            self.assertEqual(1, len(status["entries"]))
+            self.assertEqual("failed", status["entries"][0]["status"])
+            self.assertEqual("voice", status["entries"][0]["channel"])
+            self.assertIsNone(status["entries"][0]["receipt_id"])
+
+            # A later non-stopped round retries only the unaccepted targets and never
+            # upgrades submission to delivery without a real receipt.
+            fail_mode["fail"] = False
+            application.run_once(application.snapshot())
+
+            self.assertEqual(3, len(http_calls), "恢复后未重试未完成目标")
+            resumed = application.notification_status()
+            self.assertEqual(
+                {"failed": 0, "submitted": 2, "delivered": 0}, resumed["summary"])
+            by_name = {entry["contact_name"]: entry for entry in resumed["entries"]}
+            self.assertEqual(2, by_name["语音目标一"]["attempts"])
+            self.assertEqual(1, by_name["语音目标二"]["attempts"])
+            self.assertTrue(all(entry["status"] == "submitted" for entry in resumed["entries"]))
 
 
 if __name__ == "__main__":

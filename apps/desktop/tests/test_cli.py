@@ -7,6 +7,8 @@ import os
 import sqlite3
 import sys
 import tempfile
+import threading
+import time
 import unittest
 from unittest import mock
 from pathlib import Path
@@ -466,6 +468,131 @@ class DesktopCliTest(unittest.TestCase):
         yes_help = output.getvalue().rsplit("--yes", 1)[1].split(
             "--tray-dependencies", 1)[0]
         self.assertIn("--migrate-notifications", yes_help)
+
+
+class CountingCrawler:
+    name = "CLI 持续监控确定性来源"
+    source_url = "https://example.test/cli-monitoring"
+    last_status = "ok"
+    last_error = ""
+
+    def __init__(self):
+        self.calls = 0
+        self.started = threading.Event()
+        self.stop_observed = threading.Event()
+
+    def crawl(self, stop_event=None):
+        self.calls += 1
+        self.started.set()
+        return []
+
+
+class BlockingCliCrawler(CountingCrawler):
+    def crawl(self, stop_event=None):
+        self.calls += 1
+        self.started.set()
+        if stop_event is not None and stop_event.wait(10):
+            self.stop_observed.set()
+        return []
+
+
+class DesktopCliContinuousMonitoringTest(unittest.TestCase):
+    def setUp(self):
+        self.temporary_directory = tempfile.TemporaryDirectory()
+        self.home = Path(self.temporary_directory.name)
+        self.applications = []
+        self.workers = []
+
+    def tearDown(self):
+        for application in self.applications:
+            application.stop()
+        for worker in self.workers:
+            worker.join(5)
+        for application in self.applications:
+            application.close()
+        self.temporary_directory.cleanup()
+
+    def _application(self, crawler):
+        application = DesktopApplication(
+            home=self.home,
+            credential_store=IsolatedCredentialStore(),
+            crawler_factory=lambda config: [crawler],
+        )
+        self.applications.append(application)
+        application.save_config({
+            "keywords": "无人机",
+            "interval": 60,
+            "enabled_sites": [],
+            "custom_sites": [{"name": crawler.name, "url": crawler.source_url}],
+            "use_selenium": False,
+            "contacts": [],
+            "ai": {"enable": False},
+        })
+        return application
+
+    def _start_cli_thread(self, application):
+        outcomes = []
+        errors = io.StringIO()
+
+        def run_cli():
+            with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(errors):
+                outcomes.append(main([], application=application))
+
+        worker = threading.Thread(target=run_cli, daemon=True, name="Issue18CliMonitorTest")
+        self.workers.append(worker)
+        worker.start()
+        return worker, outcomes, errors
+
+    def test_continuous_monitor_uses_module_lifecycle_and_stop_interrupts_wait(self):
+        crawler = CountingCrawler()
+        application = self._application(crawler)
+
+        with patch("apps.desktop.bidmonitor_desktop.main.Scheduler") as scheduler_cls, \
+                patch.object(application, "start_monitoring",
+                             wraps=application.start_monitoring) as module_monitor:
+            worker, outcomes, errors = self._start_cli_thread(application)
+            deadline = time.monotonic() + 5
+            while time.monotonic() < deadline:
+                if (crawler.calls >= 1
+                        and application.lifecycle_status()["state"] == "monitoring"
+                        and worker.is_alive()):
+                    break
+                time.sleep(0.01)
+
+            self.assertTrue(worker.is_alive(), f"CLI 监控未在等待期间保持运行：{errors.getvalue()}")
+            self.assertEqual("monitoring", application.lifecycle_status()["state"])
+            self.assertEqual(1, crawler.calls)
+
+            application.stop()
+            worker.join(5)
+
+        self.assertFalse(worker.is_alive(), "CLI 持续监控在 Module stop 后仍未退出")
+        self.assertEqual([0], outcomes, errors.getvalue())
+        self.assertEqual("idle", application.lifecycle_status()["state"])
+        self.assertEqual(1, crawler.calls, "停止后仍发生了后续采集处理")
+        module_monitor.assert_called_once()
+        scheduler_cls.assert_not_called()
+
+    def test_continuous_monitor_stop_interrupts_active_crawl_via_module(self):
+        crawler = BlockingCliCrawler()
+        application = self._application(crawler)
+
+        with patch("apps.desktop.bidmonitor_desktop.main.Scheduler") as scheduler_cls:
+            worker, outcomes, errors = self._start_cli_thread(application)
+            self.assertTrue(
+                crawler.started.wait(3),
+                f"CLI 持续监控未通过 Module 启动采集：{errors.getvalue()}")
+            self.assertTrue(application.lifecycle_status()["busy"])
+
+            application.stop()
+            worker.join(5)
+
+        self.assertFalse(worker.is_alive(), "CLI 监控停止未中断活动采集")
+        self.assertTrue(crawler.stop_observed.is_set())
+        self.assertEqual("idle", application.lifecycle_status()["state"])
+        self.assertEqual(1, crawler.calls)
+        self.assertEqual([0], outcomes, errors.getvalue())
+        scheduler_cls.assert_not_called()
 
 
 if __name__ == "__main__":

@@ -3287,10 +3287,24 @@ class MonitorGUI:
         except Exception as error:
             self._data_protection_error("验证备份", error)
             return
+        if verified.get("database") and verified.get("configuration"):
+            scope = (
+                f"选定备份有效，包含 {verified['database']['notice_count']} 条公告。\n\n"
+                f"恢复将替换当前目录 {self.application.home} 中的普通配置和数据库。"
+            )
+        elif verified.get("configuration"):
+            scope = (
+                "选定备份有效，包含普通配置（不含数据库）。\n\n"
+                f"恢复只替换当前目录 {self.application.home} 中的普通配置，现有数据库保持不变。"
+            )
+        else:
+            scope = (
+                f"选定备份有效，包含 {verified['database']['notice_count']} 条公告（不含普通配置）。\n\n"
+                f"恢复只替换当前目录 {self.application.home} 中的数据库，现有普通配置保持不变。"
+            )
         confirmed = messagebox.askyesno(
             "明确确认恢复",
-            f"选定备份有效，包含 {verified['database']['notice_count']} 条公告。\n\n"
-            f"恢复将替换当前目录 {self.application.home} 中的普通配置和数据库。"
+            scope +
             "执行前会保护现有数据，失败时自动回滚。\n\n"
             "备份不含秘密；恢复并重启后，AI、邮箱和通知秘密需要重新授权。\n\n"
             "是否明确确认恢复？",
@@ -3929,8 +3943,20 @@ class MonitorGUI:
                         self.ai_status_var.set('已取消启用；AI 配置未保存，未创建 AI 请求。')
                         return False
                     ai_consent = True
+            preserve_ai = not ai_update
+            if (not ai_update and hasattr(self, 'ai_enable_var')
+                    and not self.ai_enable_var.get()):
+                # Unchecking AI is a direct opt-out and never needs consent; keep the
+                # acknowledged AI settings (endpoint/key/model/prompt) but persist the
+                # disabled switch so the startup snapshot matches the checkbox.
+                persisted_ai = self.application.load_config().get('ai') or {}
+                merged_ai = (copy.deepcopy(persisted_ai) if persisted_ai
+                             else copy.deepcopy(config['ai']))
+                merged_ai['enable'] = False
+                config['ai'] = merged_ai
+                preserve_ai = False
             self.application.save_config(
-                config, ai_consent=ai_consent, preserve_ai=not ai_update)
+                config, ai_consent=ai_consent, preserve_ai=preserve_ai)
         except Exception as e:
             safe_error = self.application.redact_sensitive(str(e))
             self.log(f"保存配置失败: {safe_error}")
@@ -4105,10 +4131,31 @@ class MonitorGUI:
         if not self._closing:
             self.ui_queue.put((callback, args))
 
+    def _prepare_ai_for_run_start(self):
+        """Keep the run's AI switch equal to the checkbox without bypassing #9 consent."""
+        if not hasattr(self, 'ai_enable_var') or not self.ai_enable_var.get():
+            return True
+        try:
+            persisted_ai = self.application.load_config().get('ai') or {}
+        except Exception as error:
+            safe_error = self.application.redact_sensitive(str(error))
+            self.log(f"读取 AI 配置失败: {safe_error}")
+            messagebox.showerror("AI 配置读取失败", safe_error, parent=self.root)
+            self.ai_enable_var.set(False)
+            return False
+        if persisted_ai.get('enable') is True:
+            return True
+        if self._save_config(ai_update=True):
+            return True
+        self.ai_enable_var.set(False)
+        return False
+
     def _start_monitor(self):
         if self.application.lifecycle_status()["busy"]:
             return
         if not self._validate_input():
+            return
+        if not self._prepare_ai_for_run_start():
             return
         if not self._save_config():
             return
@@ -4153,6 +4200,8 @@ class MonitorGUI:
         if self.application.lifecycle_status()["busy"]:
             return
         if not self._validate_input():
+            return
+        if not self._prepare_ai_for_run_start():
             return
         if not self._save_config():
             return

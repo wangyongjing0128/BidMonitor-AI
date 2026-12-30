@@ -4,8 +4,9 @@ import os
 import tempfile
 import time
 import unittest
+import tkinter as tk
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from apps.desktop.bidmonitor_desktop.application import DesktopApplication
 from apps.desktop.tests.test_credentials import IsolatedCredentialStore
@@ -263,6 +264,190 @@ class GuiCredentialMigrationTest(unittest.TestCase):
         show_error.assert_called_once()
         self.assertEqual(before, self.config_file.read_bytes())
         self.assertEqual({}, self.store.values)
+
+
+@unittest.skipUnless(os.name == "nt" or os.environ.get("DISPLAY"),
+                     "需要真实 Tk 显示；Windows CI 或显式 Xvfb 功能调试执行")
+class GuiRunSnapshotTest(unittest.TestCase):
+    def setUp(self):
+        from apps.desktop.tests.test_ai_transparency import DeterministicAIAdapter, StaticCrawler
+        from apps.desktop.tests.test_lifecycle import FakeAutoStart
+
+        self.temporary_directory = tempfile.TemporaryDirectory()
+        self.home = Path(self.temporary_directory.name)
+        self.ai = DeterministicAIAdapter()
+        self.store = IsolatedCredentialStore()
+        self.application = DesktopApplication(
+            home=self.home, credential_store=self.store, ai_adapter=self.ai,
+            crawler_factory=lambda config: [StaticCrawler()], autostart_adapter=FakeAutoStart())
+        self.view = None
+
+    def tearDown(self):
+        if self.view is not None:
+            self.view.root.destroy()
+        self.application.close()
+        root_logger = logging.getLogger()
+        for handler in root_logger.handlers[:]:
+            root_logger.removeHandler(handler)
+            handler.close()
+        self.temporary_directory.cleanup()
+
+    def create_view(self, ai_enabled=True):
+        from apps.desktop.bidmonitor_desktop.gui import MonitorGUI
+        from apps.desktop.tests.test_ai_transparency import StaticCrawler
+
+        config = {
+            "keywords": "无人机", "enabled_sites": [], "use_selenium": False,
+            "custom_sites": [{"name": StaticCrawler.name, "url": StaticCrawler.source_url}],
+            "contacts": [], "email_enabled": False, "sms_enabled": False,
+            "wechat_enabled": False, "voice_enabled": False,
+            "ai": {
+                "enable": ai_enabled,
+                "base_url": "https://user-ai.example.test/v1/chat/completions",
+                "api_key": "issue-18-gui-isolated-key", "model": "deterministic-model",
+                "prompt": "仅保留无人机巡检服务；排除设备采购。",
+            },
+        }
+        self.application.save_config(config, ai_consent=True)
+        with patch("apps.desktop.bidmonitor_desktop.gui.messagebox.showinfo"), \
+                patch("apps.desktop.bidmonitor_desktop.gui.messagebox.showwarning"), \
+                patch("apps.desktop.bidmonitor_desktop.gui.messagebox.showerror"):
+            self.view = MonitorGUI(application=self.application, tray_adapter=Mock())
+        return self.view
+
+    def test_unchecking_ai_before_single_run_disables_the_snapshot_and_makes_no_request(self):
+        view = self.create_view()
+        self.assertTrue(view.ai_enable_var.get())
+        view.ai_enable_var.set(False)
+        snapshots = []
+        start_single_run = self.application.start_single_run
+
+        def capture_snapshot(snapshot, **callbacks):
+            snapshots.append(snapshot.config())
+            return start_single_run(snapshot, **callbacks)
+
+        def widgets(root):
+            yield root
+            for child in root.winfo_children():
+                yield from widgets(child)
+
+        run_button = next(widget for widget in widgets(view.root)
+                          if isinstance(widget, tk.Button)
+                          and widget.cget("text") == "🔍 立即检索")
+        with patch.object(
+                self.application, "start_single_run", side_effect=capture_snapshot), \
+                patch("apps.desktop.bidmonitor_desktop.gui.messagebox.showinfo"), \
+                patch("apps.desktop.bidmonitor_desktop.gui.messagebox.showwarning"), \
+                patch("apps.desktop.bidmonitor_desktop.gui.messagebox.showerror"):
+            run_button.invoke()
+            deadline = time.monotonic() + 10
+            while time.monotonic() < deadline:
+                view.root.update()
+                if snapshots and self.application.lifecycle_status()["state"] == "idle":
+                    break
+                time.sleep(0.01)
+
+        self.assertEqual(1, len(snapshots))
+        self.assertFalse(snapshots[0]["ai"]["enable"])
+        self.assertFalse(self.application.load_config()["ai"]["enable"])
+        self.assertEqual([], self.ai.requests)
+        self.assertEqual(1, self.application.query_history()[0])
+
+    def _run_once_from_button(self, view, start_side_effect=None):
+        def widgets(root):
+            yield root
+            for child in root.winfo_children():
+                yield from widgets(child)
+
+        run_button = next(widget for widget in widgets(view.root)
+                          if isinstance(widget, tk.Button)
+                          and widget.cget("text") == "🔍 立即检索")
+        with patch("apps.desktop.bidmonitor_desktop.gui.messagebox.showinfo"), \
+                patch("apps.desktop.bidmonitor_desktop.gui.messagebox.showwarning"), \
+                patch("apps.desktop.bidmonitor_desktop.gui.messagebox.showerror"), \
+                patch.object(self.application, "start_single_run",
+                             side_effect=start_side_effect) as start_run:
+            run_button.invoke()
+            deadline = time.monotonic() + 10
+            while time.monotonic() < deadline:
+                view.root.update()
+                if (self.application.lifecycle_status()["state"] == "idle"
+                        and start_run.call_count):
+                    break
+                time.sleep(0.01)
+        return start_run
+
+    def test_first_enable_from_run_checkbox_shows_disclosure_and_cancel_never_starts(self):
+        view = self.create_view(ai_enabled=False)
+        view.ai_enable_var.set(True)
+
+        with patch("apps.desktop.bidmonitor_desktop.gui.AITransparencyDialog") as dialog, \
+                patch("apps.desktop.bidmonitor_desktop.gui.messagebox.showinfo"), \
+                patch("apps.desktop.bidmonitor_desktop.gui.messagebox.showwarning"), \
+                patch("apps.desktop.bidmonitor_desktop.gui.messagebox.showerror"):
+            dialog.return_value.show.return_value = False
+            start_run = self._run_once_from_button(view)
+
+        self.assertTrue(dialog.called)
+        disclosure = dialog.call_args[0][1]
+        self.assertEqual("https://user-ai.example.test/v1/chat/completions",
+                         disclosure["endpoint"])
+        self.assertTrue(disclosure["complete_title"])
+        self.assertEqual(800, disclosure["content_character_limit"])
+        self.assertEqual(0, start_run.call_count)
+        self.assertFalse(self.application.load_config()["ai"]["enable"])
+        self.assertFalse(view.ai_enable_var.get())
+        self.assertEqual([], self.ai.requests)
+        self.assertEqual(0, self.application.query_history()[0])
+
+    def test_first_enable_from_run_checkbox_after_confirmation_matches_enabled_snapshot(self):
+        view = self.create_view(ai_enabled=False)
+        view.ai_enable_var.set(True)
+        snapshots = []
+        real_start = self.application.start_single_run
+
+        def capture_snapshot(snapshot, **callbacks):
+            snapshots.append(snapshot.config())
+            return real_start(snapshot, **callbacks)
+
+        with patch("apps.desktop.bidmonitor_desktop.gui.AITransparencyDialog") as dialog:
+            dialog.return_value.show.return_value = True
+            self._run_once_from_button(view, start_side_effect=capture_snapshot)
+            deadline = time.monotonic() + 10
+            while time.monotonic() < deadline and self.application.lifecycle_status()["busy"]:
+                view.root.update()
+                time.sleep(0.01)
+
+        self.assertEqual(1, len(snapshots))
+        self.assertTrue(snapshots[0]["ai"]["enable"])
+        self.assertTrue(self.application.load_config()["ai"]["enable"])
+        self.assertTrue(view.ai_enable_var.get())
+        self.assertEqual(1, len(self.ai.requests))
+        self.assertEqual("https://user-ai.example.test/v1/chat/completions",
+                         self.ai.requests[0]["url"])
+        self.assertEqual(1, self.application.query_history()[0])
+
+    def test_unchecking_ai_before_monitor_start_uses_disabled_snapshot(self):
+        view = self.create_view(ai_enabled=True)
+        view.ai_enable_var.set(False)
+        snapshots = []
+
+        def capture_monitor(snapshot, **callbacks):
+            snapshots.append(snapshot.config())
+
+        with patch.object(self.application, "start_monitoring",
+                          side_effect=capture_monitor) as start_monitor, \
+                patch("apps.desktop.bidmonitor_desktop.gui.messagebox.showinfo"), \
+                patch("apps.desktop.bidmonitor_desktop.gui.messagebox.showwarning"), \
+                patch("apps.desktop.bidmonitor_desktop.gui.messagebox.showerror"):
+            view.start_btn.invoke()
+            view.root.update()
+
+        self.assertEqual(1, start_monitor.call_count)
+        self.assertEqual(1, len(snapshots))
+        self.assertFalse(snapshots[0]["ai"]["enable"])
+        self.assertFalse(self.application.load_config()["ai"]["enable"])
+        self.assertEqual([], self.ai.requests)
 
 
 if __name__ == "__main__":

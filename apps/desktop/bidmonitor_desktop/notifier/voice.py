@@ -29,6 +29,14 @@ def _pre_resolve_dns(hostname: str, timeout: float = 5.0) -> bool:
         return False
 
 
+def _wait_backoff(seconds: float, stop_event=None) -> bool:
+    """Wait between retries; return True as soon as a stop token is set."""
+    if stop_event is not None:
+        return stop_event.wait(seconds)
+    time.sleep(seconds)
+    return False
+
+
 class AliyunVoiceNotifier:
     """阿里云语音通知"""
     
@@ -61,12 +69,12 @@ class AliyunVoiceNotifier:
         ).decode()
         return signature
     
-    def call(self, phone: str, tts_param: dict = None) -> bool:
+    def call(self, phone: str, tts_param: dict = None, stop_event=None) -> bool:
         """兼容自动通知的布尔接口；True 仍只表示呼叫已受理。"""
-        result = self.call_with_evidence(phone, tts_param)
+        result = self.call_with_evidence(phone, tts_param, stop_event=stop_event)
         return result["status"] == "submitted"
 
-    def call_with_evidence(self, phone: str, tts_param: dict = None) -> dict:
+    def call_with_evidence(self, phone: str, tts_param: dict = None, stop_event=None) -> dict:
         """
         发起语音呼叫
         
@@ -82,12 +90,16 @@ class AliyunVoiceNotifier:
         hostname = "dyvmsapi.aliyuncs.com"
         
         for attempt in range(max_retries):
+            if stop_event is not None and stop_event.is_set():
+                logging.info("[阿里云语音] 已停止，不再发起后续语音呼叫请求")
+                return {"status": "failed", "stopped": True}
             try:
                 # 先尝试DNS解析，确保网络正常
                 if not _pre_resolve_dns(hostname):
                     if attempt < max_retries - 1:
-                        logging.warning(f"[阿里云语音] DNS解析失败，{retry_delay}秒后重试 ({attempt + 1}/{max_retries})")
-                        time.sleep(retry_delay)
+                        logging.warning(f"[阿里云语音] DNS解析失败，{retry_delay}秒退避后可重试 ({attempt + 1}/{max_retries})")
+                        if _wait_backoff(retry_delay, stop_event):
+                            return {"status": "failed", "stopped": True}
                         continue
                     else:
                         logging.error(f"[阿里云语音] DNS解析失败，已重试{max_retries}次")
@@ -120,6 +132,8 @@ class AliyunVoiceNotifier:
                 params["Signature"] = self._sign(params)
                 
                 # 发送请求，增加超时时间
+                if stop_event is not None and stop_event.is_set():
+                    return {"status": "failed", "stopped": True}
                 response = requests.get(self.API_ENDPOINT, params=params, timeout=30)
                 result = response.json()
                 
@@ -136,8 +150,9 @@ class AliyunVoiceNotifier:
             except (requests.exceptions.ConnectionError, requests.exceptions.Timeout) as e:
                 # 网络连接错误或超时，可以重试
                 if attempt < max_retries - 1:
-                    logging.warning(f"[阿里云语音] 网络异常，{retry_delay}秒后重试 ({attempt + 1}/{max_retries})")
-                    time.sleep(retry_delay)
+                    logging.warning(f"[阿里云语音] 网络异常，{retry_delay}秒退避后可重试 ({attempt + 1}/{max_retries})")
+                    if _wait_backoff(retry_delay, stop_event):
+                        return {"status": "failed", "stopped": True}
                 else:
                     logging.error(f"[阿里云语音] 网络异常，已重试{max_retries}次仍失败: {redact_text(str(e), [self.access_key_id, self.access_key_secret])}")
                     return {"status": "failed"}
@@ -177,23 +192,24 @@ class VoiceNotifier:
         else:
             raise ValueError(f"Unsupported voice provider: {self.provider}")
     
-    def call(self, phone: str, count: int = 0, source: str = "") -> bool:
+    def call(self, phone: str, count: int = 0, source: str = "", stop_event=None) -> bool:
         """
         发起语音呼叫通知
-        
+
         Args:
             phone: 被叫号码
             count: 新招标数量
             source: 来源网站
-        
+            stop_event: 可选停止令牌，用于中断退避并取消后续重试
+
         Returns:
-            结构化提交/失败结果；OK 不代表接听或送达
+            True 只表示呼叫已受理（已提交）；False 表示失败或停止，OK 不代表接听或送达
         """
         tts_param = {
             "count": str(count),
             "source": source[:10] if source else "招标网站"  # 限制长度
         }
-        return self.client.call(phone, tts_param)
+        return self.client.call(phone, tts_param, stop_event=stop_event)
     
     def send_test(self, phone: str) -> dict:
         """真实验证保留 CallId 摘要；CallId 只证明受理，不证明接听或送达。"""

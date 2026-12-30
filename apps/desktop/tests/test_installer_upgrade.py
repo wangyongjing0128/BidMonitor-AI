@@ -389,6 +389,176 @@ class InstallerUpgradeTest(unittest.TestCase):
             self.assertEqual(1, restarted.query_history()[0])
 
 
+    def test_upgrade_with_only_config_creates_verifies_and_restores_without_wiping_db(self):
+        application = self.application()
+        config = self.config()
+        config["ai"] = {
+            "enable": False, "api_key": "issue-18-only-config-secret",
+            "prompt": "仅配置升级备份保留的标准",
+        }
+        application.save_config(config)
+        self.assertTrue(application.config_file.is_file())
+        self.assertFalse(application.database_file.exists())
+
+        receipt = self.root / "config-only-receipt.ini"
+        prepared = application.prepare_upgrade(receipt_file=receipt)
+
+        self.assertEqual("backed_up", prepared["status"])
+        self.assertTrue(prepared["verified"])
+        backup = Path(prepared["backup_file"])
+        self.assertTrue(backup.is_file())
+        self.assertEqual("valid", application.verify_backup(backup)["status"])
+        receipt_text = receipt.read_text(encoding="utf-8")
+        self.assertIn("status=backed_up", receipt_text)
+        self.assertIn("verified=1", receipt_text)
+        self.assertIn("backup_file=" + str(backup), receipt_text)
+        with zipfile.ZipFile(backup) as archive:
+            names = set(archive.namelist())
+            self.assertIn("config.json", names)
+            self.assertIn("manifest.json", names)
+            self.assertNotIn("bids.db", names)
+            for name in names:
+                self.assertNotIn(b"issue-18-only-config-secret", archive.read(name))
+
+        verify_output = io.StringIO()
+        with contextlib.redirect_stdout(verify_output):
+            verify_status = main(
+                ["--verify-backup", str(backup)], application=application)
+        self.assertEqual(0, verify_status)
+        self.assertIn("备份有效", verify_output.getvalue())
+
+        # A database created after the config-only backup must survive its restore.
+        application.run_once(application.snapshot())
+        self.assertEqual(1, application.query_history()[0])
+        changed = application.load_config()
+        changed["keywords"] = "升级过程中改动的关键词"
+        application.save_config(changed)
+
+        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+            restore_status = main(
+                ["--restore-backup", str(backup), "--yes"], application=application)
+
+        self.assertEqual(0, restore_status)
+        restored_config = application.load_config()
+        self.assertEqual(config["keywords"], restored_config["keywords"])
+        self.assertEqual(config["ai"]["prompt"], restored_config["ai"]["prompt"])
+        self.assertNotIn("api_key", restored_config["ai"])
+        self.assertEqual(1, application.query_history()[0])
+
+    def test_upgrade_with_only_database_creates_verifies_and_restores_database(self):
+        application = self.application()
+        self.populate(application)
+        application.config_file.unlink()
+        self.assertFalse(application.config_file.exists())
+        self.assertTrue(application.database_file.is_file())
+
+        output = io.StringIO()
+        with contextlib.redirect_stdout(output):
+            cli_status = main(["--prepare-upgrade"], application=application)
+
+        self.assertEqual(0, cli_status, output.getvalue())
+        prepared = json.loads(output.getvalue())
+        self.assertEqual("backed_up", prepared["status"])
+        self.assertTrue(prepared["verified"])
+        backup = Path(prepared["backup_file"])
+        self.assertEqual("valid", application.verify_backup(backup)["status"])
+        with zipfile.ZipFile(backup) as archive:
+            names = set(archive.namelist())
+            self.assertIn("bids.db", names)
+            self.assertIn("manifest.json", names)
+            self.assertNotIn("config.json", names)
+
+        verify_output = io.StringIO()
+        with contextlib.redirect_stdout(verify_output):
+            verify_status = main(
+                ["--verify-backup", str(backup)], application=application)
+        self.assertEqual(0, verify_status)
+        self.assertIn("备份有效", verify_output.getvalue())
+        self.assertIn("公告 1 条", verify_output.getvalue())
+
+        application.clear_history()
+        self.assertEqual(0, application.query_history()[0])
+
+        restored = application.restore_backup(backup, confirmed=True)
+
+        self.assertEqual("restored", restored["status"])
+        self.assertEqual(1, application.query_history()[0])
+        self.assertEqual(
+            ["无人机巡检服务采购公告"],
+            [row["title"] for row in application.query_history()[1]])
+        self.assertFalse(application.config_file.exists())
+
+        # Even if config now exists on disk, a DB-only archive never overwrites it.
+        application.save_config(self.config())
+        application.restore_backup(backup, confirmed=True)
+        self.assertEqual(self.config()["keywords"], application.load_config()["keywords"])
+        self.assertEqual(1, application.query_history()[0])
+
+    def test_legacy_partial_install_migration_restores_only_backed_up_members(self):
+        for kind in ("config_only", "db_only"):
+            with self.subTest(kind=kind):
+                program = self.root / f"partial-program-{kind}"
+                legacy = program / "original_desktop"
+                local_app_data = self.root / f"partial-local-{kind}"
+                program.mkdir()
+                (program / ".bidmonitor-installed").write_text("installed\n", encoding="utf-8")
+                old = self.application(home=legacy)
+                self.populate(old)
+                old.close()
+                if kind == "config_only":
+                    for suffix in ("", "-wal", "-shm"):
+                        (legacy / "data" / f"bids.db{suffix}").unlink(missing_ok=True)
+                else:
+                    (legacy / "user_config.json").unlink()
+                legacy_before = {
+                    str(path.relative_to(legacy)): hashlib.sha256(path.read_bytes()).hexdigest()
+                    for path in legacy.rglob("*") if path.is_file()
+                }
+
+                environment = {
+                    "LOCALAPPDATA": str(local_app_data),
+                    "BIDMONITOR_DESKTOP_MODE": "installed",
+                }
+                with patch.dict(os.environ, environment, clear=True), \
+                        patch.object(sys, "executable", str(program / "BidMonitorDesktop.exe")), \
+                        patch.object(sys, "frozen", True, create=True):
+                    upgrading = DesktopApplication(
+                        crawler_factory=lambda config: [StaticCrawler()],
+                        credential_store=IsolatedCredentialStore(),
+                        clock=lambda: "2026-12-29T14:00:00+00:00",
+                    )
+                    self.applications.append(upgrading)
+                    self.assertTrue(upgrading.data_diagnostics()["migration_required"])
+
+                    result = upgrading.prepare_upgrade()
+
+                    self.assertEqual("backed_up", result["status"])
+                    self.assertEqual("migrated", result["migration"])
+                    self.assertTrue(result["verified"])
+                    self.assertEqual(
+                        "valid", upgrading.verify_backup(result["backup_file"])["status"])
+                    upgrading.close()
+
+                    restarted = DesktopApplication(
+                        crawler_factory=lambda config: [StaticCrawler()],
+                        credential_store=IsolatedCredentialStore(),
+                    )
+                    self.applications.append(restarted)
+                    self.assertEqual("installed", restarted.data_diagnostics()["selection"])
+                    self.assertFalse(restarted.data_diagnostics()["migration_required"])
+                    target_home = (local_app_data / "BidMonitor" / "Desktop").resolve()
+                    if kind == "config_only":
+                        self.assertEqual("无人机", restarted.load_config()["keywords"])
+                        self.assertFalse((target_home / "data" / "bids.db").exists())
+                    else:
+                        self.assertEqual(1, restarted.query_history()[0])
+                        self.assertFalse((target_home / "user_config.json").exists())
+
+                self.assertEqual(legacy_before, {
+                    str(path.relative_to(legacy)): hashlib.sha256(path.read_bytes()).hexdigest()
+                    for path in legacy.rglob("*") if path.is_file()
+                })
+
     def test_public_build_info_reports_the_real_running_version_without_other_actions(self):
         application = self.application()
         output = io.StringIO()

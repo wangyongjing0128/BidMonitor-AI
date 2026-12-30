@@ -7,10 +7,47 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
+import contextlib
+import io
+
 from apps.desktop.bidmonitor_desktop.application import DesktopApplication
+from apps.desktop.bidmonitor_desktop.main import main
 from apps.desktop.tests.test_application import StaticCrawler
 from apps.desktop.tests.test_credentials import IsolatedCredentialStore
 from apps.desktop.tests.test_notification_ledger import DeterministicNotificationAdapter
+
+
+def prepare_mismatched_restore_with_verified_email_setup(application):
+    """Create a config-B backup and leave the live instance on config A (unverified yet)."""
+    config_b = {
+        "keywords": "无人机B",
+        "enabled_sites": [],
+        "custom_sites": [{"name": "来源B", "url": "https://example.test/source-b"}],
+        "use_selenium": False,
+        "email_enabled": False,
+        "contacts": [{
+            "name": "备份目标B", "enabled": True,
+            "email": {"address": "b-target@example.test"},
+        }],
+        "ai": {"enable": False},
+    }
+    application.save_config(config_b)
+    application.clear_history()  # Public Module entry that initializes real SQLite.
+    backup_b = application.home / "backup-config-b.zip"
+    application.create_backup(backup_b)
+
+    config_a = dict(config_b, keywords="无人机A", email_enabled=True)
+    config_a["contacts"] = [{
+        "name": "当前目标A", "enabled": True,
+        "email": {"address": "a-target@example.test"},
+    }]
+    application.save_config(config_a)
+    email_cfg_a = {
+        "smtp_server": "smtp.example.test", "smtp_port": 465,
+        "sender": "sender@example.test", "receiver": "a-target@example.test",
+        "password": "issue-18-isolated-smtp-secret",
+    }
+    return backup_b, email_cfg_a
 
 
 class NotificationChannelEvidenceTest(unittest.TestCase):
@@ -722,6 +759,61 @@ class NotificationChannelEvidenceTest(unittest.TestCase):
         self.assertIn("未创建第三方请求", result["message"])
         self.assertNotIn("isolated read-only directory", result["message"])
         self.assertEqual([], adapter.calls)
+
+
+    def test_restore_invalidates_stale_channel_evidence_only_after_successful_restore(self):
+        adapter = DeterministicNotificationAdapter([True])
+        application = self.application(adapter)
+        backup_b, email_cfg_a = prepare_mismatched_restore_with_verified_email_setup(application)
+
+        verified = application.test_notification("email", email_cfg_a, consent=True)
+        self.assertEqual("verified", verified["verification_state"])
+        email_record = next(item for item in application.notification_channels()["channels"]
+                            if item["channel"] == "email")
+        self.assertEqual("verified", email_record["release_state"])
+        self.assertTrue((self.home / "notification-channel-evidence.json").is_file())
+
+        corrupt = self.home / "corrupt-not-a-backup.zip"
+        corrupt.write_bytes(b"not-a-zip")
+        with self.assertRaises(Exception):
+            application.restore_backup(corrupt, confirmed=True)
+
+        # Failed restore left config A in place, so config A's matching evidence remains valid.
+        still_verified = next(item for item in application.notification_channels()["channels"]
+                              if item["channel"] == "email")
+        self.assertEqual("verified", still_verified["release_state"])
+
+        restored = application.restore_backup(backup_b, confirmed=True)
+
+        self.assertEqual("restored", restored["status"])
+        self.assertEqual(
+            "b-target@example.test",
+            application.load_config()["contacts"][0]["email"]["address"])
+        catalog = application.notification_channels()
+        email = next(item for item in catalog["channels"] if item["channel"] == "email")
+        self.assertEqual("unverified", email["release_state"])
+        self.assertEqual("unverified", email["verification_state"])
+        self.assertIsNone(email["verified_at"])
+        self.assertEqual("not_run", email["evidence"]["status"])
+        self.assertNotIn("已验证本次", email["support_statement"])
+        self.assertEqual([], catalog["release_notes"]["verified"])
+
+        output = io.StringIO()
+        with contextlib.redirect_stdout(output):
+            cli_status = main(["--notification-channels"], application=application)
+        self.assertEqual(0, cli_status)
+        self.assertIn("邮件 | 发布状态：未验证", output.getvalue())
+        self.assertNotIn("邮件 | 发布状态：已验证", output.getvalue())
+
+        restarted = DesktopApplication(
+            home=self.home, credential_store=IsolatedCredentialStore(),
+            notification_adapter=adapter,
+        )
+        self.applications.append(restarted)
+        restarted_email = next(
+            item for item in restarted.notification_channels()["channels"]
+            if item["channel"] == "email")
+        self.assertEqual("unverified", restarted_email["release_state"])
 
 
 if __name__ == "__main__":

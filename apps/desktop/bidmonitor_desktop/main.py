@@ -4,11 +4,15 @@ import json
 import logging
 import os
 import sys
+import threading
+import time
 from pathlib import Path
 
 from . import paths
 from .application import DesktopApplication
 from .redaction import SecretRedactionFilter
+# Kept as a module attribute only for legacy patch compatibility; continuous CLI
+# monitoring runs through DesktopApplication's lifecycle Interface, never Scheduler.
 from .scheduler.runner import Scheduler
 from .utils.system import tray_dependency_diagnostics
 
@@ -266,8 +270,10 @@ def main(argv=None, application=None):
             return 0
         if args.verify_backup is not None:
             result = app.verify_backup(args.verify_backup)
+            notice = (f"；公告 {result['database']['notice_count']} 条"
+                      if result.get("database") else "")
             print(
-                f"备份有效：{result['backup_file']}；公告 {result['database']['notice_count']} 条；"
+                f"备份有效：{result['backup_file']}{notice}；"
                 "不含 Windows 凭据，恢复后需重新授权秘密。"
             )
             return 0
@@ -364,15 +370,39 @@ def main(argv=None, application=None):
                 print(configuration_error["source_error"], file=sys.stderr)
                 return 2
             schedule_config = config.get("schedule", {})
-            scheduler = Scheduler(
-                interval_minutes=schedule_config.get("interval_minutes", snapshot.interval),
-                run_immediately=schedule_config.get("run_immediately", True),
-            )
+            if not isinstance(schedule_config, dict):
+                schedule_config = {}
+            interval_minutes = schedule_config.get("interval_minutes", snapshot.interval)
+            run_immediately = schedule_config.get("run_immediately", True)
+            finished = threading.Event()
+            run_results = []
+
+            def on_result(result):
+                run_results.append(result)
+                if result.get("source_error"):
+                    print(result["source_error"], file=sys.stderr)
+
             logging.getLogger("main").info("定时监控已启动，按 Ctrl+C 停止")
             try:
-                scheduler.start(lambda: app.run_once(snapshot))
+                app.start_monitoring(
+                    snapshot,
+                    result_callback=on_result,
+                    finished_callback=finished.set,
+                    interval_minutes=interval_minutes,
+                    run_immediately=run_immediately,
+                )
+                # Short timed waits stay interruptible by Ctrl+C on Windows as well.
+                while not finished.wait(0.1):
+                    pass
+            except KeyboardInterrupt:
+                logging.getLogger("main").info("收到停止信号，正在停止定时监控")
             finally:
                 app.stop()
+                deadline = time.monotonic() + 10
+                while time.monotonic() < deadline and not finished.wait(0.05):
+                    pass
+            if run_results and run_results[-1].get("error_code") == "MONITOR_RUNTIME_ERROR":
+                return 1
         return 0
     except (OSError, ValueError, TypeError, RuntimeError) as error:
         print(f"错误：{error}", file=sys.stderr)
