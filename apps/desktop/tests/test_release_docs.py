@@ -120,15 +120,28 @@ class ReleaseDocumentationTest(unittest.TestCase):
             self.assertIn(contract, acceptance)
 
     def test_minimal_deployment_doc_byte_total_matches_real_files(self):
+        from apps.desktop.packaging.release import canonical_document_bytes
+
         doc_files = [
             RELEASE_DOCS / "USER-GUIDE.zh-CN.md",
             RELEASE_DOCS / "RELEASE-NOTES.md",
             RELEASE_DOCS / "SMARTSCREEN.md",
             ROOT / "LICENSE",
         ]
-        total = sum(path.stat().st_size for path in doc_files)
+        # Canonical LF bytes are what release.py finalize writes on every OS.
+        lf_total = sum(len(canonical_document_bytes(path)) for path in doc_files)
+        independent_lf_total = sum(len(path.read_bytes().replace(b"\r\n", b"\n")) for path in doc_files)
+        self.assertEqual(independent_lf_total, lf_total)
         acceptance = (ROOT / "apps/desktop/docs/acceptance/issue-15.md").read_text(encoding="utf-8")
-        self.assertIn(f"{total:,} 字节", acceptance)
+        self.assertIn(f"{lf_total:,} 字节", acceptance)
+
+    def test_gitattributes_forces_lf_eol_for_all_release_document_sources(self):
+        attrs = (ROOT / ".gitattributes").read_text(encoding="utf-8")
+        for rule in (
+                "/LICENSE text eol=lf",
+                "apps/desktop/docs/release/*.md text eol=lf",
+                "apps/desktop/packaging/LICENSE.txt text eol=lf"):
+            self.assertIn(rule, attrs)
 
     def test_user_guide_cli_flags_exist_in_desktop_cli_parser(self):
         import re

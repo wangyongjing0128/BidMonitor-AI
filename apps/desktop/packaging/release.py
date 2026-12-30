@@ -61,6 +61,11 @@ def _verify_package_identity(manifest, identity, kind):
             raise ReleaseCommandError(f"{kind}清单字段 {key} 与确认的发布标签不一致")
 
 
+def canonical_document_bytes(source):
+    """发布文档统一规范为 UTF-8 LF 字节，避免 Windows checkout CRLF 造成跨平台字节漂移。"""
+    return Path(source).read_bytes().replace(b"\r\n", b"\n")
+
+
 def _asset(path):
     return {
         "size_bytes": path.stat().st_size,
@@ -94,25 +99,29 @@ def finalize_delivery(tag, commit, portable_dir, installer_dir, output_dir):
     _verify_package_identity(_read_json(archive_manifest_path), identity, "便携包")
     _verify_package_identity(_read_json(installer_manifest_path), identity, "安装器")
     for name, source in DOCUMENTS.items():
-        if not source.is_file() or not source.read_text(encoding="utf-8").strip():
+        if not source.is_file() or not canonical_document_bytes(source).strip():
             raise ReleaseCommandError(f"缺少非空发布文档：{name}")
+        # Decode as UTF-8 up front so non-UTF-8 docs fail before creating output.
+        canonical_document_bytes(source).decode("utf-8")
 
     output = Path(output_dir).resolve()
     if output.exists():
         raise ReleaseCommandError("发布输出目录必须不存在，拒绝覆盖或混入旧资产")
     output.mkdir(parents=True)
-    sources = {
+    package_sources = {
         archive.name: archive,
         archive_manifest_path.name: archive_manifest_path,
         Path(str(archive) + ".sha256").name: Path(str(archive) + ".sha256"),
         installer.name: installer,
         installer_manifest_path.name: installer_manifest_path,
         Path(str(installer) + ".sha256").name: Path(str(installer) + ".sha256"),
-        **DOCUMENTS,
     }
-    for name, source in sources.items():
+    for name, source in package_sources.items():
         shutil.copyfile(source, output / name)
-    assets = {name: _asset(output / name) for name in sorted(sources)}
+    for name, source in DOCUMENTS.items():
+        (output / name).write_bytes(canonical_document_bytes(source))
+    asset_names = sorted(set(package_sources) | set(DOCUMENTS))
+    assets = {name: _asset(output / name) for name in asset_names}
     manifest = {
         "schema_version": 1,
         "product": "BidMonitorDesktop",
@@ -167,6 +176,11 @@ def verify_delivery(delivery, expected_tag=None, expected_commit=None):
     expected_assets = actual_names - {DELIVERY_MANIFEST, CHECKSUMS}
     if set(assets) != expected_assets or not set(DOCUMENTS).issubset(assets):
         raise ReleaseCommandError("发布文件集合、文档或汇总清单不一致")
+    for name in DOCUMENTS:
+        doc_bytes = (delivery / name).read_bytes()
+        if b"\r" in doc_bytes or not doc_bytes.strip():
+            raise ReleaseCommandError(f"发布文档不是规范 UTF-8 LF 非空文本：{name}")
+        doc_bytes.decode("utf-8")
     for name, entry in assets.items():
         if (Path(name).name != name or not isinstance(entry, dict)
                 or set(entry) != {"size_bytes", "sha256"}

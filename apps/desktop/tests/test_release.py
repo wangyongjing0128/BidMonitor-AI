@@ -195,6 +195,70 @@ class ReleaseDeliveryCommandTest(unittest.TestCase):
         verified = self.command(SCRIPT, "verify", "--delivery-dir", delivery)
         self.assertNotEqual(0, verified.returncode)
         self.assertNotIn('"status": "passed"', verified.stdout)
+    def test_finalize_normalizes_crlf_source_docs_to_lf_and_verify_rejects_crlf_even_when_rehashed(self):
+        from unittest.mock import patch
+        from apps.desktop.packaging import release as release_module
+
+        case = self.root / "crlf-docs"
+        case.mkdir()
+        portable, installer = self.build_packages(case, "v1.8.0")
+        crlf_dir = case / "crlf-source-docs"
+        crlf_dir.mkdir()
+        crlf_documents = {}
+        lf_sizes = {}
+        crlf_sizes = {}
+        for name, source in release_module.DOCUMENTS.items():
+            lf_bytes = source.read_bytes().replace(b"\r\n", b"\n")
+            crlf_bytes = lf_bytes.replace(b"\n", b"\r\n")
+            target = crlf_dir / name
+            target.write_bytes(crlf_bytes)
+            crlf_documents[name] = target
+            lf_sizes[name] = len(lf_bytes)
+            crlf_sizes[name] = len(crlf_bytes)
+        self.assertLess(sum(lf_sizes.values()), sum(crlf_sizes.values()))
+
+        delivery = case / "delivery"
+        with patch.object(release_module, "DOCUMENTS", crlf_documents):
+            result = release_module.finalize_delivery(
+                "v1.8.0", COMMIT, portable, installer, delivery)
+        self.assertEqual("passed", result["status"])
+        self.assertEqual(sum(lf_sizes.values()), sum((delivery / n).stat().st_size for n in crlf_documents))
+        for name, expected_lf_size in lf_sizes.items():
+            data = (delivery / name).read_bytes()
+            self.assertEqual(expected_lf_size, len(data), name)
+            self.assertNotIn(b"\r", data, name)
+        self.assertNotEqual(sum(crlf_sizes.values()),
+                            sum((delivery / n).stat().st_size for n in crlf_documents))
+
+        # Replace one delivered doc with CRLF bytes and re-sign all manifests/checksums;
+        # verify must still refuse non-LF release documents on semantic grounds.
+        victim_name = next(iter(crlf_documents))
+        victim = delivery / victim_name
+        victim.write_bytes(victim.read_bytes().replace(b"\n", b"\r\n"))
+        self._rehash_delivery_metadata(delivery)
+        with self.assertRaises(release_module.ReleaseCommandError) as caught:
+            release_module.verify_delivery(delivery)
+        self.assertIn("LF", str(caught.exception))
+
+    @staticmethod
+    def _rehash_delivery_metadata(delivery):
+        delivery = Path(delivery)
+        summary_path = delivery / "RELEASE-MANIFEST.json"
+        summary = json.loads(summary_path.read_text(encoding="utf-8"))
+        for name in summary["assets"]:
+            target = delivery / name
+            summary["assets"][name] = {
+                "size_bytes": target.stat().st_size,
+                "sha256": hashlib.sha256(target.read_bytes()).hexdigest(),
+            }
+        summary_path.write_bytes(
+            json.dumps(summary, ensure_ascii=False, indent=2, sort_keys=True).encode("utf-8") + b"\n")
+        checksum_lines = []
+        for path in sorted(delivery.iterdir(), key=lambda p: p.name):
+            if path.is_file() and path.name != "SHA256SUMS.txt":
+                checksum_lines.append(f"{hashlib.sha256(path.read_bytes()).hexdigest()} *{path.name}\n")
+        (delivery / "SHA256SUMS.txt").write_text("".join(checksum_lines), encoding="ascii")
+
     def test_verify_rejects_self_consistently_rehashed_malformed_package_manifest_cleanly(self):
         case = self.root / "rehashed-tamper"
         case.mkdir()
@@ -229,11 +293,7 @@ class ReleaseDeliveryCommandTest(unittest.TestCase):
             }
         summary_path.write_bytes(
             json.dumps(summary, ensure_ascii=False, indent=2, sort_keys=True).encode("utf-8") + b"\n")
-        checksum_lines = []
-        for path in sorted(delivery.iterdir(), key=lambda p: p.name):
-            if path.is_file() and path.name != "SHA256SUMS.txt":
-                checksum_lines.append(f"{hashlib.sha256(path.read_bytes()).hexdigest()} *{path.name}\n")
-        (delivery / "SHA256SUMS.txt").write_text("".join(checksum_lines), encoding="ascii")
+        self._rehash_delivery_metadata(delivery)
 
         verified = self.command(SCRIPT, "verify", "--delivery-dir", delivery)
         self.assertNotEqual(0, verified.returncode)
