@@ -68,6 +68,16 @@ $PSNativeCommandUseErrorActionPreference = $false
 $stage = "start"
 $installerExit = $null
 $launchErrorType = $null
+$pathsExit = $null
+$expectedHome = $null
+$actualHome = $null
+$pathText = $null
+# Frozen desktop stdout is UTF-8. The disposable pwsh must decode it as UTF-8,
+# rather than interpreting the Chinese field label with the host code page.
+[Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
+$OutputEncoding = [Console]::OutputEncoding
+$env:PYTHONUTF8 = "1"
+$env:PYTHONIOENCODING = "utf-8"
 try {
     $stage = "profile_resolve"
     $profile = [Environment]::GetFolderPath([Environment+SpecialFolder]::UserProfile)
@@ -138,10 +148,17 @@ try {
     $stage = "data_paths"
     $paths = @(& $exe --data-paths)
     $pathsExit = $LASTEXITCODE
-    if ($pathsExit -ne 0) { throw "Data path readback failed" }
-    $expectedHome = Join-Path $env:LOCALAPPDATA "BidMonitor\Desktop"
     $pathText = $paths | Out-String
-    if (-not $pathText.Contains("数据目录：$expectedHome")) { throw "Unexpected data home" }
+    $expectedHome = [IO.Path]::GetFullPath((Join-Path $env:LOCALAPPDATA "BidMonitor\Desktop"))
+    if ($pathsExit -ne 0) { throw "Data path readback failed" }
+    $pathLines = @($paths | ForEach-Object { [string]$_ } | Where-Object {
+        $_.StartsWith("数据目录：", [StringComparison]::Ordinal)
+    })
+    if ($pathLines.Count -ne 1) { throw "Expected exactly one data-home line" }
+    $actualHome = [IO.Path]::GetFullPath($pathLines[0].Substring("数据目录：".Length).Trim())
+    if (-not [String]::Equals($actualHome, $expectedHome, [StringComparison]::OrdinalIgnoreCase)) {
+        throw "Data home mismatch"
+    }
 
     $stage = "build_info"
     $build = @(& $exe --build-info)
@@ -165,7 +182,10 @@ try {
         is_administrator = $isAdmin
         profile = $profile
         local_app_data = $env:LOCALAPPDATA
-        data_home = $expectedHome
+        data_home = $actualHome
+        expected_data_home = $expectedHome
+        actual_data_home = $actualHome
+        data_paths_output = $pathText
         current_user_registry = $true
         install_location = $registration.InstallLocation
         display_version = $registration.DisplayVersion
@@ -178,6 +198,10 @@ try {
         child_error_type = $_.Exception.GetType().FullName
         installer_exit_code = $installerExit
         launch_error_type = $launchErrorType
+        data_paths_exit_code = $pathsExit
+        expected_data_home = $expectedHome
+        actual_data_home = $actualHome
+        data_paths_output = $pathText
         error = "omitted"
     } | ConvertTo-Json | Set-Content -LiteralPath "$Root\child-error.json" -Encoding utf8
     exit 1
@@ -204,6 +228,10 @@ try {
         $state.child_error_type = $childFailure.child_error_type
         $state.installer_exit_code = $childFailure.installer_exit_code
         $state.launch_error_type = $childFailure.launch_error_type
+        $state.data_paths_exit_code = $childFailure.data_paths_exit_code
+        $state.expected_data_home = $childFailure.expected_data_home
+        $state.actual_data_home = $childFailure.actual_data_home
+        $state.data_paths_output = $childFailure.data_paths_output
     }
     if ($process.ExitCode -ne 0) { throw "Native child failed" }
 

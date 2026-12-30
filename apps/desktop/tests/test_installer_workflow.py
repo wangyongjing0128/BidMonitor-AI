@@ -177,5 +177,20 @@ class InstallerWorkflowTest(unittest.TestCase):
         self.assertIn('"/SP-"', child)
 
 
+    def test_standard_user_data_paths_use_utf8_and_exact_normalized_path_with_evidence(self):
+        script = (ROOT / "apps/desktop/packaging/standard_user_acceptance.ps1").read_text(encoding="utf-8")
+        child = script.split("@'", 1)[1].split("'@", 1)[0]
+
+        self.assertIn("[Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)", child)
+        self.assertIn('$env:PYTHONUTF8 = "1"', child)
+        self.assertIn('$env:PYTHONIOENCODING = "utf-8"', child)
+        self.assertIn("data_paths_exit_code", child)
+        self.assertIn("expected_data_home", child)
+        self.assertIn("actual_data_home", child)
+        self.assertIn("data_paths_output", child)
+        self.assertIn("OrdinalIgnoreCase", child)
+        self.assertNotIn("$pathText.Contains", child)
+
+
 if __name__ == "__main__":
     unittest.main()

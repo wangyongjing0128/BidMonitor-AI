@@ -2,7 +2,7 @@
 
 验证日期：2026-12-29；2026-12-30 追加首次云端失败及修复。分支 `issue/14-per-user-installer`，基线 `aa224b6cd152e44923dad539a034204d0883ae83`（已集成 #2–#9/#13）。本子分支只提交本地实现，并按主代理明确要求合并 integration 修复；不推送、不关闭 Issue，也不创建正式 Release。
 
-**当前结论：跨版本升级已真实通过。最新 run 52666250744 的标准用户隔离清理已成功（owned_data_removed=true、无 cleanup_errors），但 native_install exit 1 且没有 install.log；当前 HEAD 改为 Start-Process 真实进程启动并记录实际退出码/启动异常和日志核验，尚未云端复验，完整验收仍不是 `passed`。**
+**当前结论：跨版本升级已真实通过。run 52668002252 证明 Start-Process 修复有效：标准用户 native installer exit=0、安装日志生成、用户/拥有数据清理成功，且安装日志明确 User privileges: None 与 HKCU；失败已移到 data_paths。当前 HEAD 修正该子进程 UTF-8 解码和精确路径读回，尚未云端复验，完整验收仍不是 `passed`。**
 
 ## 2026-12-30 首次云端失败与修复
 
@@ -164,6 +164,24 @@ Run [52666250744](https://github.com/wangyongjing0128/BidMonitor-AI/actions/runs
 安装日志明确指向用户可写根的 `install.log`；进程返回 0 但日志不存在或为空仍会失败。若临时用户执行策略不允许 Start-Process，启动异常类型和阶段将如实形成 `blocked/failed`，不会变成通过。目标是下一次原生运行实际完成安装及 HKCU/路径读回，而不是只改善错误报告。
 
 本轮桌面全套 **218 tests，OK（15.353s）**，actionlint 1.7.7 全部 workflow 无诊断。新的启动方式尚未在新 HEAD 原生运行，标准用户与整票仍待验证。
+
+## 2026-12-30 标准用户 data-paths UTF-8 与精确路径修复
+
+Run [52668002252](https://github.com/wangyongjing0128/BidMonitor-AI/actions/runs/52668002252) 的证据提交为 `b48a2dfbb43f37922d95ac6b10d83abfa015c80e`，安装器 SHA-256 为 **`a0fdc6ddab0bb24dede5153233e4460eae2dedcc2b09f1d02d4284e37b4dd73a`**。原始主证据和标准用户证据分别保存为 `evidence/issue-14-native-52668002252.json`、`evidence/issue-14-standard-user-52668002252.json`。
+
+真实进展：Start-Process 启动有效，native installer exit=0，`standard-user-install.log` 完整生成；用户及拥有数据清理成功。安装日志明确记录 `User privileges: None`、`Administrative install mode: No`、`Install mode root key: HKEY_CURRENT_USER`，并在该一次性用户 profile 下创建 Temp、开始菜单和卸载注册。因此标准用户实际安装已经发生，失败不是安装权限回退。
+
+当前唯一失败阶段为 `data_paths`。旧子 pwsh 没有显式按冻结 exe 的 UTF-8 stdout 解码，并用 `$pathText.Contains("数据目录：...")` 同时依赖中文标签与模糊子串。现有证据无法区分 exe 非零、中文输出解码或路径差异。
+
+修正后：
+
+- 一次性子进程设置 `[Console]::OutputEncoding`/`OutputEncoding` 为 UTF-8，并只在该测试进程设置 PYTHONUTF8/PYTHONIOENCODING；
+- 保存 `data_paths_exit_code`、期望/实际测试路径和只包含一次性测试目录的 sanitized `data_paths_output`；
+- 必须恰好解析出一条 `数据目录：` 记录，去除标签后使用 `GetFullPath` 规范化；
+- 使用 `String.Equals(..., OrdinalIgnoreCase)` 做 Windows 精确路径相等，禁止 `Contains` 绕过；
+- 非管理员 token、当前用户 HKCU、版本、用户删除和拥有数据清理仍全部为必要条件。
+
+本轮桌面全套 **219 tests，OK（18.290s）**，actionlint 1.7.7 全部 workflow 无诊断。新的编码/路径读回尚未在新 HEAD 原生运行，不能提前把标准用户或整票标为通过。
 
 ## 验收项逐项证据
 

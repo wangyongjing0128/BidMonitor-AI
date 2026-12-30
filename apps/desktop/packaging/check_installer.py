@@ -535,7 +535,9 @@ def run_standard_user_acceptance(args, evidence):
             or result.get("child_exit_code") != 0
             or native.get("is_administrator") is not False
             or native.get("current_user_registry") is not True
-            or native.get("data_home") != expected_home
+            or native.get("data_paths_exit_code") != 0
+            or ntpath.normcase(ntpath.normpath(native.get("data_home", ""))) != ntpath.normcase(ntpath.normpath(expected_home))
+            or ntpath.normcase(ntpath.normpath(native.get("actual_data_home", ""))) != ntpath.normcase(ntpath.normpath(native.get("expected_data_home", "")))
             or native.get("build_info", {}).get("display_version") != evidence["version"]):
         raise AcceptanceError(
             f"一次性标准用户原生验收未通过或被安全策略阻止：{result.get('status')}")

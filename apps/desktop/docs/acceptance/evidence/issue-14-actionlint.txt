@@ -80,3 +80,12 @@ Evidence now includes actual installer_exit_code and sanitized launch_error_type
 Safety parameters and isolated DIR/LOG are unchanged; passwords/private environment remain omitted.
 Tests: 218 desktop tests OK (15.353s); actionlint all workflows exit 0, no diagnostics.
 Boundary: new launch method has not run on the new HEAD; blocked/failed cannot pass.
+
+2026-12-30 standard-user data-path decoding fix after run 52668002252:
+Native installer exit 0 and install log generated; install log shows User privileges: None and HKCU.
+Failure moved to data_paths; user/owned-data cleanup succeeded.
+Installer SHA-256: a0fdc6ddab0bb24dede5153233e4460eae2dedcc2b09f1d02d4284e37b4dd73a
+Child now records pathsExit, expected/actual test paths and isolated-only output; UTF-8 decoding is explicit.
+Path acceptance uses one parsed data-home line and normalized OrdinalIgnoreCase equality, never Contains.
+Tests: 219 desktop tests OK (18.290s); actionlint all workflows exit 0, no diagnostics.
+Boundary: revised path readback has not run on the new HEAD; full acceptance remains not passed.
