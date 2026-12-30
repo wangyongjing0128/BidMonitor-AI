@@ -1,0 +1,352 @@
+{
+  "schema_version": 1,
+  "started_at": "2026-12-30T01:36:53.540130+00:00",
+  "status": "failed",
+  "windows_acceptance": "failed",
+  "full_issue_14_acceptance": "not_passed",
+  "real_native_installer_and_application": false,
+  "python_simulated_installer_or_application": false,
+  "processes": [
+    {
+      "kind": "installer-fresh",
+      "executable": "D:\\a\\BidMonitor-AI\\BidMonitor-AI\\dist\\issue-14\\delivery\\BidMonitorDesktop-Setup-1.8.0-dev.e302f87ab50c-windows-x64.exe",
+      "arguments": [
+        "/VERYSILENT",
+        "/SUPPRESSMSGBOXES",
+        "/NORESTART",
+        "/SP-",
+        "/DIR=D:\\a\\BidMonitor-AI\\BidMonitor-AI\\dist\\issue-14\\evidence\\installer-blackbox-run-h8ox0uim\\program\\BidMonitorDesktop",
+        "/LOG=D:\\a\\BidMonitor-AI\\BidMonitor-AI\\dist\\issue-14\\evidence\\01-fresh-install.log"
+      ],
+      "started_at": "2026-12-30T01:36:53.710395+00:00",
+      "status": "exited",
+      "pid": 8300,
+      "exit_code": 0,
+      "duration_seconds": 4.375,
+      "stdout": "",
+      "stderr": ""
+    },
+    {
+      "kind": "application-data-paths",
+      "executable": "D:\\a\\BidMonitor-AI\\BidMonitor-AI\\dist\\issue-14\\evidence\\installer-blackbox-run-h8ox0uim\\program\\BidMonitorDesktop\\BidMonitorDesktop.exe",
+      "arguments": [
+        "--data-paths"
+      ],
+      "started_at": "2026-12-30T01:36:59.228837+00:00",
+      "status": "exited",
+      "pid": 6344,
+      "exit_code": 0,
+      "duration_seconds": 0.438,
+      "stdout": "运行模式：安装模式\n数据目录：D:\\a\\BidMonitor-AI\\BidMonitor-AI\\dist\\issue-14\\evidence\\installer-blackbox-run-h8ox0uim\\appdata-local\\BidMonitor\\Desktop\n配置文件：D:\\a\\BidMonitor-AI\\BidMonitor-AI\\dist\\issue-14\\evidence\\installer-blackbox-run-h8ox0uim\\appdata-local\\BidMonitor\\Desktop\\config\\config.yaml\n数据库：D:\\a\\BidMonitor-AI\\BidMonitor-AI\\dist\\issue-14\\evidence\\installer-blackbox-run-h8ox0uim\\appdata-local\\BidMonitor\\Desktop\\data\\bids.db\n日志文件：D:\\a\\BidMonitor-AI\\BidMonitor-AI\\dist\\issue-14\\evidence\\installer-blackbox-run-h8ox0uim\\appdata-local\\BidMonitor\\Desktop\\output_log.txt\n状态：路径选择不会自动移动、复制、覆盖或删除旧数据\n",
+      "stderr": ""
+    },
+    {
+      "kind": "application-add-source",
+      "executable": "D:\\a\\BidMonitor-AI\\BidMonitor-AI\\dist\\issue-14\\evidence\\installer-blackbox-run-h8ox0uim\\program\\BidMonitorDesktop\\BidMonitorDesktop.exe",
+      "arguments": [
+        "--add-source",
+        "安装黑盒受控来源",
+        "http://127.0.0.1:55157/notices"
+      ],
+      "started_at": "2026-12-30T01:37:00.069302+00:00",
+      "status": "exited",
+      "pid": 2380,
+      "exit_code": 0,
+      "duration_seconds": 0.406,
+      "stdout": "已登记来源：安装黑盒受控来源 | http://127.0.0.1:55157/notices\n",
+      "stderr": ""
+    },
+    {
+      "kind": "application-crawl",
+      "executable": "D:\\a\\BidMonitor-AI\\BidMonitor-AI\\dist\\issue-14\\evidence\\installer-blackbox-run-h8ox0uim\\program\\BidMonitorDesktop\\BidMonitorDesktop.exe",
+      "arguments": [
+        "--crawl-once"
+      ],
+      "started_at": "2026-12-30T01:37:00.479055+00:00",
+      "status": "exited",
+      "pid": 9088,
+      "exit_code": 0,
+      "duration_seconds": 1.875,
+      "stdout": "本次新增 1 条；本次初始化采集器 1 个\n已登记来源 1 个（有效 1 个）；已验证来源 1 个。登记不代表实际可用或完整覆盖。\n来源状态：安装黑盒受控来源 | 最近采集成功；最近验证：2026-12-30T01:37:02.318993+00:00。不代表以后持续可用或完整覆盖\n",
+      "stderr": "2026-12-30 01:37:00,851 - root - INFO - [DEBUG] Selenium模式: 禁用\n2026-12-30 01:37:00,853 - root - INFO - [OK] Loaded custom crawler: 安装黑盒受控来源\n2026-12-30 01:37:00,853 - root - INFO - ========================================\n2026-12-30 01:37:00,853 - root - INFO - Start crawling at 2026-12-30 01:37:00\n2026-12-30 01:37:00,855 - root - INFO - Crawling: 安装黑盒受控来源...\n2026-12-30 01:37:00,855 - crawler.安装黑盒受控来源 - INFO - [安装黑盒受控来源] Starting crawl, 1 page(s)\n2026-12-30 01:37:02,313 - crawler.安装黑盒受控来源 - INFO - [安装黑盒受控来源] Got 2 items from http://127.0.0.1:55157/notices\n2026-12-30 01:37:02,313 - crawler.安装黑盒受控来源 - INFO - [安装黑盒受控来源] Crawl done, got 2 items total\n2026-12-30 01:37:02,316 - root - INFO - [OK] 安装黑盒受控来源: Found 2 items, 1 new matches\n2026-12-30 01:37:02,316 - root - INFO - ========================================\n2026-12-30 01:37:02,316 - root - INFO - ✅ 已关闭共享浏览器，释放内存\n"
+    },
+    {
+      "kind": "application-history-fresh",
+      "executable": "D:\\a\\BidMonitor-AI\\BidMonitor-AI\\dist\\issue-14\\evidence\\installer-blackbox-run-h8ox0uim\\program\\BidMonitorDesktop\\BidMonitorDesktop.exe",
+      "arguments": [
+        "--history"
+      ],
+      "started_at": "2026-12-30T01:37:02.355468+00:00",
+      "status": "exited",
+      "pid": 4580,
+      "exit_code": 0,
+      "duration_seconds": 0.391,
+      "stdout": "历史结果共 1 条\n无人机巡检服务采购公告 | 未知日期 | 安装黑盒受控来源 | http://127.0.0.1:55157/notice/1\n",
+      "stderr": ""
+    },
+    {
+      "kind": "installer-upgrade",
+      "executable": "D:\\a\\BidMonitor-AI\\BidMonitor-AI\\dist\\issue-14\\delivery\\BidMonitorDesktop-Setup-1.8.0-dev.e302f87ab50c-windows-x64.exe",
+      "arguments": [
+        "/VERYSILENT",
+        "/SUPPRESSMSGBOXES",
+        "/NORESTART",
+        "/SP-",
+        "/DIR=D:\\a\\BidMonitor-AI\\BidMonitor-AI\\dist\\issue-14\\evidence\\installer-blackbox-run-h8ox0uim\\program\\BidMonitorDesktop",
+        "/LOG=D:\\a\\BidMonitor-AI\\BidMonitor-AI\\dist\\issue-14\\evidence\\02-upgrade.log"
+      ],
+      "started_at": "2026-12-30T01:37:03.158997+00:00",
+      "status": "exited",
+      "pid": 924,
+      "exit_code": 0,
+      "duration_seconds": 3.735,
+      "stdout": "",
+      "stderr": ""
+    },
+    {
+      "kind": "application-verify-upgrade-backup",
+      "executable": "D:\\a\\BidMonitor-AI\\BidMonitor-AI\\dist\\issue-14\\evidence\\installer-blackbox-run-h8ox0uim\\program\\BidMonitorDesktop\\BidMonitorDesktop.exe",
+      "arguments": [
+        "--verify-backup",
+        "D:\\a\\BidMonitor-AI\\BidMonitor-AI\\dist\\issue-14\\evidence\\installer-blackbox-run-h8ox0uim\\appdata-local\\BidMonitor\\Desktop\\backups\\upgrades\\upgrade-2026-12-30T01-37-03-825643-00-00-3356-0.zip"
+      ],
+      "started_at": "2026-12-30T01:37:06.891164+00:00",
+      "status": "exited",
+      "pid": 6216,
+      "exit_code": 0,
+      "duration_seconds": 0.468,
+      "stdout": "备份有效：D:\\a\\BidMonitor-AI\\BidMonitor-AI\\dist\\issue-14\\evidence\\installer-blackbox-run-h8ox0uim\\appdata-local\\BidMonitor\\Desktop\\backups\\upgrades\\upgrade-2026-12-30T01-37-03-825643-00-00-3356-0.zip；公告 1 条；不含 Windows 凭据，恢复后需重新授权秘密。\n",
+      "stderr": ""
+    },
+    {
+      "kind": "application-history-upgraded",
+      "executable": "D:\\a\\BidMonitor-AI\\BidMonitor-AI\\dist\\issue-14\\evidence\\installer-blackbox-run-h8ox0uim\\program\\BidMonitorDesktop\\BidMonitorDesktop.exe",
+      "arguments": [
+        "--history"
+      ],
+      "started_at": "2026-12-30T01:37:07.356767+00:00",
+      "status": "exited",
+      "pid": 1112,
+      "exit_code": 0,
+      "duration_seconds": 0.391,
+      "stdout": "历史结果共 1 条\n无人机巡检服务采购公告 | 未知日期 | 安装黑盒受控来源 | http://127.0.0.1:55157/notice/1\n",
+      "stderr": ""
+    },
+    {
+      "kind": "installer-expected-failure",
+      "executable": "D:\\a\\BidMonitor-AI\\BidMonitor-AI\\dist\\issue-14\\delivery\\BidMonitorDesktop-Setup-1.8.0-dev.e302f87ab50c-windows-x64.exe",
+      "arguments": [
+        "/VERYSILENT",
+        "/SUPPRESSMSGBOXES",
+        "/NORESTART",
+        "/SP-",
+        "/DIR=D:\\a\\BidMonitor-AI\\BidMonitor-AI\\dist\\issue-14\\evidence\\installer-blackbox-run-h8ox0uim\\program\\BidMonitorDesktop",
+        "/LOG=D:\\a\\BidMonitor-AI\\BidMonitor-AI\\dist\\issue-14\\evidence\\03-failed-upgrade.log",
+        "/NOCLOSEAPPLICATIONS"
+      ],
+      "started_at": "2026-12-30T01:37:07.750067+00:00",
+      "status": "exited",
+      "pid": 6288,
+      "exit_code": 5,
+      "duration_seconds": 4.828,
+      "stdout": "",
+      "stderr": ""
+    },
+    {
+      "kind": "application-verify-failure-backup",
+      "executable": "D:\\a\\BidMonitor-AI\\BidMonitor-AI\\dist\\issue-14\\evidence\\installer-blackbox-run-h8ox0uim\\program\\BidMonitorDesktop\\BidMonitorDesktop.exe",
+      "arguments": [
+        "--verify-backup",
+        "D:\\a\\BidMonitor-AI\\BidMonitor-AI\\dist\\issue-14\\evidence\\installer-blackbox-run-h8ox0uim\\appdata-local\\BidMonitor\\Desktop\\backups\\upgrades\\upgrade-2026-12-30T01-37-08-388983-00-00-6192-0.zip"
+      ],
+      "started_at": "2026-12-30T01:37:12.579650+00:00",
+      "status": "exited",
+      "pid": 3804,
+      "exit_code": 0,
+      "duration_seconds": 0.406,
+      "stdout": "备份有效：D:\\a\\BidMonitor-AI\\BidMonitor-AI\\dist\\issue-14\\evidence\\installer-blackbox-run-h8ox0uim\\appdata-local\\BidMonitor\\Desktop\\backups\\upgrades\\upgrade-2026-12-30T01-37-08-388983-00-00-6192-0.zip；公告 1 条；不含 Windows 凭据，恢复后需重新授权秘密。\n",
+      "stderr": ""
+    },
+    {
+      "kind": "application-failure-recovery",
+      "executable": "D:\\a\\BidMonitor-AI\\BidMonitor-AI\\dist\\issue-14\\evidence\\installer-blackbox-run-h8ox0uim\\program\\BidMonitorDesktop\\BidMonitorDesktop.exe",
+      "arguments": [
+        "--restore-backup",
+        "D:\\a\\BidMonitor-AI\\BidMonitor-AI\\dist\\issue-14\\evidence\\installer-blackbox-run-h8ox0uim\\appdata-local\\BidMonitor\\Desktop\\backups\\upgrades\\upgrade-2026-12-30T01-37-08-388983-00-00-6192-0.zip",
+        "--yes"
+      ],
+      "started_at": "2026-12-30T01:37:12.989754+00:00",
+      "status": "exited",
+      "pid": 4832,
+      "exit_code": 0,
+      "duration_seconds": 0.406,
+      "stdout": "普通配置和数据库已恢复并通过校验；请重启应用查看。秘密不在备份中，请按界面说明重新授权。\n",
+      "stderr": ""
+    },
+    {
+      "kind": "application-history-recovered",
+      "executable": "D:\\a\\BidMonitor-AI\\BidMonitor-AI\\dist\\issue-14\\evidence\\installer-blackbox-run-h8ox0uim\\program\\BidMonitorDesktop\\BidMonitorDesktop.exe",
+      "arguments": [
+        "--history"
+      ],
+      "started_at": "2026-12-30T01:37:13.398004+00:00",
+      "status": "exited",
+      "pid": 6416,
+      "exit_code": 0,
+      "duration_seconds": 0.375,
+      "stdout": "历史结果共 1 条\n无人机巡检服务采购公告 | 未知日期 | 安装黑盒受控来源 | http://127.0.0.1:55157/notice/1\n",
+      "stderr": ""
+    },
+    {
+      "kind": "uninstaller-default-retain",
+      "executable": "D:\\a\\BidMonitor-AI\\BidMonitor-AI\\dist\\issue-14\\evidence\\installer-blackbox-run-h8ox0uim\\program\\BidMonitorDesktop\\unins000.exe",
+      "arguments": [
+        "/VERYSILENT",
+        "/SUPPRESSMSGBOXES",
+        "/NORESTART"
+      ],
+      "started_at": "2026-12-30T01:37:13.785459+00:00",
+      "status": "exited",
+      "pid": 7972,
+      "exit_code": 0,
+      "duration_seconds": 0.594,
+      "stdout": "",
+      "stderr": ""
+    },
+    {
+      "kind": "installer-reinstall",
+      "executable": "D:\\a\\BidMonitor-AI\\BidMonitor-AI\\dist\\issue-14\\delivery\\BidMonitorDesktop-Setup-1.8.0-dev.e302f87ab50c-windows-x64.exe",
+      "arguments": [
+        "/VERYSILENT",
+        "/SUPPRESSMSGBOXES",
+        "/NORESTART",
+        "/SP-",
+        "/DIR=D:\\a\\BidMonitor-AI\\BidMonitor-AI\\dist\\issue-14\\evidence\\installer-blackbox-run-h8ox0uim\\program\\BidMonitorDesktop",
+        "/LOG=D:\\a\\BidMonitor-AI\\BidMonitor-AI\\dist\\issue-14\\evidence\\04-reinstall.log"
+      ],
+      "started_at": "2026-12-30T01:37:14.379907+00:00",
+      "status": "exited",
+      "pid": 4196,
+      "exit_code": 0,
+      "duration_seconds": 2.734,
+      "stdout": "",
+      "stderr": ""
+    },
+    {
+      "kind": "application-history-reinstalled",
+      "executable": "D:\\a\\BidMonitor-AI\\BidMonitor-AI\\dist\\issue-14\\evidence\\installer-blackbox-run-h8ox0uim\\program\\BidMonitorDesktop\\BidMonitorDesktop.exe",
+      "arguments": [
+        "--history"
+      ],
+      "started_at": "2026-12-30T01:37:17.127184+00:00",
+      "status": "exited",
+      "pid": 2976,
+      "exit_code": 0,
+      "duration_seconds": 0.453,
+      "stdout": "历史结果共 1 条\n无人机巡检服务采购公告 | 未知日期 | 安装黑盒受控来源 | http://127.0.0.1:55157/notice/1\n",
+      "stderr": ""
+    },
+    {
+      "kind": "uninstaller-wrong-delete-confirmation",
+      "executable": "D:\\a\\BidMonitor-AI\\BidMonitor-AI\\dist\\issue-14\\evidence\\installer-blackbox-run-h8ox0uim\\program\\BidMonitorDesktop\\unins000.exe",
+      "arguments": [
+        "/VERYSILENT",
+        "/SUPPRESSMSGBOXES",
+        "/NORESTART",
+        "/DELETEDATA=错误短语"
+      ],
+      "started_at": "2026-12-30T01:37:17.578912+00:00",
+      "status": "running"
+    }
+  ],
+  "scenarios": {
+    "fresh_install": {
+      "status": "passed",
+      "current_user_registry": true,
+      "requires_administrator_contract_only": true,
+      "standard_user_acceptance": "not_run_admin_runner",
+      "registration": {
+        "install_location": "D:\\a\\BidMonitor-AI\\BidMonitor-AI\\dist\\issue-14\\evidence\\installer-blackbox-run-h8ox0uim\\program\\BidMonitorDesktop\\",
+        "display_version": "1.8.0-dev"
+      }
+    },
+    "installed_data_paths": {
+      "status": "passed",
+      "data_home": "D:\\a\\BidMonitor-AI\\BidMonitor-AI\\dist\\issue-14\\evidence\\installer-blackbox-run-h8ox0uim\\appdata-local\\BidMonitor\\Desktop",
+      "program_tree_unchanged": true,
+      "notice_count": 1
+    },
+    "upgrade": {
+      "status": "passed",
+      "scope": "same_version_overinstall",
+      "backup_created": true,
+      "backup_verified": true,
+      "backup_sha256": "86c070b07aa5ab332682f1135cd6c8552e30e0a67571189a707606a3e1ec3d60",
+      "history_preserved": true
+    },
+    "failed_upgrade_recovery": {
+      "status": "passed",
+      "installer_failed_as_injected": true,
+      "actual_post_failure_data_hashes": {
+        "config_sha256": "9a04e5eaeb07d4761d650f9d7a4bc9e814a5254cafe91eae6639dbf16c94dfff",
+        "database_sha256": "fc31a18df84ded712d65f19c580dc9e89760eae77cbfe38bf24d93711e807f14"
+      },
+      "backup_created_before_failure": true,
+      "backup_verified": true,
+      "deterministic_valid_wrong_state_restored_by_real_application": true
+    },
+    "uninstall_retain": {
+      "status": "passed",
+      "config_database_logs_and_backups_retained": true
+    }
+  },
+  "execution_token": {
+    "is_admin": true,
+    "standard_user_acceptance": "not_run_admin_runner",
+    "no_admin_evidence": "inno_lowest_contract_and_hkcu_only"
+  },
+  "delivery_verification": {
+    "status": "passed",
+    "installer": "D:\\a\\BidMonitor-AI\\BidMonitor-AI\\dist\\issue-14\\delivery\\BidMonitorDesktop-Setup-1.8.0-dev.e302f87ab50c-windows-x64.exe",
+    "sha256": "fd43603b45fc87e12d8f959e5add0ee846a15e8d7fe8798dcee17da69e45639f",
+    "version": "1.8.0-dev",
+    "release_channel": "development",
+    "requires_administrator": false,
+    "uninstall_default": "retain"
+  },
+  "installer_sha256": "fd43603b45fc87e12d8f959e5add0ee846a15e8d7fe8798dcee17da69e45639f",
+  "version": "1.8.0-dev",
+  "release_channel": "development",
+  "commit": "e302f87ab50ceb8e2e0ba66c38b189b2f99fac95",
+  "current_user": "runneradmin",
+  "environment_strategy": "allowlist_without_explicit_home_or_runner_secrets",
+  "environment_allowlist": [
+    "APPDATA",
+    "COMSPEC",
+    "HOME",
+    "LOCALAPPDATA",
+    "NO_PROXY",
+    "NUMBER_OF_PROCESSORS",
+    "OS",
+    "PATH",
+    "PATHEXT",
+    "PROCESSOR_ARCHITECTURE",
+    "PROCESSOR_IDENTIFIER",
+    "PYTHONDONTWRITEBYTECODE",
+    "PYTHONIOENCODING",
+    "PYTHONUTF8",
+    "SYSTEMDRIVE",
+    "SYSTEMROOT",
+    "TEMP",
+    "TMP",
+    "USERPROFILE",
+    "WINDIR"
+  ],
+  "source": {
+    "kind": "controlled_local",
+    "url": "http://127.0.0.1:55157/notices"
+  },
+  "error": "[WinError 2] The system cannot find the file specified",
+  "traceback": "Traceback (most recent call last):\n  File \"D:\\a\\BidMonitor-AI\\BidMonitor-AI\\apps\\desktop\\packaging\\check_installer.py\", line 505, in main\n    run_blackbox(args, evidence)\n  File \"D:\\a\\BidMonitor-AI\\BidMonitor-AI\\apps\\desktop\\packaging\\check_installer.py\", line 443, in run_blackbox\n    wrong = run_process(\n            ^^^^^^^^^^^^\n  File \"D:\\a\\BidMonitor-AI\\BidMonitor-AI\\apps\\desktop\\packaging\\check_installer.py\", line 85, in run_process\n    process = subprocess.Popen(\n              ^^^^^^^^^^^^^^^^^\n  File \"C:\\hostedtoolcache\\windows\\Python\\3.12.10\\x64\\Lib\\subprocess.py\", line 1026, in __init__\n    self._execute_child(args, executable, preexec_fn, close_fds,\n  File \"C:\\hostedtoolcache\\windows\\Python\\3.12.10\\x64\\Lib\\subprocess.py\", line 1538, in _execute_child\n    hp, ht, pid, tid = _winapi.CreateProcess(executable, args,\n                       ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\nFileNotFoundError: [WinError 2] The system cannot find the file specified\n",
+  "finished_at": "2026-12-30T01:37:18.281276+00:00"
+}

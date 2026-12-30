@@ -2,7 +2,7 @@
 
 验证日期：2026-12-29；2026-12-30 追加首次云端失败及修复。分支 `issue/14-per-user-installer`，基线 `aa224b6cd152e44923dad539a034204d0883ae83`（已集成 #2–#9/#13）。本子分支只提交本地实现，并按主代理明确要求合并 integration 修复；不推送、不关闭 Issue，也不创建正式 Release。
 
-**当前结论：安装器、升级准备、手动下载/校验/启动、卸载数据规则及独立 Windows 黑盒入口已经实现；确定性测试通过不等于真实 Windows 验收。`081753b` 首轮 installer/UI/portable 失败；`f528497` 第二轮 portable/UI/Workbench 成功而 installer 准备失败；`dc3b4d1` 第三轮与 `85b9217` 第四轮 installer 均在非规格帮助探测阶段失败。当前修复 HEAD 尚未推送，真实 ISCC 编译和原生安装黑盒仍未进入。**
+**当前结论：`e302f87` 已完成真实 ISCC 编译并进入原生安装黑盒；fresh/data/upgrade/failed recovery/default retain 均有真实通过证据，但 wrong-delete-confirmation 因旧卸载器路径发生 WinError 2。当前修复 HEAD 尚未推送，错误确认及后续明确删除仍待云端复验。跨版本升级和标准用户 token 继续标记为未实测。**
 
 ## 2026-12-30 首次云端失败与修复
 
@@ -61,6 +61,26 @@
 workflow 中不再存在 `ISCC /?`、帮助输出/退出码、帮助内容匹配或 `$PSNativeCommandUseErrorActionPreference` 处理，也不再生成任何 help 证据字段。编译器是否真正可用完全由后续 `installer_package.py build` 的真实 ISCC 编译证明；该步骤失败必须使 run 失败，随后原生安装/升级/卸载黑盒仍不可跳过或忽略失败。
 
 更新后的 workflow 回归明确禁止所有帮助探针痕迹，并继续断言两个真实门禁无条件执行。本轮相关测试 **9 tests，OK（1.086s）**，其中 workflow 专项 4 项；actionlint 1.7.7 对全部 workflow 无诊断。第四轮失败仍需在新精确 HEAD 上复验，本地没有运行真实 ISCC 或安装器。
+
+## 2026-12-30 真实原生黑盒与卸载/重装竞态修复
+
+云端提交 `e302f87` 的 installer run [52655718676](https://github.com/wangyongjing0128/BidMonitor-AI/actions/runs/52655718676) 已完成真实 ISCC 编译并运行原生安装器/应用。安装器 SHA-256 为 **`fd43603b45fc87e12d8f959e5add0ee846a15e8d7fe8798dcee17da69e45639f`**。下载证据原目录为 `/tmp/opencode/issue-14-native-52655718676`；不含秘密的原始失败 JSON 已保存为 `evidence/issue-14-native-52655718676.json`。
+
+### 实际通过与真实失败范围
+
+- **通过**：fresh install、安装数据路径/程序目录不变、同版本覆盖 upgrade、升级备份及验证、失败安装后的真实应用恢复、默认卸载保留。
+- **真实失败**：`uninstaller-wrong-delete-confirmation` 在 `Popen` 阶段抛出 WinError 2，真实卸载程序文件不存在；因此错误短语拒绝和其后的明确删除均没有形成通过证据。
+- 默认卸载父进程退出 0 且仅持续约 0.594s，随后重装退出 0；这不证明 Inno 的复制卸载子进程已完全结束。
+- 04 重装日志明确写入 `Creating new uninstall log: ...\unins001.dat` 和 `Dest filename: ...\unins001.exe`，而旧编排仍固定使用 `unins000.exe`。这证明产品安装脚本确实生成了新卸载器，根因是原生测试编排的异步等待和固定旧路径，不需要修改产品 Inno 脚本。
+
+### 原生修复
+
+1. 默认卸载父进程返回后，有界等待 HKCU 卸载注册消失，以及主程序、安装标记、旧 `uninsNNN.exe/.dat/.tmp` 和 `_iu*.tmp` 连续两次稳定消失；然后才允许重装。配置、数据库、日志和备份的保留断言在真实稳定后执行。
+2. 重装退出后立即读取当前 HKCU `UninstallString`，解析其中实际的 `uninsNNN.exe`，拒绝安装目录外或异常命名；连续两次核对同一路径、大小和 mtime，确保新卸载器存在且稳定。后续错误确认和明确删除都复用这个新路径，不再复用 `unins000.exe`。
+3. 错误确认场景不跳过：仍要求真实非零退出、数据保留，并再次核验同一注册卸载器稳定存在。明确删除后也等待真实卸载稳定，再检查选定目录消失和其他上下文哨兵。
+4. 新增记录轨迹编排回归，覆盖逐步消失、重装后 `unins001` 重绑定及完整调用顺序。这些本地测试不冒充原生 Windows 验收，只有新 HEAD 的真实 run 能解除上述失败。
+
+本轮完整桌面套件 **207 tests，OK（15.436s）**；actionlint 1.7.7 全部 workflow 无诊断。真实证据中的 `execution_token.is_admin=true`、`standard_user_acceptance=not_run_admin_runner`，升级仍为 `same_version_overinstall`；两个边界均未宣称实测通过。
 
 ## 验收项逐项证据
 

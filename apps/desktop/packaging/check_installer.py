@@ -154,7 +154,115 @@ def read_uninstall_registration():
         raise AcceptanceError(f"当前用户卸载注册表项不可用：{error}") from None
     if not uninstaller:
         raise AcceptanceError("当前用户卸载注册表项缺少 UninstallString")
-    return {"install_location": location, "display_version": version}
+    return {
+        "install_location": location, "display_version": version,
+        "uninstall_string": uninstaller,
+    }
+
+
+def _uninstall_registration_exists():
+    try:
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, UNINSTALL_KEY):
+            return True
+    except FileNotFoundError:
+        return False
+    except OSError as error:
+        raise AcceptanceError(f"无法读取卸载注册稳定状态：{error}") from None
+
+
+def _remaining_uninstall_artifacts(program):
+    program = Path(program)
+    pending = {
+        program / f"{PRODUCT}.exe", program / ".bidmonitor-installed",
+    }
+    if program.exists():
+        for pattern in ("unins*.exe", "unins*.dat", "unins*.tmp", "_iu*.tmp"):
+            pending.update(path for path in program.glob(pattern) if path.is_file())
+    return sorted(path.name for path in pending if path.exists())
+
+
+def wait_for_uninstall_to_settle(program, timeout=240, stable_polls=2, poll_interval=0.25,
+                                 registration_exists=None):
+    """Inno's first uninstaller may spawn a child; wait for observable native completion."""
+    program = Path(program).expanduser().resolve()
+    registration_exists = registration_exists or _uninstall_registration_exists
+    deadline = time.monotonic() + timeout
+    stable = 0
+    started = time.monotonic()
+    while True:
+        registered = bool(registration_exists())
+        remaining = _remaining_uninstall_artifacts(program)
+        if not registered and not remaining:
+            stable += 1
+        else:
+            stable = 0
+        if stable >= stable_polls:
+            return {
+                "status": "settled", "registry_absent": True,
+                "remaining_program_artifacts": remaining,
+                "stable_polls": stable,
+                "duration_seconds": round(time.monotonic() - started, 3),
+            }
+        if time.monotonic() >= deadline:
+            raise AcceptanceError(
+                "等待 Inno 卸载真实完成超时：注册仍存在={}，剩余程序文件={}".format(
+                    registered, remaining))
+        time.sleep(poll_interval)
+
+
+def _registered_uninstaller(program, registration):
+    raw = registration.get("uninstall_string", "")
+    if not isinstance(raw, str) or not raw.strip():
+        raise AcceptanceError("重装后的卸载注册缺少 UninstallString")
+    raw = raw.strip()
+    if raw.startswith('"'):
+        match = re.match(r'^"([^"]+)"(?:\s|$)', raw)
+        if not match:
+            raise AcceptanceError("重装后的 UninstallString 引号或参数格式无效")
+        raw = match.group(1)
+    candidate = Path(raw).expanduser().resolve()
+    program = Path(program).expanduser().resolve()
+    if (candidate.parent != program
+            or not re.fullmatch(r"unins\d+\.exe", candidate.name, re.IGNORECASE)):
+        raise AcceptanceError(f"注册的卸载器不在当前隔离安装目录或命名无效：{candidate.name}")
+    return candidate
+
+
+def wait_for_installed_uninstaller(program, timeout=240, stable_polls=2, poll_interval=0.25):
+    """Resolve the current uninsNNN.exe from HKCU and require stable registration and file data."""
+    program = Path(program).expanduser().resolve()
+    deadline = time.monotonic() + timeout
+    started = time.monotonic()
+    previous = None
+    stable = 0
+    last_error = "尚未读取注册"
+    while True:
+        try:
+            registration = read_uninstall_registration()
+            candidate = _registered_uninstaller(program, registration)
+            stat = candidate.stat()
+            if not candidate.is_file() or stat.st_size <= 0:
+                raise AcceptanceError("注册的卸载程序不存在或为空")
+            signature = (str(candidate), stat.st_size, stat.st_mtime_ns,
+                         registration["display_version"])
+            stable = stable + 1 if signature == previous else 1
+            previous = signature
+            last_error = "卸载器仍在变化"
+            if stable >= stable_polls:
+                return candidate, {
+                    "status": "stable", "uninstaller_name": candidate.name,
+                    "uninstaller_file": str(candidate), "size_bytes": stat.st_size,
+                    "mtime_ns": stat.st_mtime_ns, "display_version": registration["display_version"],
+                    "stable_polls": stable,
+                    "duration_seconds": round(time.monotonic() - started, 3),
+                }
+        except (AcceptanceError, OSError, ValueError, KeyError) as error:
+            previous = None
+            stable = 0
+            last_error = str(error)
+        if time.monotonic() >= deadline:
+            raise AcceptanceError(f"等待重装后的注册卸载器及文件稳定超时：{last_error}")
+        time.sleep(poll_interval)
 
 
 def tree_hashes(root):
@@ -414,6 +522,9 @@ def run_blackbox(args, evidence):
                 uninstaller, ["/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART"],
                 environment, evidence, "uninstaller-default-retain", args.timeout,
             )
+            # Inno may return from the first process while its copied child finishes.
+            # Do not reinstall until HKCU and all old uninsNNN/program artifacts are stable.
+            retain_settlement = wait_for_uninstall_to_settle(program, timeout=args.timeout)
             if executable.exists():
                 raise AcceptanceError("默认卸载后程序入口仍存在")
             if not config_file.is_file() or not (expected_home / "data" / "bids.db").is_file():
@@ -422,6 +533,7 @@ def run_blackbox(args, evidence):
                 raise AcceptanceError("默认卸载没有保留升级备份")
             evidence["scenarios"]["uninstall_retain"] = {
                 "status": "passed", "config_database_logs_and_backups_retained": True,
+                "native_settlement": retain_settlement,
             }
 
             run_process(
@@ -429,12 +541,20 @@ def run_blackbox(args, evidence):
                 installer_arguments(args.installer, program, evidence_root / "04-reinstall.log"),
                 environment, evidence, "installer-reinstall", args.timeout,
             )
+            # A reinstall can legitimately produce unins001.exe, not the old unins000.exe.
+            # Resolve the actual current HKCU registration and require stable file metadata.
+            uninstaller, reinstall_uninstaller = wait_for_installed_uninstaller(
+                program, timeout=args.timeout)
             retained_history = run_process(
                 executable, ["--history"], environment, evidence,
                 "application-history-reinstalled", args.timeout,
             )
             if "历史结果共 1 条" not in retained_history:
                 raise AcceptanceError("默认保留后重装无法读取历史")
+            evidence["scenarios"]["reinstall"] = {
+                "status": "passed", "history_preserved": True,
+                "registered_uninstaller": reinstall_uninstaller,
+            }
             other_context = Path(environment["LOCALAPPDATA"]) / "BidMonitor" / "Workbench"
             other_context.mkdir(parents=True, exist_ok=True)
             sentinel = other_context / "keep.txt"
@@ -449,11 +569,20 @@ def run_blackbox(args, evidence):
             del wrong
             if evidence["processes"][-1]["exit_code"] == 0 or not expected_home.is_dir():
                 raise AcceptanceError("错误删除确认没有中止卸载或数据目录已变化")
+            wrong_uninstaller, wrong_stability = wait_for_installed_uninstaller(
+                program, timeout=args.timeout)
+            if wrong_uninstaller != uninstaller:
+                raise AcceptanceError("错误确认场景前后注册卸载器发生意外变化")
+            evidence["scenarios"]["uninstall_wrong_confirmation"] = {
+                "status": "passed", "nonzero_exit": True, "data_retained": True,
+                "registered_uninstaller": wrong_stability,
+            }
             run_process(
                 uninstaller,
                 ["/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", f"/DELETEDATA={DELETE_PHRASE}"],
                 environment, evidence, "uninstaller-explicit-delete", args.timeout,
             )
+            delete_settlement = wait_for_uninstall_to_settle(program, timeout=args.timeout)
             if expected_home.exists():
                 raise AcceptanceError("独立精确确认后选定桌面数据目录仍存在")
             if sentinel.read_text(encoding="utf-8") != "其他上下文保持不变":
@@ -461,6 +590,7 @@ def run_blackbox(args, evidence):
             evidence["scenarios"]["uninstall_explicit_delete"] = {
                 "status": "passed", "exact_separate_confirmation": True,
                 "selected_home_deleted": True, "other_context_unchanged": True,
+                "native_settlement": delete_settlement,
             }
         finally:
             source.close()

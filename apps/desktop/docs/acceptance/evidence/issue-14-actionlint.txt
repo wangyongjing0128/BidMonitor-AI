@@ -37,3 +37,11 @@ Exit status: 0
 Diagnostics: none
 Tests: 9 related tests OK (1.086s), including 4 workflow tests.
 Gate: actual ISCC compilation proves compiler usability; native black-box acceptance remains mandatory.
+
+2026-12-30 native uninstall/reinstall orchestration fix after run 52655718676 (cloud e302f87):
+Installer SHA-256: fd43603b45fc87e12d8f959e5add0ee846a15e8d7fe8798dcee17da69e45639f
+Real native passes: fresh/data/upgrade/failed-recovery/default-retain.
+Real failure: wrong-delete-confirmation Popen WinError 2; 04 log created unins001.exe while stale unins000.exe was reused.
+Fix: settle HKCU/files after uninstall, then resolve and stabilize the newly registered uninsNNN.exe before reuse.
+Tests: 207 desktop tests OK (15.436s); actionlint all workflows exit 0, no diagnostics.
+Remaining boundaries: cross-version upgrade and standard-user token not tested.

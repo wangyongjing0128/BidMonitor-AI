@@ -5,9 +5,13 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 
 SCRIPT = Path(__file__).resolve().parents[1] / "packaging" / "check_installer.py"
+
+
+from apps.desktop.packaging import check_installer
 
 
 @unittest.skipIf(os.name == "nt", "Windows 只运行真实安装器/应用黑盒，不执行非 Windows 守卫夹具")
@@ -32,6 +36,81 @@ class InstallerBlackboxCommandTest(unittest.TestCase):
             self.assertEqual([], result["processes"])
             self.assertFalse(result["real_native_installer_and_application"])
             self.assertFalse(result["python_simulated_installer_or_application"])
+
+
+class InstallerUninstallOrchestrationTest(unittest.TestCase):
+    """Recorded-trace orchestration only; never counted as native installer acceptance."""
+
+    def test_uninstall_settlement_waits_for_registry_and_old_native_files_to_disappear(self):
+        with tempfile.TemporaryDirectory() as directory:
+            program = Path(directory) / "program"
+            program.mkdir()
+            executable = program / "BidMonitorDesktop.exe"
+            old_uninstaller = program / "unins000.exe"
+            old_database = program / "unins000.dat"
+            for path in (executable, old_uninstaller, old_database):
+                path.write_bytes(b"native-trace-state-fixture")
+            calls = []
+
+            def registration_exists():
+                calls.append(1)
+                if len(calls) == 1:
+                    return True
+                for path in (executable, old_uninstaller, old_database):
+                    path.unlink(missing_ok=True)
+                return False
+
+            with patch.object(check_installer.time, "sleep", return_value=None):
+                result = check_installer.wait_for_uninstall_to_settle(
+                    program, timeout=5, stable_polls=2, poll_interval=0,
+                    registration_exists=registration_exists,
+                )
+
+            self.assertEqual(3, len(calls))
+            self.assertTrue(result["registry_absent"])
+            self.assertEqual([], result["remaining_program_artifacts"])
+
+    def test_reinstall_trace_uses_new_registered_unins001_instead_of_stale_unins000(self):
+        with tempfile.TemporaryDirectory() as directory:
+            program = Path(directory) / "program"
+            program.mkdir()
+            current = program / "unins001.exe"
+            current.write_bytes(b"recorded native reinstall trace fixture")
+            registration = {
+                "install_location": str(program),
+                "display_version": "1.8.0-dev",
+                "uninstall_string": f'"{current}"',
+            }
+
+            with patch.object(
+                    check_installer, "read_uninstall_registration", return_value=registration), \
+                    patch.object(check_installer.time, "sleep", return_value=None):
+                resolved, observed = check_installer.wait_for_installed_uninstaller(
+                    program, timeout=5, stable_polls=2, poll_interval=0)
+
+            self.assertEqual(current.resolve(), resolved)
+            self.assertEqual("unins001.exe", observed["uninstaller_name"])
+            self.assertFalse((program / "unins000.exe").exists())
+            self.assertGreater(observed["size_bytes"], 0)
+
+    def test_native_sequence_settles_reinstalls_rebinds_and_retains_wrong_confirmation(self):
+        source = Path(check_installer.__file__).read_text(encoding="utf-8")
+        default = source.index('"uninstaller-default-retain"')
+        settled = source.index("retain_settlement = wait_for_uninstall_to_settle")
+        reinstall = source.index('"installer-reinstall"')
+        rebound = source.index("uninstaller, reinstall_uninstaller = wait_for_installed_uninstaller")
+        wrong = source.index('"uninstaller-wrong-delete-confirmation"')
+        wrong_stable = source.index("wrong_uninstaller, wrong_stability = wait_for_installed_uninstaller")
+        explicit = source.index('"uninstaller-explicit-delete"')
+        deleted = source.index("delete_settlement = wait_for_uninstall_to_settle")
+
+        self.assertLess(default, settled)
+        self.assertLess(settled, reinstall)
+        self.assertLess(reinstall, rebound)
+        self.assertLess(rebound, wrong)
+        self.assertLess(wrong, wrong_stable)
+        self.assertLess(wrong_stable, explicit)
+        self.assertLess(explicit, deleted)
 
 
 if __name__ == "__main__":
