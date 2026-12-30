@@ -420,7 +420,8 @@ def delete_data_directory(data_home):
     from . import paths
 
     data_home = Path(data_home).expanduser().resolve()
-    project = paths.project_root()
+    # Normalize both operands before ancestry checks; Windows 8.3 aliases must not bypass gates.
+    project = Path(paths.project_root()).expanduser().resolve()
     forbidden = {Path(data_home.anchor).resolve(), Path.home().resolve(), project}
     shared_or_ancestors = set(project.parents)
     desktop_home = project / "runtime" / "desktop"
@@ -430,7 +431,7 @@ def delete_data_directory(data_home):
         forbidden.add(context_home)
         shared_or_ancestors.update(context_home.parents)
     try:
-        installed = paths.installed_home()
+        installed = Path(paths.installed_home()).expanduser().resolve()
     except RuntimeError:
         pass
     else:
@@ -470,7 +471,7 @@ def delete_data_directory(data_home):
                 "其他应用上下文和凭据未被操作。"
             ) from None
         raise BackupError(
-            "彻底删除未完成；已将剩余目录移回原路径，但已删除项目无法恢复。"
+            "彻底删除未完成；已将剩余目录移回原路径，但已删除项目无法恢复；这不是完整恢复。"
             "其他应用上下文和凭据未被操作。"
         ) from None
     return {

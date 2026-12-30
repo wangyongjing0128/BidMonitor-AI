@@ -4,3 +4,10 @@ Scope: desktop-windows-installer.yml, desktop-windows-portable.yml, desktop-wind
 Exit status: 0
 Diagnostics: none
 Boundary: static workflow validation only; no Windows run was performed locally.
+
+2026-12-30 follow-up after runs 52648500521 / 52648500471 / 52648500441:
+Command: /tmp/opencode/actionlint-1.7.7 .github/workflows/*.yml
+Exit status: 0
+Diagnostics: none
+Additional local result: 202 desktop tests, OK, 14.762s.
+Boundary: no PowerShell, real ISCC or native installer was run locally; cloud failures remain open until rerun on the new HEAD.

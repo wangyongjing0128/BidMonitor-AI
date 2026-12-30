@@ -585,17 +585,20 @@ class DesktopApplication:
                 "message": f"彻底删除只作用于 {self.home}；此操作与恢复确认相互独立。",
             }
         self._require_writable_data()
+        data_home = Path(self.home).expanduser().resolve()
+        # Resolve every operand before any quarantine/move/delete; fail as one preflight.
         for label, selected_file in (
                 ("配置", self.config_file), ("数据库", self.database_file), ("日志", self.log_file)):
+            selected_file = Path(selected_file).expanduser().resolve()
             try:
-                selected_file.relative_to(self.home)
+                selected_file.relative_to(data_home)
             except ValueError:
                 raise RuntimeError(
                     f"当前{label}路径不在选定桌面数据目录内；为避免越界，未删除任何内容") from None
         with self._state_lock:
             if self._running or self._monitoring or self._single_pending is not None:
                 raise RuntimeError("请先停止采集或监控，再彻底删除桌面数据")
-            return delete_data_directory(self.home)
+            return delete_data_directory(data_home)
 
     @staticmethod
     def _credential_refs(config):

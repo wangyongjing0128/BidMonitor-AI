@@ -28,16 +28,68 @@ jobs:
       - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1
         with:
           python-version: "3.12"
-      - name: Install pinned desktop build dependencies and Inno Setup
+      - name: Install pinned desktop Python build dependencies
         shell: pwsh
         run: |
           $ErrorActionPreference = "Stop"
           python -m pip install -r requirements.txt "pyinstaller==6.16.0"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          choco install innosetup --version=6.4.3 --yes --no-progress
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          & "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" /?
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Resolve existing Inno Setup or install only when absent
+        id: inno_setup
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $candidates = @()
+          $onPath = Get-Command ISCC.exe -ErrorAction SilentlyContinue
+          if ($null -ne $onPath) { $candidates += [string]$onPath.Source }
+          if (-not [string]::IsNullOrWhiteSpace(${env:ProgramFiles(x86)})) {
+            $candidates += Join-Path ${env:ProgramFiles(x86)} "Inno Setup 6\ISCC.exe"
+          }
+          if (-not [string]::IsNullOrWhiteSpace($env:ProgramFiles)) {
+            $candidates += Join-Path $env:ProgramFiles "Inno Setup 6\ISCC.exe"
+          }
+          $compiler = $null
+          $source = "preexisting"
+          foreach ($candidate in @($candidates | Select-Object -Unique)) {
+            if (Test-Path -LiteralPath $candidate -PathType Leaf) {
+              $compiler = (Resolve-Path -LiteralPath $candidate).Path
+              break
+            }
+          }
+          if ($null -eq $compiler) {
+            $source = "fixed-fallback"
+            choco install innosetup --version=6.4.3 --yes --no-progress
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            $compiler = Join-Path ${env:ProgramFiles(x86)} "Inno Setup 6\ISCC.exe"
+            if (-not (Test-Path -LiteralPath $compiler -PathType Leaf)) {
+              $compiler = Join-Path $env:ProgramFiles "Inno Setup 6\ISCC.exe"
+            }
+            if (-not (Test-Path -LiteralPath $compiler -PathType Leaf)) {
+              throw "Fixed Inno Setup fallback completed without a usable ISCC.exe"
+            }
+            $compiler = (Resolve-Path -LiteralPath $compiler).Path
+          }
+          $version = (Get-Item -LiteralPath $compiler).VersionInfo.FileVersion
+          if ([string]::IsNullOrWhiteSpace($version)) {
+            throw "Cannot record the selected ISCC.exe file version: $compiler"
+          }
+          $help = @(& $compiler /? 2>&1)
+          if ($LASTEXITCODE -ne 0) {
+            throw "Selected ISCC.exe did not accept the public help command: $compiler"
+          }
+          $help | Select-Object -First 8 | Write-Host
+          $evidence = "dist/issue-14/evidence"
+          New-Item -ItemType Directory -Force -Path $evidence | Out-Null
+          [ordered]@{
+            path = $compiler
+            version = $version
+            source = $source
+            fixed_fallback_version = $(if ($source -eq "fixed-fallback") { "6.4.3" } else { $null })
+            help_first_line = $(if ($help.Count) { [string]$help[0] } else { "" })
+          } | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $evidence "inno-compiler.json") -Encoding utf8
+          Add-Content -Path $env:GITHUB_ENV -Value "ISCC_PATH=$compiler" -Encoding utf8
+          Add-Content -Path $env:GITHUB_ENV -Value "ISCC_VERSION=$version" -Encoding utf8
+          Add-Content -Path $env:GITHUB_STEP_SUMMARY -Encoding utf8 -Value "Inno Setup ISCC: $version ($source); $compiler"
       - name: Run deterministic desktop tests
         id: desktop_tests
         run: python -m unittest discover -s apps/desktop/tests -v
@@ -72,7 +124,7 @@ jobs:
           python apps/desktop/packaging/installer_package.py build `
             --onedir build/issue-14/dist/BidMonitorDesktop `
             --output-dir dist/issue-14/delivery `
-            --iscc "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" `
+            --iscc $env:ISCC_PATH `
             --commit $env:COMMIT --run-id $env:RUN_ID --run-attempt $env:RUN_ATTEMPT
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Run native installer/application black-box acceptance
@@ -107,4 +159,5 @@ jobs:
           retention-days: 14
           path: |
             dist/issue-14/evidence/installer-blackbox.json
+            dist/issue-14/evidence/inno-compiler.json
             dist/issue-14/evidence/*.log

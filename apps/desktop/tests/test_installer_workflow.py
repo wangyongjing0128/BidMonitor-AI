@@ -49,5 +49,41 @@ class InstallerWorkflowTest(unittest.TestCase):
         self.assertNotIn("apps/desktop", upload_text)
 
 
+    def test_existing_newer_inno_is_selected_before_fixed_fallback_and_version_is_recorded(self):
+        workflow = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))
+        steps = workflow["jobs"]["installer"]["steps"]
+        resolve = next(
+            step for step in steps
+            if step.get("name") == "Resolve existing Inno Setup or install only when absent"
+        )
+        compile_step = next(
+            step for step in steps if "installer_package.py build" in str(step.get("run", ""))
+        )
+        command = resolve["run"]
+
+        self.assertLess(steps.index(resolve), steps.index(compile_step))
+        self.assertIn("Get-Command ISCC.exe", command)
+        self.assertIn('Join-Path ${env:ProgramFiles(x86)} "Inno Setup 6\\ISCC.exe"', command)
+        self.assertIn('Join-Path $env:ProgramFiles "Inno Setup 6\\ISCC.exe"', command)
+        self.assertIn("VersionInfo.FileVersion", command)
+        self.assertRegex(
+            command,
+            r"(?s)if \(\$null -eq \$compiler\).*?choco install innosetup --version=6\.4\.3",
+        )
+        self.assertIn("Add-Content -Path $env:GITHUB_ENV", command)
+        self.assertIn("ISCC_PATH", command)
+        self.assertIn("ISCC_VERSION", command)
+        self.assertIn("inno-compiler.json", command)
+        self.assertIn("GITHUB_STEP_SUMMARY", command)
+        self.assertNotIn("6.7.1", command)
+        self.assertIn("--iscc $env:ISCC_PATH", compile_step["run"])
+        self.assertNotIn('--iscc "C:\\Program Files', compile_step["run"])
+        uploads = "\n".join(
+            str(step.get("with", {}).get("path", "")) for step in steps
+            if "upload-artifact" in str(step.get("uses", ""))
+        )
+        self.assertIn("dist/issue-14/evidence/inno-compiler.json", uploads)
+
+
 if __name__ == "__main__":
     unittest.main()

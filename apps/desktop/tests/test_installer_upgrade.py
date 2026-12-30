@@ -19,7 +19,8 @@ from apps.desktop.tests.test_credentials import IsolatedCredentialStore
 class InstallerUpgradeTest(unittest.TestCase):
     def setUp(self):
         self.temporary_directory = tempfile.TemporaryDirectory()
-        self.root = Path(self.temporary_directory.name)
+        # Windows temp paths can be 8.3 aliases; match production's canonical path semantics.
+        self.root = Path(self.temporary_directory.name).expanduser().resolve()
         self.home = self.root / "installed-data"
         self.applications = []
 
@@ -176,11 +177,15 @@ class InstallerUpgradeTest(unittest.TestCase):
                 clock=lambda: "2026-12-29T14:00:00+00:00",
             )
             self.applications.append(upgrading)
-            target_home = local_app_data / "BidMonitor" / "Desktop"
+            target_home = (local_app_data / "BidMonitor" / "Desktop").expanduser().resolve()
             real_replace = os.replace
+            injected_failures = []
 
             def fail_database_replace(source, destination):
-                if Path(destination) == target_home / "data" / "bids.db":
+                candidate = Path(destination).expanduser().resolve()
+                expected = (target_home / "data" / "bids.db").expanduser().resolve()
+                if candidate == expected:
+                    injected_failures.append((source, destination))
                     raise OSError("确定性升级迁移失败")
                 return real_replace(source, destination)
 
@@ -190,6 +195,7 @@ class InstallerUpgradeTest(unittest.TestCase):
                 with self.assertRaisesRegex(Exception, "已回滚"):
                     upgrading.prepare_upgrade()
 
+            self.assertEqual(1, len(injected_failures), "数据库替换故障必须实际命中生产路径")
             backups = list((target_home / "backups" / "upgrades").glob("*.zip"))
             self.assertEqual(1, len(backups))
             self.assertEqual("valid", upgrading.verify_backup(backups[0])["status"])
@@ -348,11 +354,15 @@ class InstallerUpgradeTest(unittest.TestCase):
                 clock=lambda: "2026-12-29T14:00:00+00:00",
             )
             self.applications.append(upgrading)
-            target_home = local_app_data / "BidMonitor" / "Desktop"
+            target_home = (local_app_data / "BidMonitor" / "Desktop").expanduser().resolve()
             real_replace = os.replace
+            injected_failures = []
 
             def fail_receipt(source, destination):
-                if Path(destination) == target_home / "legacy-migration.json":
+                candidate = Path(destination).expanduser().resolve()
+                expected = (target_home / "legacy-migration.json").expanduser().resolve()
+                if candidate == expected:
+                    injected_failures.append((source, destination))
                     raise OSError("确定性回执发布失败")
                 return real_replace(source, destination)
 
@@ -362,6 +372,7 @@ class InstallerUpgradeTest(unittest.TestCase):
                 with self.assertRaisesRegex(Exception, "回执发布失败"):
                     upgrading.prepare_upgrade()
 
+            self.assertEqual(1, len(injected_failures), "回执发布故障必须实际命中原子替换屏障")
             self.assertFalse((target_home / "user_config.json").exists())
             self.assertFalse((target_home / "data" / "bids.db").exists())
             backups = list((target_home / "backups" / "upgrades").glob("*.zip"))
@@ -369,6 +380,13 @@ class InstallerUpgradeTest(unittest.TestCase):
             self.assertEqual("valid", upgrading.verify_backup(backups[0])["status"])
             self.assertTrue((legacy / "data" / "bids.db").is_file())
             self.assertEqual("migrated", upgrading.prepare_upgrade()["migration"])
+            upgrading.close()
+            restarted = DesktopApplication(
+                crawler_factory=lambda config: [StaticCrawler()],
+                credential_store=IsolatedCredentialStore(),
+            )
+            self.applications.append(restarted)
+            self.assertEqual(1, restarted.query_history()[0])
 
 
 if __name__ == "__main__":

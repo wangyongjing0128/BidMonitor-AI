@@ -1,8 +1,23 @@
 # Issue #14 验证记录
 
-验证日期：2026-12-29。分支 `issue/14-per-user-installer`，基线 `aa224b6cd152e44923dad539a034204d0883ae83`（已集成 #2–#9/#13）。本票只提交本地实现，不推送、不合并、不关闭 Issue，也不创建正式 Release。
+验证日期：2026-12-29；2026-12-30 追加首次云端失败及修复。分支 `issue/14-per-user-installer`，基线 `aa224b6cd152e44923dad539a034204d0883ae83`（已集成 #2–#9/#13）。本票只提交本地实现，不推送、不合并、不关闭 Issue，也不创建正式 Release。
 
-**当前结论：安装器、升级准备、手动下载/校验/启动、卸载数据规则及独立 Windows 黑盒入口已经实现；确定性测试通过不等于真实 Windows 验收。当前 HEAD 尚未推送，真实 ISCC 编译、真实安装器/应用黑盒和 GitHub Actions 均未运行。**
+**当前结论：安装器、升级准备、手动下载/校验/启动、卸载数据规则及独立 Windows 黑盒入口已经实现；确定性测试通过不等于真实 Windows 验收。首次云端提交 `081753b` 的 installer/UI/portable 已实际运行并失败，见下节；当前修复 HEAD 尚未推送，真实 ISCC 编译和原生安装黑盒仍未进入或复验。**
+
+## 2026-12-30 首次云端失败与修复
+
+| 范围 | 用户提供的真实 Run | 结果与本轮处置 |
+| --- | --- | --- |
+| Installer，云端提交 `081753b` | [52648500521](https://github.com/wangyongjing0128/BidMonitor-AI/actions/runs/52648500521) | **准备失败，未编译安装器。** runner 已有 Inno Setup 6.7.1，Chocolatey 固定旧版安装因 “A newer version ... already installed” 失败。workflow 现在先从 PATH、`ProgramFiles(x86)`、`ProgramFiles` 解析已有 `ISCC.exe`，记录 `VersionInfo.FileVersion`、来源、路径和公开 `/?` 结果；只有完全缺失才安装固定 6.4.3。已有更新版本不再触发 Chocolatey 降级/失败。编译继续使用解析出的 `$env:ISCC_PATH`，原生黑盒没有跳过。 |
+| Windows UI | [52648500471](https://github.com/wangyongjing0128/BidMonitor-AI/actions/runs/52648500471) | **8 个失败。** 6 个属于 #8 旧路径/删除边界；已普通合并本地 integration HEAD `21bc2929525d0f4ee569cb7ae5d018e6664ed659` 的规范化与删除预检修复。 |
+| Portable | [52648500441](https://github.com/wangyongjing0128/BidMonitor-AI/actions/runs/52648500441) | **8 个失败，与 UI 同类。** 同一合并和下列 #14 定向修复覆盖；不把本地通过写成该 run 已恢复。 |
+| Workbench | 用户报告成功，未提供 run id | 记录为既有工作台云端成功；本修复不修改工作台。 |
+
+另外两个失败是 #14 的 `test_failed_legacy_migration_rolls_back_target...` 未观察到“已回滚”，以及 `test_receipt_publish_failure_withdraws...` 未观察到“回执发布失败”。诊断与 #8 的 Windows 8.3 规范化缺陷一致：夹具把未规范化的临时路径与生产端 `.resolve()` 后路径直接比较，故障注入可能根本没有命中，**不是通过放宽错误文本解决**。
+
+修复后临时根目录和故障比较双方均执行 `expanduser().resolve()`；两个测试分别要求数据库替换/回执原子替换故障**恰好命中一次**。随后仍强制检查：有效备份保留、目标普通配置/数据库不存在或已撤回、旧目录不变、故障解除后重试迁移成功、重启后公告可查询。生产回滚/撤回实现未因这两个夹具失败而删除或弱化；新 HEAD 的 Windows 复跑仍是必要证据。
+
+本次合并后的本地完整桌面套件为 **202 tests，OK（14.762s）**；actionlint 1.7.7、compileall 和 `git diff --check` 再次通过。它没有执行 PowerShell、真实 ISCC 或 Windows 原生安装，因此上述云端失败只能在新的精确 HEAD 上解除。
 
 ## 验收项逐项证据
 
@@ -50,7 +65,7 @@ PYTHONWARNINGS='error::ResourceWarning' xvfb-run -a \
   python -m unittest discover -s apps/desktop/tests -v
 ```
 
-审查修复后的最终实际结果为 **200 tests，OK（18.433s）**。所有网络来源为本机受控 HTTP，更新/AI/通知/凭据均为确定性 Adapter；不访问真实 Release、付费服务、真实用户数据或 Windows 凭据。
+首轮提交 `f42fb47` 的审查修复结果为 **200 tests，OK（18.433s）**；后续云端修复结果以上一节 202 项为准。所有网络来源为本机受控 HTTP，更新/AI/通知/凭据均为确定性 Adapter；不访问真实 Release、付费服务、真实用户数据或 Windows 凭据。
 
 既有真实 Tk 功能入口也已在最终代码的 Linux/Xvfb 100%/150% 两档复跑：均返回 `status=passed`、`windows_acceptance=not_run_functional_only`，各 21 个操作、20 张截图、4 次主动更新检查及 1 次经确认的 Release 页面打开。仓库内证据为 `evidence/issue-14-gui-smoke-100.json` 和 `evidence/issue-14-gui-smoke-150.json`。生命周期两档功能入口也均通过且退出后剩余线程为空。它们只证明既有 GUI 接线未回归，**不是 Windows、真实安装器、新增安装器下载按钮或 Windows 缩放验收**。
 
