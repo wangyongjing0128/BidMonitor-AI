@@ -7,6 +7,14 @@ from pathlib import Path
 
 
 ROOT = Path(__file__).resolve().parents[3]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+from apps.desktop.bidmonitor_desktop import version as version_module
+from apps.desktop.bidmonitor_desktop.version import BuildVersion
+from apps.desktop.packaging.release_identity import identity_for_tag
+
+
 PACKAGING = Path(__file__).resolve().parent
 ENTRY = PACKAGING / "portable_entry.py"
 PACKAGE_COMMAND = PACKAGING / "portable_package.py"
@@ -27,7 +35,9 @@ def main(argv=None):
     parser.add_argument("--output-dir", type=Path, required=True)
     parser.add_argument("--work-dir", type=Path, required=True)
     parser.add_argument("--commit", required=True)
-    parser.add_argument("--base-version", default="1.8.0")
+    parser.add_argument("--base-version", default=None,
+                        help="默认取 version.py 的 VERSION；仅允许数字 x.y.z")
+    parser.add_argument("--release-tag", help="经确认的 v1.8.0 或 v1.8.0-rc.N")
     parser.add_argument("--run-id", default="local")
     parser.add_argument("--run-attempt", default="1")
     parser.add_argument("--source-date-epoch", type=int,
@@ -43,6 +53,17 @@ def main(argv=None):
     environment["PYTHONDONTWRITEBYTECODE"] = "1"
     environment["PYTHONHASHSEED"] = "0"
     try:
+        base_version = version_module.VERSION if args.base_version is None else args.base_version
+        try:
+            commit = BuildVersion(
+                commit=args.commit, channel="development", base_version=base_version,
+            ).commit
+            if args.release_tag is not None:
+                identity = identity_for_tag(args.release_tag, commit)
+                if identity["base_version"] != base_version:
+                    raise ValueError("--base-version 必须与发布标签的基础版本一致")
+        except ValueError as error:
+            raise CommandError(f"发布版本身份无效：{error}") from None
         run([
             sys.executable, "-m", "PyInstaller",
             "--noconfirm", "--clean", "--noupx", "--onedir", "--console",
@@ -61,13 +82,15 @@ def main(argv=None):
             sys.executable, "-P", str(PACKAGE_COMMAND), "build",
             "--onedir", str(work / "dist" / "BidMonitorDesktop"),
             "--output-dir", str(args.output_dir.resolve()),
-            "--commit", args.commit,
-            "--base-version", args.base_version,
+            "--commit", commit,
+            "--base-version", base_version,
             "--run-id", str(args.run_id),
             "--run-attempt", str(args.run_attempt),
         ]
         if args.source_date_epoch is not None:
             command.extend(["--source-date-epoch", str(args.source_date_epoch)])
+        if args.release_tag is not None:
+            command.extend(["--release-tag", args.release_tag])
         run(command, environment)
         return 0
     except (CommandError, OSError) as error:

@@ -1,0 +1,556 @@
+{
+  "schema_version": 2,
+  "issue": 15,
+  "captured_on": "2026-12-30",
+  "evidence_audit": {
+    "audited_at_utc": "2026-12-30T15:48:07.960578Z",
+    "method": "fresh GitHub REST API run/job/artifact metadata + job logs + local zip SHA-256 matching GitHub artifact digest + byte comparison of every committed evidence file with the zip member",
+    "correction": "Earlier uncommitted draft named files -52673170748 but sourced UI/credential files from PR run 52673181404 artifacts (18206899952, 18209015944, 18208648072) which ran on merge commit 0d62681dbdc020aededc0ba9a72d60ef2d952250. All UI/credential files and close PNGs are now verified byte-identical to push run 52673170748 artifacts whose embedded build commit is 8f21a834211a62ed5a778b08e4d1afdc81b2ecdf. Portable and installer files were already byte-identical to runs 52673170758 and 52673170797 evidence artifacts.",
+    "prior_pr_merge_context": {
+      "pr_number": 16,
+      "pull_request_run_id": 52673181404,
+      "merge_commit": "0d62681dbdc020aededc0ba9a72d60ef2d952250",
+      "merge_commit_tree": "e2e401e61e92591818559b20c53d62336db6559e",
+      "head_sha_reported_by_github": "8f21a834211a62ed5a778b08e4d1afdc81b2ecdf"
+    }
+  },
+  "baseline": {
+    "cloud_commit": "8f21a834211a62ed5a778b08e4d1afdc81b2ecdf",
+    "tree": "e2e401e61e92591818559b20c53d62336db6559e",
+    "local_issue15_start_commit": "61463564bbd648846e1a16d4eb75d9bb811389c3",
+    "same_tree": true,
+    "scope": "pre-issue-15 development baseline; identical tree to issue-15 start commit; not RC or stable acceptance"
+  },
+  "actual_windows_environment": {
+    "caption": "Microsoft Windows Server 2025",
+    "platform": "Windows-2025Server-10.0.26100-SP0",
+    "runner_image": "windows-2025-vs2026",
+    "labels": [
+      "windows-latest"
+    ],
+    "architecture": "x64 / AMD64 Python 3.12.10",
+    "windows_10_or_11_acceptance": "not_run",
+    "prohibition": "Do not relabel these Windows Server 2025 results as Windows 10 or Windows 11; Server 2025 is not Windows 10/11.",
+    "job_log_os_verification": {
+      "163009092406": {
+        "run_id": 52673170748,
+        "name": "Windows UI · 100%",
+        "head_sha": "8f21a834211a62ed5a778b08e4d1afdc81b2ecdf",
+        "conclusion": "success",
+        "log_sha256": "e3e5f8157ea8a15cd5f7167fac629039f18a96abc219973566cff44454529348",
+        "log_size_bytes": 141670,
+        "matched_os_lines": [
+          "Microsoft Windows Server 2025",
+          "Image: windows-2025-vs2026"
+        ]
+      },
+      "163009092781": {
+        "run_id": 52673170748,
+        "name": "Windows UI · 150%",
+        "head_sha": "8f21a834211a62ed5a778b08e4d1afdc81b2ecdf",
+        "conclusion": "success",
+        "log_sha256": "ecaf409998b45968346e8a217b716fecf8774a13d43d1cd7df256cedc06692d9",
+        "log_size_bytes": 159961,
+        "matched_os_lines": [
+          "Microsoft Windows Server 2025",
+          "Image: windows-2025-vs2026"
+        ]
+      },
+      "163009092068": {
+        "run_id": 52673170758,
+        "name": "Windows x64 · test + onedir + packaged acceptance",
+        "head_sha": "8f21a834211a62ed5a778b08e4d1afdc81b2ecdf",
+        "conclusion": "success",
+        "log_sha256": "8ce39082cf540f87969573d53cb6ceaea42a2784ff8d51c055ecf13019b4d1bd",
+        "log_size_bytes": 151352,
+        "matched_os_lines": [
+          "Microsoft Windows Server 2025",
+          "Image: windows-2025-vs2026"
+        ]
+      },
+      "163009092408": {
+        "run_id": 52673170797,
+        "name": "Windows x64 · real Inno Setup + native install/upgrade/uninstall",
+        "head_sha": "8f21a834211a62ed5a778b08e4d1afdc81b2ecdf",
+        "conclusion": "success",
+        "log_sha256": "1122dccc663161d848d16cc2c21d5f622f228619695ae069bd65d4832c4d2479",
+        "log_size_bytes": 174011,
+        "matched_os_lines": [
+          "Microsoft Windows Server 2025",
+          "Image: windows-2025-vs2026"
+        ]
+      }
+    }
+  },
+  "runs": {
+    "ui": {
+      "id": 52673170748,
+      "name": "Desktop Windows UI smoke",
+      "event": "push",
+      "head_sha": "8f21a834211a62ed5a778b08e4d1afdc81b2ecdf",
+      "head_branch": "integration/desktop-1.8.0",
+      "conclusion": "success",
+      "jobs_detail": {
+        "163009092406": {
+          "name": "Windows UI · 100%",
+          "conclusion": "success",
+          "head_sha": "8f21a834211a62ed5a778b08e4d1afdc81b2ecdf",
+          "started_at": "2026-12-30T03:42:57Z",
+          "completed_at": "2026-12-30T03:44:15Z"
+        },
+        "163009092781": {
+          "name": "Windows UI · 150%",
+          "conclusion": "success",
+          "head_sha": "8f21a834211a62ed5a778b08e4d1afdc81b2ecdf",
+          "started_at": "2026-12-30T03:42:57Z",
+          "completed_at": "2026-12-30T03:44:39Z"
+        }
+      },
+      "artifacts_detail": {
+        "18209460404": {
+          "name": "desktop-windows-ui-100-52673170748-1",
+          "workflow_run_id": 52673170748,
+          "size_in_bytes": 836729,
+          "github_digest": "sha256:c6ab0668cd054afbeae2a3c7c4a61f9d17c7dbed2fc2c5631fb582643a1a2c60",
+          "verified_zip_sha256": "c6ab0668cd054afbeae2a3c7c4a61f9d17c7dbed2fc2c5631fb582643a1a2c60",
+          "zip_digest_match": true,
+          "expired": false,
+          "created_at": "2026-12-30T03:44:12Z"
+        },
+        "18207639295": {
+          "name": "desktop-windows-ui-150-52673170748-1",
+          "workflow_run_id": 52673170748,
+          "size_in_bytes": 1155732,
+          "github_digest": "sha256:ada68eea6acda95ec4cd9cf842d75a2c4bd585d6859727d903c5b3006eaa1ca7",
+          "verified_zip_sha256": "ada68eea6acda95ec4cd9cf842d75a2c4bd585d6859727d903c5b3006eaa1ca7",
+          "zip_digest_match": true,
+          "expired": false,
+          "created_at": "2026-12-30T03:44:35Z"
+        },
+        "18209100818": {
+          "name": "desktop-windows-credentials-52673170748-1",
+          "workflow_run_id": 52673170748,
+          "size_in_bytes": 1106,
+          "github_digest": "sha256:eff29bf2abfec92c9f8bd305e2d75bf1be6c0833aa5a44ad34cada5db32d123f",
+          "verified_zip_sha256": "eff29bf2abfec92c9f8bd305e2d75bf1be6c0833aa5a44ad34cada5db32d123f",
+          "zip_digest_match": true,
+          "expired": false,
+          "created_at": "2026-12-30T03:44:11Z"
+        }
+      },
+      "jobs": {
+        "100": 163009092406,
+        "150": 163009092781
+      },
+      "artifacts": {
+        "100": 18209460404,
+        "150": 18207639295,
+        "credentials": 18209100818
+      }
+    },
+    "portable": {
+      "id": 52673170758,
+      "name": "Desktop Windows portable development build",
+      "event": "push",
+      "head_sha": "8f21a834211a62ed5a778b08e4d1afdc81b2ecdf",
+      "head_branch": "integration/desktop-1.8.0",
+      "conclusion": "success",
+      "jobs_detail": {
+        "163009092068": {
+          "name": "Windows x64 · test + onedir + packaged acceptance",
+          "conclusion": "success",
+          "head_sha": "8f21a834211a62ed5a778b08e4d1afdc81b2ecdf",
+          "started_at": "2026-12-30T03:42:56Z",
+          "completed_at": "2026-12-30T03:44:40Z"
+        }
+      },
+      "artifacts_detail": {
+        "18207539468": {
+          "name": "desktop-windows-portable-controlled-evidence-52673170758-1",
+          "workflow_run_id": 52673170758,
+          "size_in_bytes": 2304,
+          "github_digest": "sha256:f457457bd1c1e15ed6a05aa6ce155a19081d841152af210086809a15a00cfd3b",
+          "verified_zip_sha256": "f457457bd1c1e15ed6a05aa6ce155a19081d841152af210086809a15a00cfd3b",
+          "zip_digest_match": true,
+          "expired": false,
+          "created_at": "2026-12-30T03:44:37Z"
+        }
+      },
+      "job_id": 163009092068,
+      "package_artifact_detail": {
+        "18208304341": {
+          "name": "desktop-windows-portable-development-52673170758-1",
+          "workflow_run_id": 52673170758,
+          "size_in_bytes": 27504951,
+          "github_digest": "sha256:1f7b287f7037a62df45e56aaa514b0eda4ee35b261918c6f4f5664ada07eaa51",
+          "expired": false,
+          "metadata_verified_via_api": true
+        }
+      },
+      "artifact": 18208304341,
+      "controlled_evidence_artifact": 18207539468,
+      "live_public_source": "not_requested_in_this_run"
+    },
+    "installer": {
+      "id": 52673170797,
+      "name": "Desktop Windows per-user installer",
+      "event": "push",
+      "head_sha": "8f21a834211a62ed5a778b08e4d1afdc81b2ecdf",
+      "head_branch": "integration/desktop-1.8.0",
+      "conclusion": "success",
+      "jobs_detail": {
+        "163009092408": {
+          "name": "Windows x64 · real Inno Setup + native install/upgrade/uninstall",
+          "conclusion": "success",
+          "head_sha": "8f21a834211a62ed5a778b08e4d1afdc81b2ecdf",
+          "started_at": "2026-12-30T03:42:57Z",
+          "completed_at": "2026-12-30T03:45:55Z"
+        }
+      },
+      "artifacts_detail": {
+        "18208403624": {
+          "name": "desktop-windows-installer-blackbox-evidence-52673170797-1",
+          "workflow_run_id": 52673170797,
+          "size_in_bytes": 194217,
+          "github_digest": "sha256:e8a111e275440e34caed155224a0f6eb714b2e8c7ef4e86591bf2cd8503fd68a",
+          "verified_zip_sha256": "e8a111e275440e34caed155224a0f6eb714b2e8c7ef4e86591bf2cd8503fd68a",
+          "zip_digest_match": true,
+          "expired": false,
+          "created_at": "2026-12-30T03:45:51Z"
+        }
+      },
+      "job_id": 163009092408,
+      "package_artifact_detail": {
+        "18208477328": {
+          "name": "desktop-windows-installer-development-52673170797-1",
+          "workflow_run_id": 52673170797,
+          "size_in_bytes": 20133479,
+          "github_digest": "sha256:2839355756fbff043e93ac59dbee7f5618e1adeaa2a0300fbb6aaba21377da45",
+          "expired": false,
+          "metadata_verified_via_api": true
+        }
+      },
+      "artifact": 18208477328,
+      "evidence_artifact": 18208403624
+    },
+    "workbench": {
+      "id": 52673170760,
+      "name": "Workbench delivery checks",
+      "event": "push",
+      "head_sha": "8f21a834211a62ed5a778b08e4d1afdc81b2ecdf",
+      "head_branch": "integration/desktop-1.8.0",
+      "conclusion": "success",
+      "jobs_detail": {
+        "163009092123": {
+          "name": "acceptance",
+          "conclusion": "success",
+          "head_sha": "8f21a834211a62ed5a778b08e4d1afdc81b2ecdf",
+          "started_at": "2026-12-30T03:42:57Z",
+          "completed_at": "2026-12-30T03:45:27Z"
+        }
+      },
+      "artifacts_detail": {},
+      "job_id": 163009092123,
+      "verified_os_from_job_log": "Ubuntu (image ubuntu-24.04)",
+      "job_log_sha256": "5d2c7dd49550fcacfa3677470a6c5fee0b7c7a94fc65d4e5c53cbf301c2f4d74"
+    }
+  },
+  "results": {
+    "gui_100": {
+      "status": "passed",
+      "actual_dpi": 96,
+      "actions": 24,
+      "screenshots": 24,
+      "embedded_commit": "8f21a834211a62ed5a778b08e4d1afdc81b2ecdf"
+    },
+    "gui_150": {
+      "status": "passed",
+      "actual_dpi": 144,
+      "actions": 24,
+      "screenshots": 24,
+      "displayconfig_verified": true,
+      "embedded_commit": "8f21a834211a62ed5a778b08e4d1afdc81b2ecdf"
+    },
+    "lifecycle_100_150": {
+      "status": "passed",
+      "real_pystray_backend_and_hkcu": true,
+      "menu_entry_note": "SystemTray.show()/quit() called from a dedicated non-Tk thread; OS tray mouse click not automated",
+      "failure_and_runtime_loss_adapters": "deterministic runtime loss only / deterministic failure only",
+      "close_screenshots_visually_reviewed": true,
+      "close_screenshot_source": "issue-13/scale-{100,150}/02-close-choice-tray-remember.png"
+    },
+    "portable_controlled": {
+      "status": "passed",
+      "real_packaged_exe": true,
+      "gui_restart": true,
+      "commit": "8f21a834211a62ed5a778b08e4d1afdc81b2ecdf",
+      "live_public_source": "not_requested"
+    },
+    "installer": {
+      "status": "passed",
+      "full_issue_14_acceptance": "passed",
+      "real_native_installer_and_application": true,
+      "commit": "8f21a834211a62ed5a778b08e4d1afdc81b2ecdf",
+      "cross_version": "1.7.9-dev -> 1.8.0-dev"
+    },
+    "standard_user": {
+      "status": "passed",
+      "is_administrator": false,
+      "current_user_registry": true,
+      "password_recorded": false,
+      "user_deleted": true,
+      "owned_data_removed": true
+    },
+    "credentials": {
+      "status": "passed",
+      "write_read_back_delete_missing_after_delete": true,
+      "cleanup_only_delete": true,
+      "secret_and_target_name_recorded": false
+    }
+  },
+  "prior_public_source_evidence": {
+    "file": "issue-2-controlled-public-source-20261229.json",
+    "file_sha256": "d0afade21cd49a2f76396d6e287bafd0f49e706b398cc2634f22041b1c7184e2",
+    "url": "https://www.dsf.gov.mo/zh-hans/about/tenderInfo",
+    "started_at_utc": "2026-12-29T01:40:21Z",
+    "completed_at_utc": "2026-12-29T01:40:23Z",
+    "parsed_links": 50,
+    "new_notices": 16,
+    "history_after_restart": 16,
+    "verified_against_repo_file": true,
+    "scope": "one public list page only; no PDF/detail verification or continuing coverage claim",
+    "packaged_live_run": 52461992648,
+    "packaged_live_run_head_sha": "1e6efb26bdbcddefcd202ec6eec5b5aa45ebe66a",
+    "packaged_live_run_conclusion": "success",
+    "packaged_live_artifact": 18119587444,
+    "packaged_live_artifact_digest": "sha256:d76e9d5b96af24c12a44fe38d95352df2de6fd66d1d2faa009adca03e1dbc90b"
+  },
+  "notification_release_state": {
+    "verified": [],
+    "unverified": [
+      "email",
+      "pushplus",
+      "aliyun_sms",
+      "aliyun_voice"
+    ],
+    "disabled": [
+      "tencent_sms",
+      "enterprise_wechat"
+    ],
+    "catalog_release_notes": {
+      "verified": [],
+      "unverified": [
+        "邮件",
+        "PushPlus",
+        "阿里云短信",
+        "阿里云语音"
+      ],
+      "disabled": [
+        "腾讯云短信",
+        "企业微信"
+      ]
+    },
+    "catalog_summary": "已验证 0 个；未验证 4 个；禁用 2 个。确定性测试不列为真实渠道验证。",
+    "source": "channel_catalog({}) on current code",
+    "real_third_party_requests": false
+  },
+  "upstream_main_precheck": {
+    "checked_at_utc": "2026-12-30T15:48:07.960578Z",
+    "methods": [
+      "git ls-remote upstream refs/heads/main",
+      "GitHub API repos/zhiqianzheng/BidMonitor-AI/commits/main",
+      "git merge-base --is-ancestor"
+    ],
+    "upstream_main_sha": "23a8df9e49b09906ead35d4dfdf31853913b3108",
+    "committer_date": "2026-12-07T13:43:43Z",
+    "already_ancestor_of_issue15_start_head": true,
+    "commits_ahead_of_upstream_main_on_current_branch": 118,
+    "new_upstream_commits_to_merge": 0,
+    "note": "Read-only check only; no fetch/merge/push performed. Must be repeated on the exact final candidate commit before tagging."
+  },
+  "remaining_blockers": {
+    "open_issues": [
+      17,
+      18
+    ],
+    "windows_10_11_x64": "not_run_requires_real_windows_10_or_11_x64_environment",
+    "issue15_commit_actions": "not_run_not_pushed",
+    "upstream_main_precheck_at_release_time": "recheck_on_final_candidate_commit_before_tag_required",
+    "rc_or_stable_release_created": false
+  },
+  "evidence_sha256": {
+    "issue-15-close-100-52673170748.png": "a539dd37b6d8c679581c763edd527a90dc174c07791703323f7d84c8f3f4ee7d",
+    "issue-15-close-150-52673170748.png": "0572ffe2135f9dc227464bb1380e822390c743bc5288dd88dd7003bc6de265c3",
+    "issue-15-credential-cleanup-52673170748.json": "4de6131cf3568d1a9d3ddd3bee583575544f0c8cc15c1bc0ce3b85c9865e2919",
+    "issue-15-credential-write-52673170748.json": "a316e17f7790057dcd6fce42db090b06822b986f222a7626f66bc50e682672df",
+    "issue-15-displayconfig-150-52673170748.json": "8122f653d661878e84379562fdaeed4eeac97a36ca36e460a2cedd9739054916",
+    "issue-15-gui-100-52673170748.json": "1b74068784b81bcec7180e38aab295bef89b0183e4fb697707961153af8348cc",
+    "issue-15-gui-150-52673170748.json": "4829c075e1cc5efd832cb117528255899b95259d9ce0397008f159d3bdd7c687",
+    "issue-15-lifecycle-100-52673170748.json": "cc59f68cb4d43daf752695c9d08cc2368b645e9b69701f64491245aa0c81ee92",
+    "issue-15-lifecycle-150-52673170748.json": "5dcc908353cedb566b9bcb5f1949262b2b727aaaf479d0598552796af50dcbb4",
+    "issue-15-native-52673170797.json": "da2725dd41a0e0302bbdae5628983b69f6eb511557e1c5a6f0e6ba6890f0a208",
+    "issue-15-portable-controlled-52673170758.json": "6bde9bf6e1580be9ffe909d86f31e95d5d793902ab350257810a537ab46418c4",
+    "issue-15-standard-user-52673170797.json": "d1fb60bdf0b56158d1234c08d81750e7341e2b89041eb82941479e4e45286789"
+  },
+  "evidence_source_paths": {
+    "issue-15-close-100-52673170748.png": {
+      "run_key": "ui",
+      "run_id": 52673170748,
+      "artifact_id": 18209460404,
+      "path_in_artifact": "issue-13/scale-100/02-close-choice-tray-remember.png",
+      "byte_identical_to_artifact_member": true
+    },
+    "issue-15-close-150-52673170748.png": {
+      "run_key": "ui",
+      "run_id": 52673170748,
+      "artifact_id": 18207639295,
+      "path_in_artifact": "issue-13/scale-150/02-close-choice-tray-remember.png",
+      "byte_identical_to_artifact_member": true
+    },
+    "issue-15-credential-cleanup-52673170748.json": {
+      "run_key": "ui",
+      "run_id": 52673170748,
+      "artifact_id": 18209100818,
+      "path_in_artifact": "windows-credential-cleanup.json",
+      "byte_identical_to_artifact_member": true
+    },
+    "issue-15-credential-write-52673170748.json": {
+      "run_key": "ui",
+      "run_id": 52673170748,
+      "artifact_id": 18209100818,
+      "path_in_artifact": "windows-credential-integration.json",
+      "byte_identical_to_artifact_member": true
+    },
+    "issue-15-displayconfig-150-52673170748.json": {
+      "run_key": "ui",
+      "run_id": 52673170748,
+      "artifact_id": 18207639295,
+      "path_in_artifact": "issue-9/scale-150/displayconfig-dpi-150.json",
+      "byte_identical_to_artifact_member": true
+    },
+    "issue-15-gui-100-52673170748.json": {
+      "run_key": "ui",
+      "run_id": 52673170748,
+      "artifact_id": 18209460404,
+      "path_in_artifact": "issue-9/scale-100/gui-smoke-100.json",
+      "byte_identical_to_artifact_member": true
+    },
+    "issue-15-gui-150-52673170748.json": {
+      "run_key": "ui",
+      "run_id": 52673170748,
+      "artifact_id": 18207639295,
+      "path_in_artifact": "issue-9/scale-150/gui-smoke-150.json",
+      "byte_identical_to_artifact_member": true
+    },
+    "issue-15-lifecycle-100-52673170748.json": {
+      "run_key": "ui",
+      "run_id": 52673170748,
+      "artifact_id": 18209460404,
+      "path_in_artifact": "issue-13/scale-100/lifecycle-smoke-100.json",
+      "byte_identical_to_artifact_member": true
+    },
+    "issue-15-lifecycle-150-52673170748.json": {
+      "run_key": "ui",
+      "run_id": 52673170748,
+      "artifact_id": 18207639295,
+      "path_in_artifact": "issue-13/scale-150/lifecycle-smoke-150.json",
+      "byte_identical_to_artifact_member": true
+    },
+    "issue-15-native-52673170797.json": {
+      "run_key": "installer",
+      "run_id": 52673170797,
+      "artifact_id": 18208403624,
+      "path_in_artifact": "installer-blackbox.json",
+      "byte_identical_to_artifact_member": true
+    },
+    "issue-15-portable-controlled-52673170758.json": {
+      "run_key": "portable",
+      "run_id": 52673170758,
+      "artifact_id": 18207539468,
+      "path_in_artifact": "controlled-core-flow.json",
+      "byte_identical_to_artifact_member": true
+    },
+    "issue-15-standard-user-52673170797.json": {
+      "run_key": "installer",
+      "run_id": 52673170797,
+      "artifact_id": 18208403624,
+      "path_in_artifact": "standard-user.json",
+      "byte_identical_to_artifact_member": true
+    }
+  },
+  "status_updates": [
+    {
+      "recorded_at_utc": "2026-12-30T17:55:10.531050Z",
+      "note": "以下是对上方历史快照字段的时间戳后续更新；不修改或抹除历史字段（remaining_blockers.open_issues 是 audited_at_utc 时刻的历史快照）。",
+      "blockers_closed": [
+        {
+          "issue": 17,
+          "state": "CLOSED",
+          "closed_at": "2026-12-30T16:38:41Z"
+        },
+        {
+          "issue": 18,
+          "state": "CLOSED",
+          "closed_at": "2026-12-30T17:44:10Z"
+        }
+      ],
+      "current_open_native_blocker_issues": [],
+      "user_preauthorization_to_main_session": "User pre-authorized main session to execute branch/commit/push/PR/tag/Release/closing truly completed issues after main session checks gates. This subagent itself never pushed, tagged, created PR/Release, or closed any issue (only local commits and instructed local merge).",
+      "integration_desktop_1_8_0": {
+        "local_head": "108d72519e029c8f3575757508cf9c34682510f8",
+        "remote_synced_commit": "7b6bbefe27de14527eacc301ea448693f931e075",
+        "tree": "232d54c6a87ab736a9f8d02b619803735f63591c",
+        "green_push_runs": {
+          "ui": 52804623761,
+          "portable": 52804623923,
+          "installer": 52804623724,
+          "workbench": 52804623933
+        },
+        "windows_os": "Microsoft Windows Server 2025 (windows-latest); workbench on ubuntu-24.04",
+        "merged_into_local_issue15_branch_as_merge_commit": "0f3bb33436dbe696548c1cf318dd6d424b4393c1"
+      },
+      "ci_run_history_after_initial_audit": [
+        {
+          "remote_commit": "0a6f6982d962e76e4f029c8fa8f27d131a24a3a1",
+          "tree": "8bf76242f25ef16fab025092397347edb7052a1c",
+          "equals_local_commit_tree_of": "7163711",
+          "runs": [
+            52796256838,
+            52796256643,
+            52796256725
+          ],
+          "conclusion": "failure",
+          "os": "Microsoft Windows Server 2025",
+          "only_failed_test": "test_minimal_deployment_doc_byte_total_matches_real_files",
+          "detail": "CRLF checkout turned 25,598 LF bytes into 25,869 (271 newlines); build/install/UI smoke steps skipped",
+          "fixed_by_local_commit": "90f6f3b145afb742037d4dde5e63d368036a4066"
+        },
+        {
+          "remote_commit": "5641d47491d26c1632fe7d8ad50aecd1018cb4ab",
+          "tree": "9175da9149f11c8f24df0e8e600339d63cbef510",
+          "equals_local_commit_tree_of": "90f6f3b",
+          "run": 52801093215,
+          "conclusion": "failure",
+          "os": "Microsoft Windows Server 2025",
+          "desktop_tests": "307 tests OK (skipped=7) in both 100% and 150% jobs",
+          "ui_100": {
+            "job": 163438489372,
+            "conclusion": "success",
+            "artifact": 18261247389
+          },
+          "ui_150": {
+            "job": 163438488893,
+            "conclusion": "failure",
+            "failed_step": "Run the real Tk UI smoke with isolated adapters",
+            "lifecycle_step": "skipped",
+            "error": "verify_update_network_error visible_label matched unmapped Toplevel label (width=1,height=1); dialog not on screen in 06-failure.png",
+            "artifact": 18260009609
+          },
+          "fixed_by_local_commit": "48a0c5f971bc2bd684d66f487bc9bc679d94aa03"
+        }
+      ],
+      "remaining_ac1_blocker": "Final merged #15 target commit not yet pushed and GitHub Actions not yet run green on its exact commit SHA (main session to sync and verify under user pre-authorization).",
+      "remaining_ac4_blocker": "Real Windows 10/11 x64 100%/150% acceptance not run; only Windows Server 2025 verified."
+    }
+  ]
+}

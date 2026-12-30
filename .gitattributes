@@ -1,2 +1,10 @@
 # Preserve literal whitespace in CSV evidence, including quoted page titles.
 research/source-census/*.csv -whitespace
+
+# Keep raw Windows JSON evidence byte-identical (CRLF) to SHA-256-verified artifact zip members.
+apps/desktop/docs/acceptance/evidence/issue-15-*.json -text -whitespace
+
+# Canonical LF checkout for published docs/licenses regardless of core.autocrlf on Windows runners.
+/LICENSE text eol=lf
+apps/desktop/docs/release/*.md text eol=lf
+apps/desktop/packaging/LICENSE.txt text eol=lf

@@ -49,9 +49,42 @@ def utc_now():
 
 
 def walk_widgets(widget):
+    import tkinter as tk
+    try:
+        if not widget.winfo_exists():
+            return
+        children = widget.winfo_children()
+    except tk.TclError:
+        # 查找途中被销毁的 Toplevel/控件不再属于当前可视控件树。
+        return
     yield widget
-    for child in widget.winfo_children():
+    for child in children:
         yield from walk_widgets(child)
+
+
+def is_mapped_visible(widget):
+    """只有自身与所有祖先窗口当前均已映射可见时才视为可见控件。"""
+    import tkinter as tk
+    try:
+        current = widget
+        while current is not None:
+            if (not current.winfo_exists() or not current.winfo_ismapped()
+                    or not current.winfo_viewable()):
+                return False
+            current = getattr(current, "master", None)
+        return True
+    except tk.TclError:
+        return False
+
+
+def _safe_toplevel_title(widget):
+    import tkinter as tk
+    try:
+        if not widget.winfo_exists():
+            return None
+        return str(widget.title())
+    except tk.TclError:
+        return None
 
 
 def visible_text(widget, root):
@@ -74,7 +107,8 @@ def visible_text(widget, root):
 def find_by_text(root, text, classes):
     matches = [
         widget for widget in walk_widgets(root)
-        if isinstance(widget, classes) and visible_text(widget, root) == text
+        if isinstance(widget, classes) and is_mapped_visible(widget)
+        and visible_text(widget, root) == text
     ]
     if len(matches) != 1:
         raise AssertionError(f"可见控件 {text!r} 应恰好有一个，实际 {len(matches)} 个")
@@ -85,10 +119,11 @@ def find_toplevel(root, title):
     import tkinter as tk
     matches = [
         widget for widget in walk_widgets(root)
-        if isinstance(widget, tk.Toplevel) and widget.winfo_exists() and widget.title() == title
+        if isinstance(widget, tk.Toplevel) and is_mapped_visible(widget)
+        and _safe_toplevel_title(widget) == title
     ]
     if len(matches) != 1:
-        raise AssertionError(f"窗口 {title!r} 应恰好有一个，实际 {len(matches)} 个")
+        raise AssertionError(f"窗口 {title!r} 应恰好有一个已映射可见窗口，实际 {len(matches)} 个")
     return matches[0]
 
 
@@ -302,9 +337,12 @@ class GuiSmoke:
                         canvas.winfo_rootx() + canvas.winfo_width())
             bottom = min(widget.winfo_rooty() + widget.winfo_height(),
                          canvas.winfo_rooty() + canvas.winfo_height())
-            visible = right > left and bottom > top
+            visible = right > left and bottom > top and is_mapped_visible(widget)
         else:
-            visible = bool(widget.winfo_ismapped() and widget.winfo_width() > 0 and widget.winfo_height() > 0)
+            visible = bool(
+                is_mapped_visible(widget)
+                and widget.winfo_width() > 0 and widget.winfo_height() > 0
+            )
         geometry = {
             "text": visible_text(widget, self.root),
             "x": widget.winfo_rootx(), "y": widget.winfo_rooty(),
@@ -324,11 +362,27 @@ class GuiSmoke:
     def button(self, text, parent=None):
         return find_by_text(parent or self.root, text, (self.tk.Button, self.ttk.Button))
 
+    def close_and_wait(self, dialog, button_text, next_step):
+        """点击指定按钮后等待该弹窗及同名 Toplevel 真正销毁，再执行下一步。"""
+        title = _safe_toplevel_title(dialog)
+        if title is None:
+            self.schedule(next_step)
+            return
+        self.activate(self.button(button_text, dialog))
+
+        def fully_destroyed():
+            return not any(
+                isinstance(widget, self.tk.Toplevel) and _safe_toplevel_title(widget) == title
+                for widget in walk_widgets(self.root)
+            )
+
+        self.wait_until(fully_destroyed, next_step, f"弹窗销毁完成：{title}")
+
     def visible_label(self, *fragments):
         matches = [
             widget for widget in walk_widgets(self.root)
-            if isinstance(widget, (self.tk.Label, self.ttk.Label)) and
-            all(fragment in visible_text(widget, self.root) for fragment in fragments)
+            if isinstance(widget, (self.tk.Label, self.ttk.Label)) and is_mapped_visible(widget)
+            and all(fragment in visible_text(widget, self.root) for fragment in fragments)
         ]
         if len(matches) != 1:
             raise AssertionError(f"状态文本 {fragments!r} 应恰好有一个可见标签，实际 {len(matches)} 个")
@@ -404,9 +458,8 @@ class GuiSmoke:
         self.reveal(self.button("关闭", dialog))
         self.checkpoint("关于窗口展示统一版本、开发标识和完整提交")
         self.capture("about-version", dialog)
-        self.activate(self.button("关闭", dialog))
         assert self.updates.calls == 0
-        self.schedule(self.check_new_update)
+        self.close_and_wait(dialog, "关闭", self.check_new_update)
 
     def invoke_menu(self, label):
         menu = self.root.nametowidget(self.root.cget("menu"))
@@ -420,19 +473,20 @@ class GuiSmoke:
         def visible():
             dialog = next(
                 (widget for widget in walk_widgets(self.root)
-                 if isinstance(widget, self.tk.Toplevel) and widget.title() == "检查更新"),
+                 if isinstance(widget, self.tk.Toplevel) and is_mapped_visible(widget)
+                 and _safe_toplevel_title(widget) == "检查更新"),
                 None,
             )
             return dialog is not None and any(
                 text in visible_text(widget, self.root)
                 for widget in walk_widgets(dialog)
-                if isinstance(widget, (self.tk.Label, self.ttk.Label))
+                if isinstance(widget, (self.tk.Label, self.ttk.Label)) and is_mapped_visible(widget)
             )
         self.wait_until(visible, callback, f"更新结果可见：{text}")
 
     def assert_download_unavailable(self, dialog):
         assert not any(
-            visible_text(widget, self.root) == "打开下载页面" and widget.winfo_ismapped()
+            visible_text(widget, self.root) == "打开下载页面" and is_mapped_visible(widget)
             for widget in walk_widgets(dialog)
             if isinstance(widget, (self.tk.Button, self.ttk.Button))
         )
@@ -469,9 +523,11 @@ class GuiSmoke:
         self.reveal(self.button("确认打开", dialog))
         self.reveal(self.button("取消", dialog))
         self.capture("update-download-confirmation", dialog)
-        self.activate(self.button("取消", dialog))
         assert self.updates.opened == []
         self.checkpoint("取消下载入口确认不产生外部行为")
+        self.close_and_wait(dialog, "取消", self.reopen_update_download)
+
+    def reopen_update_download(self):
         update_dialog = find_toplevel(self.root, "检查更新")
         self.activate(self.button("打开下载页面", update_dialog))
         self.schedule(self.confirm_update_download, 100)
@@ -483,8 +539,7 @@ class GuiSmoke:
         assert self.updates.calls == 1
         self.checkpoint("用户二次确认后仅打开 Fork Release 入口", opened=self.updates.opened)
         update_dialog = find_toplevel(self.root, "检查更新")
-        self.activate(self.button("关闭", update_dialog))
-        self.schedule(self.check_no_update)
+        self.close_and_wait(update_dialog, "关闭", self.check_no_update)
 
     def check_no_update(self):
         self.invoke_menu("检查更新")
@@ -497,8 +552,7 @@ class GuiSmoke:
         assert self.updates.opened == [UPDATE_URL]
         self.checkpoint("无新版与新版结果不同且不提供下载按钮")
         self.capture("update-none", dialog)
-        self.activate(self.button("关闭", dialog))
-        self.schedule(self.check_update_network_error)
+        self.close_and_wait(dialog, "关闭", self.check_update_network_error)
 
     def check_update_network_error(self):
         self.invoke_menu("检查更新")
@@ -512,8 +566,7 @@ class GuiSmoke:
         self.assert_download_unavailable(dialog)
         self.checkpoint("网络失败与无新版结果不同且原因真实")
         self.capture("update-network-error", dialog)
-        self.activate(self.button("关闭", dialog))
-        self.schedule(self.check_update_invalid_response)
+        self.close_and_wait(dialog, "关闭", self.check_update_invalid_response)
 
     def check_update_invalid_response(self):
         self.invoke_menu("检查更新")
@@ -529,9 +582,8 @@ class GuiSmoke:
         assert self.updates.opened == [UPDATE_URL]
         self.checkpoint("非法响应与网络失败、无新版结果不同")
         self.capture("update-invalid-response", dialog)
-        self.activate(self.button("关闭", dialog))
-        # 先完成 #6 更新弹窗，再验证 #7 保存，随后进入既有空来源流程。
-        self.schedule(self.save_secret_through_gui, 150)
+        # 先完成 #6 更新弹窗销毁，再验证 #7 保存，随后进入既有空来源流程。
+        self.close_and_wait(dialog, "关闭", self.save_secret_through_gui)
 
     def save_secret_through_gui(self):
         secret = "ci-gui-ai-key-not-a-real-credential"

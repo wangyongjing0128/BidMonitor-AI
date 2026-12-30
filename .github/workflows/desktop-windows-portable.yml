@@ -15,6 +15,7 @@ on:
       - issue/12-channel-evidence
       - issue/13-tray-lifecycle
       - issue/14-per-user-installer
+      - issue/15-release
   pull_request: {}
   workflow_dispatch:
     inputs:
