@@ -4073,10 +4073,10 @@ class MonitorGUI:
         return True
     
     def _capture_run_config(self):
-        """冻结普通 UI 设置和 Module 中实际保存的 AI 配置。"""
-        persisted_ai = copy.deepcopy(
-            self.application.load_config().get('ai', {'enable': False}))
-        self.run_config = self.application.snapshot({
+        """以完整有效配置为基线，冻结普通 UI 设置和 Module 中实际保存的 AI 配置。"""
+        config = self.application.load_config()
+        persisted_ai = copy.deepcopy(config.get('ai', {'enable': False}))
+        config.update({
             'keywords': self.keywords_var.get() or self.DEFAULT_KEYWORDS,
             'exclude': self.exclude_var.get(),
             'must_contain': self.must_contain_var.get(),
@@ -4094,6 +4094,7 @@ class MonitorGUI:
             'wechat_config': self.wechat_config,
             'voice_config': self.voice_config,
         })
+        self.run_config = self.application.snapshot(config)
         self.log("本次使用启动时的配置；修改规则、来源或通知设置后，请停止并重新启动。")
 
     def _finish_monitor(self):

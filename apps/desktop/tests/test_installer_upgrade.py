@@ -444,6 +444,7 @@ class InstallerUpgradeTest(unittest.TestCase):
             self.assertIn("未撤回目标文件：", message)
             self.assertIn(str(target_config), message)
             self.assertNotIn("['", message)
+            self.assertIn("OSError", message)
             self.assertIn("旧目录和已验证备份仍保留", message)
             self.assertNotIn("NameError", message)
             self.assertTrue(target_config.is_file())

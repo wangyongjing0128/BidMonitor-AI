@@ -523,7 +523,8 @@ class DesktopApplication:
                     target_database.with_name(target_database.name + suffix).unlink(missing_ok=True)
                 if withdrawal_failed_paths:
                     raise BackupRecoveryError(
-                        f"迁移回执发布失败且目标撤回不完整；"
+                        f"迁移回执发布失败且目标撤回不完整"
+                        f"（回执异常：{type(error).__name__}）；"
                         f"未撤回目标文件：{'、'.join(withdrawal_failed_paths)}；"
                         f"旧目录和已验证备份仍保留在 {self._legacy_home}、{destination}。"
                         "请记录上述路径并排除文件占用或权限故障后重试升级，切勿手工删除旧目录。") from None

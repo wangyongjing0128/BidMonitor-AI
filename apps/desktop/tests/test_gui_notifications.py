@@ -86,6 +86,9 @@ class GuiNotificationTest(unittest.TestCase):
                 "provider": "enterprise",
                 "webhook_url": "https://example.test/isolated-enterprise-webhook",
             },
+            "notification": {
+                "legacy_transport_policy": {"mode": "conservative", "max_attempts": 4},
+            },
             "ai": {"enable": False},
         }
 
@@ -97,14 +100,14 @@ class GuiNotificationTest(unittest.TestCase):
         view.root.update()
         self.assertFalse(application.lifecycle_status()["busy"], "真实 GUI 单次检索未结束")
 
-    def invoke_button(self, root, text):
-        def walk(widget):
-            yield widget
-            for child in widget.winfo_children():
-                yield from walk(child)
+    def walk_widgets(self, root):
+        yield root
+        for child in root.winfo_children():
+            yield from self.walk_widgets(child)
 
+    def invoke_button(self, root, text):
         buttons = [
-            widget for widget in walk(root)
+            widget for widget in self.walk_widgets(root)
             if widget.winfo_class() in ("Button", "TButton") and widget.cget("text") == text
         ]
         self.assertEqual(1, len(buttons), f"应找到唯一公共按钮：{text}")
@@ -131,6 +134,10 @@ class GuiNotificationTest(unittest.TestCase):
         self.assertEqual(1, gui.query_history()[0])
         self.assertEqual([], gui_adapter.calls)
         self.assertEqual([], gui.notification_status()["entries"])
+        self.assertEqual(
+            gui.load_config()["notification"],
+            view.run_config.config()["notification"],
+        )
 
     def test_gui_ordinary_save_preserves_legacy_fields_and_referenced_credentials(self):
         application = self.application(self.home / "ordinary-save")
@@ -152,13 +159,8 @@ class GuiNotificationTest(unittest.TestCase):
         view = self.view(application)
         view.keywords_var.set("普通保存只覆盖显式控件")
 
-        def walk(widget):
-            yield widget
-            for child in widget.winfo_children():
-                yield from walk(child)
-
         toggles = [
-            widget for widget in walk(view.root)
+            widget for widget in self.walk_widgets(view.root)
             if widget.winfo_class() == "TCheckbutton"
             and "企业微信禁用回归" in widget.cget("text")
         ]
@@ -195,6 +197,8 @@ class GuiNotificationTest(unittest.TestCase):
                 patch("apps.desktop.bidmonitor_desktop.gui.messagebox.showerror"):
             new_view.once_btn.invoke()
             self.wait_until_idle(new_view, new_application)
+        self.assertEqual(1, new_application.query_history()[0])
+        self.assertEqual([], new_application.notification_status()["entries"])
         self.assertEqual({
             "email_enabled": False, "sms_enabled": False,
             "wechat_enabled": False, "voice_enabled": False,
@@ -233,33 +237,40 @@ class GuiNotificationTest(unittest.TestCase):
             "use_ssl": True, "sender": "sender@example.test",
             "receiver": "receiver@example.test", "password": "isolated-dialog-secret",
         }
-        dialog = EmailConfigDialog(view.root, [config], application=application)
-        dialog.email_listbox.selection_set(0)
-        confirmations = []
-        information = []
+        channel_status_refreshes = []
 
-        def accept(*args, **kwargs):
-            confirmations.append(args[1])
+        def record_refresh():
+            channel_status_refreshes.append("refreshed")
+
+        dialog = EmailConfigDialog(
+            view.root, [config], application=application, on_tested=record_refresh)
+        dialog.email_listbox.selection_set(0)
+        consent_prompts = []
+        submitted_notices = []
+
+        def accept_consent(*args, **kwargs):
+            consent_prompts.append(args[1])
             return True
 
         with patch(
                 "apps.desktop.bidmonitor_desktop.notifier.email.smtplib.SMTP_SSL",
                 side_effect=AssertionError("GUI 不得绕过 Module 直接连接 SMTP")), \
                 patch("apps.desktop.bidmonitor_desktop.gui.messagebox.askyesno",
-                      side_effect=accept), \
+                      side_effect=accept_consent), \
                 patch("apps.desktop.bidmonitor_desktop.gui.messagebox.showerror"), \
                 patch("apps.desktop.bidmonitor_desktop.gui.messagebox.showinfo",
-                      side_effect=lambda *args, **kwargs: information.append(args[1])):
+                      side_effect=lambda *args, **kwargs: submitted_notices.append(args[1])):
             self.invoke_button(dialog, "📧 测试发送")
 
         self.assertEqual("receiver@example.test", adapter.calls[0]["address"])
+        self.assertEqual(1, len(channel_status_refreshes))
         channel = next(item for item in application.notification_channels()["channels"]
                        if item["channel"] == "email")
         self.assertEqual("verified", channel["release_state"])
         self.assertEqual("submitted", channel["evidence"]["status"])
-        self.assertIn("可能产生费用", "\n".join(confirmations))
-        self.assertIn("已提交", "\n".join(information))
-        self.assertNotIn("请查收", "\n".join(information))
+        self.assertIn("可能产生费用", "\n".join(consent_prompts))
+        self.assertIn("已提交", "\n".join(submitted_notices))
+        self.assertNotIn("请查收", "\n".join(submitted_notices))
         dialog.destroy()
 
 
@@ -274,7 +285,10 @@ class GuiNotificationTest(unittest.TestCase):
             "use_ssl": True, "sender": "sender@example.test",
             "receiver": "receiver@example.test", "password": "isolated-dialog-secret",
         }
-        dialog = EmailConfigDialog(view.root, [config], application=application)
+        channel_status_refreshes = []
+        dialog = EmailConfigDialog(
+            view.root, [config], application=application,
+            on_tested=lambda: channel_status_refreshes.append("refreshed"))
         dialog.email_listbox.selection_set(0)
 
         with patch(
@@ -287,6 +301,7 @@ class GuiNotificationTest(unittest.TestCase):
             self.invoke_button(dialog, "📧 测试发送")
 
         self.assertEqual([], adapter.calls)
+        self.assertEqual([], channel_status_refreshes)
         channel = next(item for item in application.notification_channels()["channels"]
                        if item["channel"] == "email")
         self.assertEqual("unverified", channel["release_state"])
@@ -328,17 +343,18 @@ class GuiNotificationTest(unittest.TestCase):
         )
         self.applications.append(application)
 
-        confirmations = []
+        migration_prompts = []
 
         def accept_migration(*args, **kwargs):
-            confirmations.append(args[1])
+            migration_prompts.append(args[1])
             return True
 
         with patch("apps.desktop.bidmonitor_desktop.gui.messagebox.askyesno",
                    side_effect=accept_migration):
             self.view(application)
 
-        self.assertIn("已提交", "\n".join(confirmations))
+        self.assertEqual(1, len(migration_prompts))
+        self.assertIn("已提交", migration_prompts[0])
         self.assertFalse(application.notification_status()["migration_required"])
         self.assertEqual(
             "submitted", application.notification_status()["entries"][0]["status"])

@@ -688,6 +688,7 @@ class NotificationLedgerTest(unittest.TestCase):
 
         real_connect = sqlite3.connect
 
+        # 在公开 sqlite3.connect seam 包装备份连接，避免绑定生产私有函数名。
         class InterruptedBackupConnection:
             def __init__(self, connection):
                 self.connection = connection
