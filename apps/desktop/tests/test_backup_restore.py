@@ -286,8 +286,12 @@ class DesktopBackupRestoreTest(unittest.TestCase):
         application.save_config(self.config())
         before = external.read_bytes()
 
-        with self.assertRaisesRegex(Exception, "越界|未删除"):
-            application.delete_all_data(confirmation="彻底删除桌面数据")
+        with patch("apps.desktop.bidmonitor_desktop.data_protection.os.replace") as moved, \
+                patch("apps.desktop.bidmonitor_desktop.data_protection.shutil.rmtree") as removed:
+            with self.assertRaisesRegex(Exception, "越界|未删除"):
+                application.delete_all_data(confirmation="彻底删除桌面数据")
+        moved.assert_not_called()
+        removed.assert_not_called()
         self.assertEqual(before, external.read_bytes())
         self.assertTrue(home.exists())
 
@@ -302,10 +306,12 @@ class DesktopBackupRestoreTest(unittest.TestCase):
                     "apps.desktop.bidmonitor_desktop.paths.project_root",
                     return_value=candidate)
             with context, patch(
-                    "apps.desktop.bidmonitor_desktop.data_protection.os.replace") as renamed:
+                    "apps.desktop.bidmonitor_desktop.data_protection.os.replace") as renamed, \
+                    patch("apps.desktop.bidmonitor_desktop.data_protection.shutil.rmtree") as removed:
                 with self.assertRaisesRegex(Exception, "安全删除|桌面专属"):
                     guarded.delete_all_data(confirmation="彻底删除桌面数据")
             renamed.assert_not_called()
+            removed.assert_not_called()
             self.assertTrue(candidate.is_dir())
 
     def test_delete_refuses_project_ancestors_and_shared_runtime_parent(self):
@@ -325,10 +331,52 @@ class DesktopBackupRestoreTest(unittest.TestCase):
                 application = self.application(home=home)
                 with patch(
                         "apps.desktop.bidmonitor_desktop.paths.project_root",
-                        return_value=project):
+                        return_value=project), patch(
+                            "apps.desktop.bidmonitor_desktop.data_protection.os.replace") as moved, \
+                        patch("apps.desktop.bidmonitor_desktop.data_protection.shutil.rmtree") as removed:
                     with self.assertRaisesRegex(Exception, "共享|上级|桌面专属"):
                         application.delete_all_data(confirmation="彻底删除桌面数据")
+                moved.assert_not_called()
+                removed.assert_not_called()
                 self.assertEqual("其他上下文", sentinel.read_text(encoding="utf-8"))
+
+    def test_delete_guards_normalize_windows_aliases_before_any_move(self):
+        for kind in ("project-ancestor", "shared-runtime"):
+            with self.subTest(kind=kind):
+                canonical_root = self.root / f"canonical-{kind}"
+                if kind == "project-ancestor":
+                    home = canonical_root
+                    project = canonical_root / "program"
+                    other = project
+                else:
+                    project = canonical_root / "program"
+                    home = project / "runtime"
+                    other = home / "workbench"
+                other.mkdir(parents=True)
+                sentinel = other / "keep.txt"
+                sentinel.write_text("不得移动或删除", encoding="utf-8")
+                application = self.application(home=home)
+                real_resolve = Path.resolve
+                canonical_project = real_resolve(project)
+                alias_project = self.root / f"ALIAS~1-{kind}" / "program"
+                alias_identity = os.path.normcase(os.fspath(alias_project))
+
+                def resolve_alias(value, *args, **kwargs):
+                    if os.path.normcase(os.fspath(value)) == alias_identity:
+                        return canonical_project
+                    return real_resolve(value, *args, **kwargs)
+
+                with patch(
+                        "apps.desktop.bidmonitor_desktop.paths.project_root",
+                        return_value=alias_project), patch.object(
+                            Path, "resolve", autospec=True,
+                            side_effect=resolve_alias), patch(
+                                "apps.desktop.bidmonitor_desktop.data_protection.os.replace"
+                            ) as moved:
+                    with self.assertRaisesRegex(Exception, "共享|上级|桌面专属"):
+                        application.delete_all_data(confirmation="彻底删除桌面数据")
+                moved.assert_not_called()
+                self.assertEqual("不得移动或删除", sentinel.read_text(encoding="utf-8"))
 
     def test_missing_current_credentials_do_not_block_secret_free_restore(self):
         application = self.application()
@@ -365,16 +413,16 @@ class DesktopBackupRestoreTest(unittest.TestCase):
         with patch.dict(os.environ, environment, clear=True):
             selected = DesktopApplication(credential_store=IsolatedCredentialStore())
             self.applications.append(selected)
-            self.assertEqual(json_file, selected.config_file)
+            self.assertTrue(json_file.samefile(selected.config_file))
             self.assertEqual("JSON 当前值", selected.load_config()["keywords"])
             output = io.StringIO()
             with contextlib.redirect_stdout(output):
                 self.assertEqual(0, main(["--data-paths"]))
-            self.assertIn(str(json_file), output.getvalue())
+            self.assertIn(str(json_file.resolve()), output.getvalue())
             json_file.unlink()
             fallback = DesktopApplication(credential_store=IsolatedCredentialStore())
             self.applications.append(fallback)
-            self.assertEqual(yaml_file, fallback.config_file)
+            self.assertTrue(yaml_file.samefile(fallback.config_file))
             self.assertEqual("YAML 旧值", fallback.load_config()["keywords"])
 
     def test_default_cli_and_gui_share_existing_config_for_backup_and_restore(self):
@@ -382,7 +430,8 @@ class DesktopBackupRestoreTest(unittest.TestCase):
         ordinary = self.config()
         ordinary["ai"] = {"enable": False, "prompt": "默认入口普通设置"}
         application.save_config(ordinary)
-        self.assertEqual(self.home / "user_config.json", application.config_file)
+        self.assertEqual(
+            (self.home / "user_config.json").resolve(), application.config_file)
         self.assertEqual(1, application.run_once(application.snapshot())["new_count"])
         backup = self.root / "default-entry.zip"
         environment = {
@@ -412,7 +461,8 @@ class DesktopBackupRestoreTest(unittest.TestCase):
         self.assertIn("备份恢复验收公告", history_output.getvalue())
         application.close()
         restarted = self.application()
-        self.assertEqual(self.home / "user_config.json", restarted.config_file)
+        self.assertEqual(
+            (self.home / "user_config.json").resolve(), restarted.config_file)
         self.assertEqual(ordinary["keywords"], restarted.load_config()["keywords"])
         self.assertEqual("默认入口普通设置", restarted.load_config()["ai"]["prompt"])
 

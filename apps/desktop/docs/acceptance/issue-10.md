@@ -57,7 +57,7 @@ PYTHONWARNINGS='error::ResourceWarning' xvfb-run -a \
   -m unittest discover -s apps/desktop/tests -v
 ```
 
-初始提交快照曾为 **196 tests，OK**；审查修复后的当前最终代码为 **Ran 203 tests，OK（15.429s）**。本票最终新增 15 项主 Interface 测试、3 项真实 Tk 功能测试和 3 项 CLI 测试；全部既有桌面凭据、AI 透明、备份恢复、更新、路径、生命周期及打包测试一并通过。Xvfb 只证明 Linux Tk 功能，不构成 Windows 100%/150% 验收。
+初始提交快照曾为 **196 tests，OK**；#10 审查修复后为 203 项；合入 integration 的 Windows #8 修复及新增 alias 回归后，本轮最终桌面结果为 **Ran 204 tests，OK（15.272s）**。本票最终新增 15 项主 Interface 测试、3 项真实 Tk 功能测试和 3 项 CLI 测试；全部既有桌面凭据、AI 透明、备份恢复、更新、路径、生命周期及打包测试一并通过。Xvfb 只证明 Linux Tk 功能，不构成 Windows 100%/150% 验收。
 
 仓库根目录既有工作台/历史 Web 回归：
 
@@ -65,7 +65,7 @@ PYTHONWARNINGS='error::ResourceWarning' xvfb-run -a \
 /tmp/opencode/bidmonitor-issue-4-venv/bin/python -m unittest discover -s tests -q
 ```
 
-最终代码工作树结果：**Ran 215 tests，OK（170.849s）**。首次误用桌面虚拟环境时因缺 `fastapi`/`httpx`/`json5` 产生 16 个导入错误，未计为通过；换用完整隔离依赖环境后完整重跑通过。仅有既有 StarletteDeprecationWarning。
+本票审查修复阶段结果：**Ran 215 tests，OK（170.849s）**。首次误用桌面虚拟环境时因缺 `fastapi`/`httpx`/`json5` 产生 16 个导入错误，未计为通过；换用完整隔离依赖环境后完整重跑通过。仅有既有 StarletteDeprecationWarning。
 
 另已执行：
 
@@ -75,15 +75,33 @@ PYTHONWARNINGS='error::ResourceWarning' xvfb-run -a \
 
 所有通知均为无网络确定性 Adapter 或本地 SMTP 假实现；没有调用真实邮件账号、付费短信/语音、AI 或其他付费渠道，没有读取真实私人配置、数据库或 Windows 凭据。
 
+## 2026-12-30 Windows 云端反馈与连接闭环
+
+三个 run 的精确云端 HEAD 均为 `b23b76ee4bab4e696550a4e82fdc77c29257e73c`：
+
+| Workflow | Run / Job | 实际结果 |
+| --- | --- | --- |
+| Desktop Windows UI smoke | [52649485034](https://github.com/wangyongjing0128/BidMonitor-AI/actions/runs/52649485034)，100% job `162930962871`、150% job `162930963299` | 两个 job 均在确定性桌面测试失败；各 `Ran 203 tests`、`failures=8, errors=6, skipped=6`，真实 UI 步骤未执行。 |
+| Desktop Windows portable | [52649485049](https://github.com/wangyongjing0128/BidMonitor-AI/actions/runs/52649485049)，job `162930963090` | 同样为 203 项测试的 8 failures / 6 errors；构建和打包验收被失败测试阻断，未伪称执行。 |
+| Workbench delivery checks | [52649485058](https://github.com/wangyongjing0128/BidMonitor-AI/actions/runs/52649485058)，job `162930963781` | `success`，包含根目录 unittest、JS 检查、构建和本机发布验收。 |
+
+原始失败日志保存在 `/tmp/opencode/issue-10/cloud-<run-id>/`。其中 6 个旧 #8 失败断言来自 Windows 8.3 路径别名和删除保护。先按要求把本地 integration 最新 HEAD `21bc2929525d0f4ee569cb7ae5d018e6664ed659` 普通合并到 #10，merge 为 `dae28b5ea195d272ceac6cb2c6797bde3de45234`，无冲突。随后 5 个定向测试（覆盖 6 个失败断言）全部通过，输出为 `merge-21bc-old-issue8-targeted.log`。
+
+#10 的 `PermissionError` / WinError32 通过 `windows_connection_repro.py` 建立了本地确定性反馈环：使用真实临时 SQLite 和原 `DesktopApplication` 迁移路径，跟踪每个 `sqlite3.Connection.close()`，并在 `os.replace` 处模拟 Windows 的文件占用拒绝。首轮 `windows-connection-red-1.log` 精确命中 `PermissionError`，并定位唯一打开连接来自测试夹具，而不是猜测生产库被外部程序占用。
+
+根因是 Python SQLite 的连接上下文管理器只提交/回滚事务，**不会关闭连接**。迁移测试在 `with sqlite3.connect(...)` 退出后立即替换数据库，Windows 因而拒绝；临时目录清理也因夹具仍占用而报 WinError32。修复仅把相关夹具改为 `contextlib.closing(...) as connection, connection`，保证先提交再关闭；备份和恢复后的只读检查也用 `closing`。没有修改或删除原断言，没有忽略清理错误，没有放宽事务、备份或恢复条件。
+
+生产作用域也逐项经 guard 验证：`_snapshot_database()` 的源/目标、`_apply_schema()` 副本、`_legacy_rows()`、`_verify_migration()`、迁移后计数及 `DesktopApplication.notification_status()` 的 History 连接均在替换/返回前关闭；`_restore_backup()` 不持有 SQLite 连接。正常迁移、备份失败、post-publish 恢复、CLI 和 GUI 五个原用例联合重放为 **5 tests，OK（0.532s）**，且无未关闭连接，见 `windows-connection-all-green.log`。post-publish 仍要求并观察到“已从迁移前备份恢复”，随后原重试断言通过。GUI 没有另存状态缓存；成功迁移后重新读取真实数据库，`migration_required=False`。这些是 Windows 语义的本地确定性复放，不冒充真实 Windows 云端通过。
+
 ## 独立审查与未运行边界
 
 主 reviewer 因模型不可用未执行；`reviewer-fallback` 在取得精确 diff、Issue 正文和 HEAD 文件快照后完成一次独立 Spec 审查。初审发现旧邮件旁路、部分完成的历史误聚合、CSV SQLite 变量上限、半成品备份提示和 `--yes` 帮助五项问题。相同审查会话的定点复核确认五项全部 resolved，并进一步发现统一旧邮件时 sender 被 receiver 覆盖；该问题已由 `red-review-n1-sender.log` / `green-review-n1-sender.log` 闭环；同一会话最后定点确认 N-1 resolved、N-2 说明准确充分，无剩余 findings。审查期间另主动复现并修复了“失败渠道禁用后重启用无法重试”。
 
 旧 `email` 块与联系人同时存在时，联系人中明确启用的邮件、短信、微信、语音现在也会经过共享账本执行；此前旧邮件旁路会整体忽略这些联系人。旧 `email` 块自身未保存开关时保持旧版启用，联系人目标则要求对应显式启用。此变化落实“老用户明确保存的启用状态保留”，已在 README 说明，不属于新增渠道支持声明。
 
-审查器只读静态审查且无 shell；203 项桌面与 215 项根目录结果均为本实现会话实际执行，未声称审查器独立复跑。没有重复发起整批 Standards/Spec 审查。
+审查器只读静态审查且无 shell；桌面与根目录结果均为本实现会话实际执行，未声称审查器独立复跑。没有重复发起整批 Standards/Spec 审查。
 
-- 按要求只提交、不推送，因此本票精确 HEAD 的 GitHub Actions **未运行**，无云端 run/job/artifact 可报告。
-- Windows 真实 Tk 100%/150%、Windows 便携 ZIP 构建及打包后启动/通知验收 **未在本票 HEAD 运行**。基线已有能力不能替代本提交的云端复验。
+- 上述 b23b76 三个历史 run 已如实记录；本轮连接修复形成的新 HEAD 仍只提交、不推送，因此**修复后精确 HEAD 的 GitHub Actions 尚未运行**，不能把 guard 或 Linux 结果写成云端通过。
+- Windows 真实 Tk 100%/150%、Windows 便携 ZIP 构建及打包后启动/通知验收 **未在修复后 HEAD 运行**。基线已有能力不能替代本提交的云端复验。
 - 真实第三方通知和真实送达回执验证 **未执行**，属于 #12 的证据工作；本票不据此新增任何渠道支持声明。
 - #11 的 AI 相关公告、已筛除公告、待复核公告三态能力未由本票实现。

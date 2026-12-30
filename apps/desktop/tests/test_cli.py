@@ -373,7 +373,7 @@ class DesktopCliTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             home = Path(directory)
             database = home / "legacy.db"
-            with sqlite3.connect(database) as connection:
+            with contextlib.closing(sqlite3.connect(database)) as connection, connection:
                 connection.execute("""
                     CREATE TABLE bids (
                         unique_id TEXT UNIQUE NOT NULL, title TEXT NOT NULL,

@@ -3,6 +3,7 @@ import os
 import sqlite3
 import tempfile
 import unittest
+from contextlib import closing
 from pathlib import Path
 from unittest.mock import patch
 
@@ -126,7 +127,7 @@ class GuiNotificationTest(unittest.TestCase):
         home = self.home / "migration"
         home.mkdir()
         database = home / "bids.db"
-        with sqlite3.connect(database) as connection:
+        with closing(sqlite3.connect(database)) as connection, connection:
             connection.execute("""
                 CREATE TABLE bids (
                     unique_id TEXT UNIQUE NOT NULL, title TEXT NOT NULL,

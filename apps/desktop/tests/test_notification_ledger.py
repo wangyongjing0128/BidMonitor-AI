@@ -1,5 +1,6 @@
 import sqlite3
 import threading
+from contextlib import closing
 import tempfile
 import unittest
 
@@ -160,7 +161,8 @@ class NotificationLedgerTest(unittest.TestCase):
 
     def test_legacy_success_migrates_only_to_submitted_after_confirmed_backup(self):
         database = self.home / "legacy.db"
-        with sqlite3.connect(database) as connection:
+        # sqlite connection __exit__ commits but does not close; closing is required on Windows.
+        with closing(sqlite3.connect(database)) as connection, connection:
             connection.execute("""
                 CREATE TABLE bids (
                     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -220,7 +222,7 @@ class NotificationLedgerTest(unittest.TestCase):
         self.assertEqual(2, migrated["entry_count"])
         backup = Path(migrated["backup_file"])
         self.assertTrue(backup.is_file())
-        with sqlite3.connect(backup) as connection:
+        with closing(sqlite3.connect(backup)) as connection:
             columns = {row[1] for row in connection.execute("PRAGMA table_info(deliveries)")}
             self.assertNotIn("status", columns)
             self.assertEqual(
@@ -405,7 +407,7 @@ class NotificationLedgerTest(unittest.TestCase):
 
     def test_post_publish_migration_failure_restores_backup_and_can_be_retried(self):
         database = self.home / "rollback.db"
-        with sqlite3.connect(database) as connection:
+        with closing(sqlite3.connect(database)) as connection, connection:
             connection.execute("""
                 CREATE TABLE bids (
                     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -452,7 +454,7 @@ class NotificationLedgerTest(unittest.TestCase):
         self.assertTrue(restored["migration_required"])
         self.assertEqual("submitted", restored["entries"][0]["status"])
         self.assertEqual(4, restored["entries"][0]["attempts"])
-        with sqlite3.connect(database) as connection:
+        with closing(sqlite3.connect(database)) as connection:
             columns = {row[1] for row in connection.execute("PRAGMA table_info(deliveries)")}
             self.assertNotIn("status", columns)
 
@@ -637,7 +639,8 @@ class NotificationLedgerTest(unittest.TestCase):
 
     def test_incomplete_migration_backup_is_not_claimed_or_retained_as_valid(self):
         database = self.home / "backup-failure.db"
-        with sqlite3.connect(database) as connection:
+        # Commit and close the fixture before migration; SQLite __exit__ alone does not close.
+        with closing(sqlite3.connect(database)) as connection, connection:
             connection.execute("""
                 CREATE TABLE bids (
                     unique_id TEXT UNIQUE NOT NULL, title TEXT NOT NULL,

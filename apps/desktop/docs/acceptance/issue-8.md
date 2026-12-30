@@ -133,6 +133,31 @@ python -m unittest discover -s tests -q
 
 这些结果均为 Linux/Xvfb，`windows_acceptance=not_run_functional_only`。真实 AI/付费请求、Windows GUI/DPI/HKCU/托盘和当前合并提交的便携包黑盒均未运行。actionlint 1.7.12 已对最终全部 workflow 再次通过。
 
+## Windows 云端 323f973 失败反馈与路径修复
+
+以下为本票真实云端反馈，不能由本地绿色结果覆盖或改写：
+
+| Run | 实际结果与范围 |
+| --- | --- |
+| UI [52533102666](https://github.com/wangyongjing0128/BidMonitor-AI/actions/runs/52533102666) | **失败。** `323f97329d0874cdb42a194fac20132df8fe843b`；100% job `162531368560` 和 150% job `162531368383` 各有 6 个失败。两档均在桌面测试步骤停止，真实凭据、DPI、GUI 和生命周期步骤随后跳过。 |
+| Portable [52533102671](https://github.com/wangyongjing0128/BidMonitor-AI/actions/runs/52533102671) | **失败。** 同一提交；job `162531367928` 的桌面测试有同样 6 个失败。PyInstaller 构建和打包 exe 验收未执行，因此既不能把该 run 写成打包缺陷，也不能写成打包通过。 |
+| Workbench [52533102778](https://github.com/wangyongjing0128/BidMonitor-AI/actions/runs/52533102778) | **成功。** job `162531368428` 全部步骤成功；只证明工作台自身，不抵消桌面失败。 |
+
+云端提交和本地合并前 HEAD `017a687` 的 tree 均为 `ad381711302ccd5d7a769e5dea5e37b6502ad3f1`，所以失败对象与本地修复源文件一致。六个失败及修复逐项如下：
+
+| 云端失败 | 根因与修复 |
+| --- | --- |
+| `test_both_json_and_yaml_use_documented_json_priority_and_yaml_fallback` 的 JSON 路径比较 | 预期值来自 8.3 别名，实际配置路径已展开。改用 `samefile()` 验证真实文件身份；CLI 输出仍核对完整 `resolve()` 路径；JSON 内容、YAML 回退及配置读取断言不削弱。 |
+| `test_default_cli_and_gui_share_existing_config_for_backup_and_restore` 的默认文件比较 | 初启和重启预期均改为规范化绝对路径；备份配置、恢复公告、关键词和 AI 普通设置的原断言全部保留。 |
+| `test_delete_refuses_project_ancestors_and_shared_runtime_parent` 两个子用例未抛错 | `project_root()` 返回路径未与已 resolve 的 home 使用同一规范形式，导致祖先集合比较被 8.3 别名绕过。现在项目根、安装根及派生上下文先统一规范化，再计算 forbidden/ancestor 集合。 |
+| `test_delete_refuses_active_files_outside_home_and_shared_program_or_user_roots` 进入删除后才报部分恢复 | 活动配置、数据库、日志和 home 均在任何移动/删除前 resolve 并完成成员校验；共享目录、用户/程序目录也在同一前置阶段失败。测试额外断言拒绝时 `os.replace` 与 `shutil.rmtree` 均未调用。 |
+| GUI 删除确认 prompt 的路径包含断言 | 预期 home 改为 `resolve()`，仍逐字核对提示中包含完整选定目录，不改成模糊匹配。 |
+| 部分删除文案 | 递归删除失败时明确写成“剩余目录已移回，已删除项目无法恢复；**这不是完整恢复**”，不把回收剩余内容描述成原子回滚。 |
+
+新增 `test_delete_guards_normalize_windows_aliases_before_any_move` 用可控 `Path.resolve()` 别名映射模拟 Windows 8.3，覆盖项目上级与共享 runtime 两种布局。修复前两种均在进入删除后产生与云端相同的部分恢复错误；修复后均前置拒绝，且未调用移动或递归删除，其他上下文哨兵内容不变。
+
+本反馈修复后的本地完整桌面结果为 **183 tests，OK（12.733s）**，`ResourceWarning=error`；actionlint 1.7.12 对全部 workflow 无诊断。该本地结果不是新提交的 Windows 复验，只有新云端 run 成功才能关闭上述失败边界。
+
 ## 明确未运行 / 不宣称
 
 - 当前工作树没有推送，因此当前 HEAD 的 GitHub Actions 均**未运行**；没有本票提交对应的 Windows UI、Windows Credential Manager 或 portable run/job/artifact。
