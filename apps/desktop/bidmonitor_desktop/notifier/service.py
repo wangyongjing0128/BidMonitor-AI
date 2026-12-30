@@ -145,19 +145,21 @@ class NotificationService:
         bids = self.storage.get_unnotified()
         targets = list(self._targets(config))
         if not bids or not targets:
-            return
+            return 0
         complete = {bid.unique_id for bid in bids}
+        attempted = 0
         for channel, recipient, address, email, name in targets:
             if stop_event and stop_event.is_set():
-                return
+                return attempted
             sent = self.storage.delivered_ids(channel, recipient)
             pending = [b for b in bids if b.unique_id not in sent]
             batch_size = 10 if channel in ("email", "wechat") else max(1, len(pending))
             for start in range(0, len(pending), batch_size):
                 if stop_event and stop_event.is_set():
-                    return
+                    return attempted
                 batch = pending[start:start + batch_size]
                 try:
+                    attempted += 1
                     raw_result = self._send(channel, address, email, config, batch)
                     outcome = self._outcome(raw_result)
                 except Exception as error:
@@ -181,3 +183,4 @@ class NotificationService:
         # A disabled failed target is still outstanding; do not make it unreachable on re-enable.
         complete.difference_update(self.storage.failed_delivery_ids())
         self.storage.mark_notified([b.url for b in bids if b.unique_id in complete])
+        return attempted

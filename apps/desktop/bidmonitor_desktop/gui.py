@@ -1732,6 +1732,7 @@ class MonitorGUI:
         self._load_config()
         self._offer_credential_migration()
         self._offer_notification_ledger_migration()
+        self._offer_ai_review_migration()
         self._sync_autostart_from_system()
         self._update_close_preference()
         self._refresh_source_status()
@@ -1826,6 +1827,43 @@ class MonitorGUI:
             return
         self.log(f"通知账本迁移完成；历史成功仅记为已提交。备份：{result['backup_file']}")
         messagebox.showinfo("通知账本迁移完成", result["message"], parent=self.root)
+
+    def _offer_ai_review_migration(self, show_status=False):
+        """Preserve legacy pending AI records only after explicit backed-up consent."""
+        try:
+            pending = self.application.migrate_ai_review_states()
+        except Exception as error:
+            safe = self.application.redact_sensitive(str(error))
+            self.log(f"旧 AI 待复核状态检查失败：{safe}")
+            return
+        if pending["status"] != "confirmation_required":
+            if show_status:
+                messagebox.showinfo(
+                    "AI 三态记录迁移", "当前公告与待复核记录无需迁移。", parent=self.root)
+            return
+        if not show_status and not pending.get("legacy_pending_count"):
+            # 普通旧公告仍按原样展示；只有确有旁表待复核时才增加启动确认。
+            return
+        consent = messagebox.askyesno(
+            "旧 AI 待复核记录迁移",
+            "检测到旧版公告模型或待复核旁表。迁移会先创建并验证 SQLite 备份，"
+            "保留已有待复核公告及原因，不调用 AI、不发送通知、不重复生成公告。\n\n"
+            "过去已被丢弃、从未入库的 AI 筛除公告无法恢复，本次迁移不会伪称找回。"
+            "是否现在迁移？",
+            parent=self.root,
+        )
+        if not consent:
+            self.log("旧 AI 待复核记录尚未迁移；原数据库保持不变，可在数据管理中稍后迁移")
+            return
+        try:
+            result = self.application.migrate_ai_review_states(confirmed=True)
+        except Exception as error:
+            safe = self.application.redact_sensitive(str(error))
+            self.log(f"AI 三态记录迁移失败：{safe}")
+            messagebox.showerror("AI 三态记录迁移失败", safe, parent=self.root)
+            return
+        self.log(f"AI 三态记录迁移完成；未重复通知。备份：{result['backup_file']}")
+        messagebox.showinfo("AI 三态记录迁移完成", result["message"], parent=self.root)
 
     def _init_log_file(self):
         try:
@@ -3188,6 +3226,9 @@ class MonitorGUI:
         data_menu.add_command(
             label="迁移旧通知账本",
             command=lambda: self._offer_notification_ledger_migration(show_status=True))
+        data_menu.add_command(
+            label="迁移 AI 三态记录",
+            command=lambda: self._offer_ai_review_migration(show_status=True))
         data_menu.add_separator()
         data_menu.add_command(label="彻底删除数据", command=self._delete_all_desktop_data)
         self.menubar.add_cascade(label="数据管理", menu=data_menu)

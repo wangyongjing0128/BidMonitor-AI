@@ -97,8 +97,17 @@ class History:
                 label = labels[state]
             row["notification_state"] = state
             row["notification_state_label"] = label
+            if row.get("ai_state") == "rejected":
+                row["notification_state"] = "ai_rejected"
+                row["notification_state_label"] = "已筛除，默认不通知"
+            elif row.get("ai_state") == "pending":
+                row["notification_state"] = "ai_pending"
+                row["notification_state_label"] = "待复核，暂不通知"
 
-    def query(self, keyword='', source='', notified='', start='', end='', limit=100, offset=0):
+    def query(self, keyword='', source='', notified='', start='', end='', limit=100, offset=0,
+              ai_state=''):
+        if ai_state not in ('', 'relevant', 'rejected', 'pending', 'none'):
+            raise ValueError('未知 AI 复核状态')
         for value in (start, end):
             if value:
                 date.fromisoformat(value)
@@ -129,12 +138,34 @@ class History:
         with closing(self.connect()) as db:
             db.row_factory = sqlite3.Row
             db.execute('BEGIN')
+            bid_columns = {row[1] for row in db.execute('PRAGMA table_info(bids)')}
+            has_ai = 'ai_state' in bid_columns
+            if str(notified) == '0' and has_ai:
+                clauses.append("(ai_state IS NULL OR ai_state = 'relevant')")
+            if ai_state:
+                if not has_ai:
+                    return 0, []
+                clauses.append('ai_state IS NULL' if ai_state == 'none' else 'ai_state=?')
+                if ai_state != 'none':
+                    args.append(ai_state)
+            where = ' WHERE ' + ' AND '.join(clauses) if clauses else ''
             total = db.execute('SELECT COUNT(*) FROM bids' + where, args).fetchone()[0]
-            sql = 'SELECT title,publish_date,source,purchaser,notified,url,created_at FROM bids' + where + ' ORDER BY created_at DESC,id DESC'
+            ai_columns = ('ai_state,ai_reason,ai_attempt_count,ai_next_retry_at,ai_updated_at,'
+                          'ai_correction_reason,ai_corrected_at') if has_ai else (
+                              "NULL ai_state,'' ai_reason,0 ai_attempt_count,"
+                              "NULL ai_next_retry_at,NULL ai_updated_at,"
+                              "'' ai_correction_reason,NULL ai_corrected_at")
+            sql = ('SELECT title,publish_date,source,purchaser,notified,url,created_at,'
+                   + ai_columns + ' FROM bids' + where +
+                   ' ORDER BY created_at DESC,id DESC')
             if limit is not None:
                 sql += ' LIMIT ? OFFSET ?'
                 args.extend([max(1, int(limit)), max(0, int(offset))])
             rows = [dict(r) for r in db.execute(sql, args)]
+            labels = {'relevant': 'AI 相关公告', 'rejected': '已筛除公告',
+                      'pending': '待复核公告'}
+            for row in rows:
+                row['ai_state_label'] = labels.get(row['ai_state'], '无 AI 判定')
             self._add_notification_states(db, rows)
             return total, rows
 
@@ -147,8 +178,15 @@ class History:
 
         with open(path, 'w', encoding='utf-8-sig', newline='') as stream:
             writer = csv.writer(stream)
-            writer.writerow(['标题', '发布日期', '来源', '采购单位', '通知状态', '原文链接', '入库时间'])
+            writer.writerow([
+                '标题', '发布日期', '来源', '采购单位', 'AI 判定', 'AI 理由',
+                'AI 复核轮次', '下次复核时间', '人工纠正理由', '通知状态', '原文链接', '入库时间',
+            ])
+            keys = (
+                'title', 'publish_date', 'source', 'purchaser', 'ai_state_label',
+                'ai_reason', 'ai_attempt_count', 'ai_next_retry_at',
+                'ai_correction_reason', 'notification_state_label', 'url', 'created_at',
+            )
             for row in rows:
-                row['notified'] = row['notification_state_label']
-                writer.writerow([safe(row[k]) for k in ('title', 'publish_date', 'source', 'purchaser', 'notified', 'url', 'created_at')])
+                writer.writerow([safe(row[k]) for k in keys])
         return total

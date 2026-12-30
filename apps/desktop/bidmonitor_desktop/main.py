@@ -52,7 +52,14 @@ def _parser():
     parser.add_argument("--crawl-once", action="store_true", help="使用启动时的配置快照执行一次采集")
     parser.add_argument("--test-email", action="store_true", help="发送测试邮件")
     parser.add_argument("--add-source", nargs=2, metavar=("名称", "URL"), help="登记一个自定义公开来源")
-    parser.add_argument("--history", action="store_true", help="查看本机历史结果")
+    parser.add_argument("--history", action="store_true", help="查看本机历史结果及 AI 判定")
+    parser.add_argument(
+        "--history-ai-state", choices=("relevant", "rejected", "pending", "none"),
+        help="与 --history 合用：只查看 AI 相关、已筛除、待复核或无 AI 判定公告",
+    )
+    parser.add_argument("--correct-ai", metavar="公告URL", help="将一条已筛除公告纠正为 AI 相关；遵循通知开关和账本")
+    parser.add_argument("--retry-ai", action="store_true", help="显式执行一轮可停止的待复核重试；不循环到成功")
+    parser.add_argument("--migrate-ai-review", action="store_true", help="备份并迁移旧 AI 待复核记录；过去未入库筛除不可恢复")
     parser.add_argument("--data-paths", action="store_true", help="显示实际数据目录、配置、数据库和日志路径")
     parser.add_argument("--migrate-credentials", action="store_true", help="备份无秘密普通配置并迁移旧版明文凭据")
     parser.add_argument("--migrate-notifications", action="store_true", help="备份并迁移旧通知账本；历史成功最多成为已提交")
@@ -64,7 +71,7 @@ def _parser():
         "--delete-all-data", metavar="确认短语",
         help="彻底删除选定桌面数据目录；确认短语必须是：彻底删除桌面数据",
     )
-    parser.add_argument("--yes", action="store_true", help="与 --migrate-credentials、--migrate-notifications 或 --restore-backup 合用，表示明确同意")
+    parser.add_argument("--yes", action="store_true", help="明确同意 --migrate-notifications、--migrate-ai-review、凭据迁移或 --restore-backup")
     parser.add_argument(
         "--tray-dependencies", action="store_true",
         help="只读报告本进程 pystray/Pillow 实际导入结果，不读取配置或用户数据",
@@ -72,13 +79,15 @@ def _parser():
     return parser
 
 
-def _print_history(application):
-    total, rows = application.query_history()
+def _print_history(application, ai_state=""):
+    total, rows = application.query_history(ai_state=ai_state)
     print(f"历史结果共 {total} 条" + (f"，当前显示前 {len(rows)} 条" if total > len(rows) else ""))
     for row in rows:
         print(
             f"{row['title']} | {row['publish_date'] or '未知日期'} | "
-            f"{row['source']} | {row['url']}"
+            f"{row['source']} | {row['ai_state_label']} | "
+            f"{row['ai_reason'] or '无 AI 理由'} | "
+            f"{row['notification_state_label']} | {row['url']}"
         )
     return 0
 
@@ -103,6 +112,22 @@ def main(argv=None, application=None):
     args = _parser().parse_args(argv)
     app = application
     try:
+        ai_actions = [
+            args.correct_ai is not None, args.retry_ai, args.migrate_ai_review,
+        ]
+        if args.history_ai_state and not args.history:
+            raise ValueError("--history-ai-state 只能与 --history 合用")
+        if any(ai_actions):
+            other_actions = (
+                args.export_diagnostics is not None, args.backup is not None,
+                args.verify_backup is not None, args.restore_backup is not None,
+                args.delete_all_data is not None, args.data_paths,
+                args.add_source is not None, args.test_email, args.crawl_once,
+                args.history, args.migrate_credentials, args.migrate_notifications,
+                args.tray_dependencies,
+            )
+            if sum(ai_actions) != 1 or any(other_actions):
+                raise ValueError("AI 纠正、待复核重试和三态迁移必须分别单独执行")
         data_protection_actions = [
             args.export_diagnostics is not None,
             args.backup is not None, args.verify_backup is not None,
@@ -119,7 +144,8 @@ def main(argv=None, application=None):
                 args.migrate_credentials, args.tray_dependencies)):
             raise ValueError("--data-paths 是只读诊断，不能与采集、来源、邮件、历史、迁移或托盘诊断同时使用")
         if args.yes and not (
-                args.migrate_credentials or args.migrate_notifications or args.restore_backup):
+                args.migrate_credentials or args.migrate_notifications or
+                args.migrate_ai_review or args.restore_backup):
             raise ValueError("--yes 只能与凭据迁移、通知账本迁移或 --restore-backup 合用")
         if args.migrate_notifications and any((
                 args.data_paths, args.add_source, args.test_email, args.crawl_once,
@@ -143,6 +169,29 @@ def main(argv=None, application=None):
         if args.data_paths:
             _print_data_paths(app)
             return 0
+
+        if args.migrate_ai_review:
+            result = app.migrate_ai_review_states(confirmed=args.yes)
+            if result["status"] == "confirmation_required":
+                print(result["message"] + " 确认后请同时传入 --yes。", file=sys.stderr)
+                return 2
+            print(result.get("message", "当前 AI 公告与待复核记录无需迁移"))
+            if result.get("backup_file"):
+                print(f"迁移前 SQLite 备份：{result['backup_file']}")
+            return 0
+        if args.correct_ai is not None:
+            result = app.correct_ai_rejection(args.correct_ai)
+            print(
+                f"AI 相关公告：{result['url']}；状态：{result['status']}；"
+                f"通知请求 {result['notification_request_count']} 次")
+            return 0
+        if args.retry_ai:
+            result = app.retry_ai_pending()
+            print(
+                f"待复核重试：尝试 {result['attempted']} 条，相关 {result['relevant']} 条，"
+                f"筛除 {result['rejected']} 条，仍待复核 {result['pending']} 条；"
+                f"通知请求 {result.get('notification_request_count', 0)} 次")
+            return 0 if not result["stopped"] else 3
 
         if args.export_diagnostics is not None:
             destination = app.export_diagnostics(args.export_diagnostics)
@@ -238,7 +287,7 @@ def main(argv=None, application=None):
                 return 1
 
         if args.history:
-            return _print_history(app)
+            return _print_history(app, args.history_ai_state or "")
 
         if not any((args.add_source, args.test_email, args.crawl_once, args.history)):
             config = app.load_config()

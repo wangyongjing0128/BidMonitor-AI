@@ -25,6 +25,8 @@ class PortableWorkflowTest(unittest.TestCase):
         self.assertIn("issue/7-credential-manager", self.triggers["push"]["branches"])
         self.assertIn("issue/8-backup-restore", self.triggers["push"]["branches"])
         self.assertIn("issue/9-ai-transparency", self.triggers["push"]["branches"])
+        self.assertIn("issue/10-notification-ledger", self.triggers["push"]["branches"])
+        self.assertIn("issue/11-ai-review-states", self.triggers["push"]["branches"])
         self.assertIn("issue/13-tray-lifecycle", self.triggers["push"]["branches"])
         self.assertIn("pull_request", self.triggers)
         self.assertNotIn("paths", self.triggers["push"])
