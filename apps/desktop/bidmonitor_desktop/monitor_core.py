@@ -4,7 +4,7 @@
 import copy
 import logging
 from typing import List, Dict, Any, Optional, Callable
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 from urllib.parse import urlsplit
 
 import os
@@ -102,7 +102,7 @@ class MonitorCore:
                  ai_config: Dict[str, Any] = None,
                  storage=None,
                  config: Dict[str, Any] = None,
-                 crawler_factory=None, ai_adapter=None):
+                 crawler_factory=None, ai_adapter=None, clock=None):
         """
         初始化监控核心
         
@@ -128,6 +128,7 @@ class MonitorCore:
         self.email = email
         self.phone = phone
         self.log_callback = log_callback or (lambda x: None)
+        self.clock = clock or (lambda: datetime.now(timezone.utc).isoformat())
         
         # 初始化组件。桌面 Module 可注入本轮快照对应的存储和配置。
         self.storage = storage if storage is not None else Storage()
@@ -330,7 +331,15 @@ class MonitorCore:
 
         seen = set()
 
-        def process_bid(bid):
+        def retry_at(attempt_count):
+            if attempt_count >= 3:
+                return None
+            now = datetime.fromisoformat(self.clock().replace('Z', '+00:00'))
+            if now.tzinfo is None:
+                now = now.replace(tzinfo=timezone.utc)
+            return (now + timedelta(seconds=60)).isoformat()
+
+        def process_bid(bid, retry_attempts=None):
             try:
                 from .crawler.listing import is_notice_noise
             except ImportError:
@@ -341,7 +350,7 @@ class MonitorCore:
             if bid.unique_id in seen:
                 return False
             seen.add(bid.unique_id)
-            if self.storage.exists(bid):
+            if self.storage.exists(bid) and retry_attempts is None:
                 self.storage.remove_pending_ai(bid)
                 return False
             result = self.matcher.match_any(bid.title, bid.content)
@@ -354,15 +363,23 @@ class MonitorCore:
                     bid.title, bid.content or "", stop_event=stop_event)
                 entry = {'title': bid.title, 'url': bid.url, 'reason': reason}
                 if relevant is None:
-                    self.storage.save_pending_ai(bid, reason)
+                    attempts = (retry_attempts or 0) + 1
+                    self.storage.save_ai_result(
+                        bid, 'pending', reason, attempts, retry_at(attempts), self.clock())
                     ai_stats['ai_pending'].append(entry)
-                    self.log(f"[AI待复核] {bid.title[:40]}: {reason}，下轮重试")
+                    self.log(f"[AI待复核] {bid.title[:40]}: {reason}；按退避时间有界重试")
                     return False
                 self.storage.remove_pending_ai(bid)
                 if relevant is False:
+                    self.storage.save_ai_result(bid, 'rejected', reason, 0, None, self.clock())
                     ai_stats['ai_rejected'].append(entry)
                     return False
+                created = self.storage.save_ai_result(
+                    bid, 'relevant', reason, 0, None, self.clock())
                 ai_stats['ai_approved'].append(entry)
+                if created:
+                    all_matched_bids.append(bid)
+                return created
             saved = self.storage.save(bid, notified=False)
             self.storage.remove_pending_ai(bid)
             if saved:
@@ -370,10 +387,11 @@ class MonitorCore:
             return saved
 
         # Retry persisted AI failures even if the source no longer lists the item.
-        for bid in self.storage.get_pending_ai():
-            if stop_event and stop_event.is_set():
-                break
-            process_bid(bid)
+        if self.ai_guard:
+            for bid, attempts in self.storage.get_due_ai(self.clock()):
+                if stop_event and stop_event.is_set():
+                    break
+                process_bid(bid, retry_attempts=attempts)
         
         for idx, crawler in enumerate(self.crawlers, 1):
             # 检查停止信号

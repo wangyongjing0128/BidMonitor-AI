@@ -18,6 +18,7 @@ from .. import paths
 from ..notification_ledger import (
     NotificationMigrationRequired, migration_required as notification_migration_required,
 )
+from .. import ai_review
 
 
 @dataclass
@@ -79,6 +80,9 @@ class Storage:
             if notification_migration_required(conn):
                 raise NotificationMigrationRequired(
                     "旧通知账本仍需明确迁移；请先通过桌面 Module 备份并迁移")
+            if ai_review.inspect(conn)["required"]:
+                raise ai_review.AIReviewMigrationRequired(
+                    "旧公告或待复核记录仍需明确迁移；请先通过桌面 Module 备份并迁移")
             conn.execute("PRAGMA journal_mode=WAL")
             cursor = conn.cursor()
             cursor.execute("""
@@ -92,7 +96,14 @@ class Storage:
                     content TEXT,
                     purchaser TEXT,
                     notified INTEGER DEFAULT 0,
-                    created_at TEXT DEFAULT CURRENT_TIMESTAMP
+                    created_at TEXT DEFAULT CURRENT_TIMESTAMP,
+                    ai_state TEXT,
+                    ai_reason TEXT NOT NULL DEFAULT '',
+                    ai_attempt_count INTEGER NOT NULL DEFAULT 0,
+                    ai_next_retry_at TEXT,
+                    ai_updated_at TEXT,
+                    ai_correction_reason TEXT NOT NULL DEFAULT '',
+                    ai_corrected_at TEXT
                 )
             """)
             cursor.execute("""
@@ -213,6 +224,7 @@ class Storage:
         cursor.execute("""
             SELECT title, url, publish_date, source, content, purchaser
             FROM bids WHERE notified = 0
+              AND (ai_state IS NULL OR ai_state = 'relevant')
         """)
         rows = cursor.fetchall()
         return [
@@ -353,6 +365,80 @@ class Storage:
                 ON CONFLICT(unique_id) DO UPDATE SET bid_json = excluded.bid_json,
                     reason = excluded.reason, updated_at = CURRENT_TIMESTAMP
             """, (bid.unique_id, json.dumps(asdict(bid), ensure_ascii=False), reason))
+
+    def save_ai_result(self, bid: BidInfo, state: str, reason: str,
+                       attempt_count: int, next_retry_at, updated_at: str) -> bool:
+        """Persist one AI state without changing any existing delivery evidence."""
+        if state not in ("relevant", "rejected", "pending"):
+            raise ValueError("未知 AI 复核状态")
+        created = not self.exists(bid)
+        conn = self._get_connection()
+        with conn:
+            conn.execute("""
+                INSERT INTO bids (
+                    unique_id, title, url, publish_date, source, content, purchaser,
+                    notified, ai_state, ai_reason, ai_attempt_count,
+                    ai_next_retry_at, ai_updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?)
+                ON CONFLICT(unique_id) DO UPDATE SET
+                    title = excluded.title,
+                    url = excluded.url,
+                    publish_date = excluded.publish_date,
+                    source = excluded.source,
+                    content = excluded.content,
+                    purchaser = excluded.purchaser,
+                    ai_state = excluded.ai_state,
+                    ai_reason = excluded.ai_reason,
+                    ai_attempt_count = excluded.ai_attempt_count,
+                    ai_next_retry_at = excluded.ai_next_retry_at,
+                    ai_updated_at = excluded.ai_updated_at
+            """, (
+                bid.unique_id, bid.title, bid.url, bid.publish_date, bid.source,
+                bid.content, bid.purchaser, state, reason, attempt_count,
+                next_retry_at, updated_at,
+            ))
+        return created
+
+    def correct_ai_rejection(self, url: str, correction_reason: str, corrected_at: str):
+        """Correct only a rejected row; retain the original AI and human reasons separately."""
+        conn = self._get_connection()
+        with conn:
+            row = conn.execute(
+                "SELECT ai_state FROM bids WHERE url = ?", (url,),
+            ).fetchone()
+            if row is None:
+                raise ValueError("找不到要纠正的本机公告")
+            if row[0] == "relevant":
+                return "already_relevant"
+            if row[0] != "rejected":
+                raise ValueError("只有已筛除公告可以纠正为 AI 相关公告")
+            conn.execute("""
+                UPDATE bids SET ai_state = 'relevant', ai_attempt_count = 0,
+                    ai_next_retry_at = NULL, ai_correction_reason = ?,
+                    ai_corrected_at = ?, ai_updated_at = ?
+                WHERE url = ? AND ai_state = 'rejected'
+            """, (correction_reason, corrected_at, corrected_at, url))
+        return "corrected"
+
+    def get_pending_ai_results(self, urls=None):
+        selected = set(urls or []) or None
+        rows = self._get_connection().execute("""
+            SELECT title, url, publish_date, source, content, purchaser, ai_attempt_count
+            FROM bids WHERE ai_state = 'pending' ORDER BY ai_updated_at, id
+        """).fetchall()
+        return [(BidInfo(*row[:6]), row[6]) for row in rows
+                if selected is None or row[1] in selected]
+
+    def get_due_ai(self, due_at: str):
+        """Future and exhausted retries stay at rest until an explicit user action."""
+        rows = self._get_connection().execute("""
+            SELECT title, url, publish_date, source, content, purchaser, ai_attempt_count
+            FROM bids
+            WHERE ai_state = 'pending' AND ai_next_retry_at IS NOT NULL
+              AND ai_next_retry_at <= ?
+            ORDER BY ai_updated_at, id
+        """, (due_at,)).fetchall()
+        return [(BidInfo(*row[:6]), row[6]) for row in rows]
 
     def get_pending_ai(self):
         return [BidInfo(**json.loads(row[0])) for row in

@@ -28,6 +28,11 @@ from apps.desktop.bidmonitor_desktop.updates import InvalidReleaseResponse, Upda
 SOURCE_NAME = "确定性 UI 来源"
 SOURCE_URL = "https://example.test/notices"
 NOTICE_TITLES = ("无人机巡检服务采购公告", "无人机设备采购公告")
+AI_REVIEW_TITLES = (
+    "AI 相关：无人机巡检服务采购",
+    "AI 已筛除：无人机设备采购",
+    "AI 待复核：无人机巡检临时异常",
+)
 AI_ENDPOINT = "https://user-ai.example.test/v1/chat/completions"
 AI_CRITERIA = "只保留无人机巡检服务；排除单纯设备采购。"
 UPDATE_URL = "https://github.com/wangyongjing0128/BidMonitor-AI/releases/tag/v1.8.1"
@@ -111,9 +116,22 @@ class ControlledCrawler:
             self.last_status = "partial"
             self.last_error = "只读取到部分公告"
             return []
+        if self.calls == 6:
+            self.last_status = "ok"
+            return [self.review_notice(number) for number in range(3)]
         self.last_status = "fetch_failed"
         self.last_error = "确定性 UI 实时失败"
         return None
+
+    @staticmethod
+    def review_notice(number):
+        return BidInfo(
+            title=AI_REVIEW_TITLES[number],
+            url=f"https://example.test/notices/ai-{number + 1}",
+            publish_date="2026-12-30",
+            source=SOURCE_NAME,
+            content="用于 AI 三态界面验收的确定性正文",
+        )
 
     @staticmethod
     def notice(number):
@@ -128,8 +146,11 @@ class ControlledCrawler:
 class ControlledAIResponse:
     status_code = 200
 
+    def __init__(self, content="OK"):
+        self.content = content
+
     def json(self):
-        return {"choices": [{"message": {"content": "OK"}}]}
+        return {"choices": [{"message": {"content": self.content}}]}
 
 
 class ControlledAI:
@@ -137,13 +158,25 @@ class ControlledAI:
 
     def __init__(self):
         self.requests = []
+        self.resolve_pending = False
 
     def request(self, method, url, headers, payload, timeout):
         self.requests.append({
             "method": method, "url": url, "headers": headers,
             "payload": payload, "timeout": timeout,
         })
-        return ControlledAIResponse()
+        if payload and payload.get("max_tokens") == 64:
+            return ControlledAIResponse()
+        content = str((payload or {}).get("messages", [{}])[-1].get("content", ""))
+        if "AI 已筛除" in content:
+            return ControlledAIResponse(
+                '{"relevant": false, "reason": "界面可见的原始筛除理由"}')
+        if "AI 待复核" in content and not self.resolve_pending:
+            return ControlledAIResponse("invalid-json")
+        reason = "人工重试后确认相关" if "AI 待复核" in content else "界面可见的 AI 相关理由"
+        import json as json_module
+        return ControlledAIResponse(json_module.dumps(
+            {"relevant": True, "reason": reason}, ensure_ascii=False))
 
 
 class SmokeCredentialStore:
@@ -762,6 +795,28 @@ class GuiSmoke:
         self.visible_label("确定性 UI 实时失败", self.latest_verified_at)
         self.checkpoint("GUI 实时失败可见且不刷新最近验证时间")
         self.capture("source-failure")
+        self.schedule(self.run_review_states)
+
+    def run_review_states(self):
+        self.view.ai_enable_var.set(True)
+        # 再启用仍须遵守 #9：若确认摘要要求再次披露，就操作真实对话框而非绕过。
+        self.schedule(self.verify_ai_enable_disclosure, 100)
+        self.activate(self.button("保存 AI 配置"))
+        assert self.application.load_config()["ai"]["enable"] is True
+        self.activate(self.button("🔍 立即检索"))
+        self.wait_until(
+            lambda: self.crawler.calls == 6 and str(
+                self.button("🔍 立即检索").cget("state")) == "normal",
+            self.review_states_finished, "AI 三态采集完成")
+
+    def review_states_finished(self):
+        total, _rows = self.application.query_history()
+        assert total == 5
+        assert self.application.query_history(ai_state="relevant")[0] == 1
+        assert self.application.query_history(ai_state="rejected")[0] == 1
+        assert self.application.query_history(ai_state="pending")[0] == 1
+        assert self.application.query_history(ai_state="none")[0] == 2
+        self.checkpoint("GUI 实际启用 AI 并采集三种复核状态", history_total=total)
         self.schedule(self.open_history)
 
     def open_history(self):
@@ -778,12 +833,79 @@ class GuiSmoke:
         dialog = find_toplevel(self.root, "历史结果 · 查询与导出")
         trees = [w for w in walk_widgets(dialog) if isinstance(w, self.ttk.Treeview)]
         assert len(trees) == 1
-        visible_values = [trees[0].item(item, "values") for item in trees[0].get_children()]
+        tree = trees[0]
+        visible_values = [tree.item(item, "values") for item in tree.get_children()]
         titles = {str(values[0]) for values in visible_values if values}
-        assert set(NOTICE_TITLES).issubset(titles)
-        self.checkpoint("历史窗口可见两条采集结果", visible_titles=sorted(titles))
-        self.capture("history")
+        assert set(NOTICE_TITLES + AI_REVIEW_TITLES).issubset(titles)
+        visible = "\n".join("\t".join(map(str, values)) for values in visible_values)
+        for expected in ("无 AI 判定", "AI 相关公告", "已筛除公告", "待复核公告",
+                         "界面可见的原始筛除理由", "AI返回格式无效"):
+            assert expected in visible, expected
+        self.reveal(self.button("纠正选中为 AI 相关", dialog))
+        self.reveal(self.button("立即重试待复核", dialog))
+        self.reveal(self.button("停止复核", dialog))
         total, rows = self.application.query_history()
+        self.evidence["ai_review"] = {
+            "before": [{
+                "url": row["url"], "state": row["ai_state"], "reason": row["ai_reason"],
+            } for row in rows],
+        }
+        self.checkpoint(
+            "历史窗口明确展示无 AI 判定与 AI 相关、已筛除、待复核及理由",
+            visible_titles=sorted(titles))
+        self.capture("history-ai-three-states", dialog)
+        self.select_notice(tree, "https://example.test/notices/ai-2")
+        self.capture("history-ai-rejected-reason", dialog)
+        with patch("apps.desktop.bidmonitor_desktop.desktop_tools.messagebox.askyesno",
+                   return_value=True):
+            self.activate(self.button("纠正选中为 AI 相关", dialog))
+        self.wait_until(
+            lambda: self.application.query_history(ai_state="rejected")[0] == 0 and
+                    str(self.button("立即重试待复核", dialog).cget("state")) == "normal",
+            lambda: self.retry_history_pending(dialog),
+            "历史页纠正已筛除公告")
+
+    def select_notice(self, tree, url):
+        for item in tree.get_children():
+            values = tree.item(item, "values")
+            if url in [str(value) for value in values]:
+                tree.selection_set(item)
+                tree.focus(item)
+                tree.event_generate("<<TreeviewSelect>>")
+                self.root.update()
+                return
+        raise AssertionError(f"历史页未找到 {url}")
+
+    def retry_history_pending(self, dialog):
+        tree = next(w for w in walk_widgets(dialog) if isinstance(w, self.ttk.Treeview))
+        corrected = self.application.query_history()[1]
+        assert any(row["url"] == "https://example.test/notices/ai-2" and
+                   row["ai_state"] == "relevant" and
+                   row["ai_reason"] == "界面可见的原始筛除理由" and
+                   row["ai_correction_reason"] for row in corrected)
+        self.checkpoint("历史页按钮经 Module 纠正筛除且保留原理由与人工理由")
+        self.capture("history-ai-corrected", dialog)
+        self.select_notice(tree, "https://example.test/notices/ai-3")
+        self.ai.resolve_pending = True
+        self.activate(self.button("立即重试待复核", dialog))
+        self.wait_until(
+            lambda: self.application.query_history(ai_state="pending")[0] == 0 and
+                    str(self.button("立即重试待复核", dialog).cget("state")) == "normal",
+            lambda: self.finish_history(dialog), "历史页待复核显式重试完成")
+
+    def finish_history(self, dialog):
+        total, rows = self.application.query_history()
+        assert total == 5
+        assert self.application.query_history(ai_state="relevant")[0] == 3
+        assert self.application.query_history(ai_state="rejected")[0] == 0
+        assert self.application.query_history(ai_state="pending")[0] == 0
+        assert self.application.query_history(ai_state="none")[0] == 2
+        self.evidence["ai_review"]["after"] = [{
+            "url": row["url"], "state": row["ai_state"], "reason": row["ai_reason"],
+            "correction_reason": row["ai_correction_reason"],
+        } for row in rows]
+        self.checkpoint("历史页显式重试完成，公告总数不变且两种 AI 关闭记录未被改写")
+        self.capture("history-ai-correction-retry", dialog)
         self.evidence["history"] = {"total": total, "titles": [row["title"] for row in rows]}
         self.evidence["notification_adapter_calls"] = self.notifications.calls
         self.evidence["update_adapter_calls"] = self.updates.calls
@@ -858,7 +980,8 @@ def main(argv=None):
     args.evidence_dir.mkdir(parents=True, exist_ok=True)
     prepare_windows_dpi_awareness()
     evidence = {
-        "schema_version": 4, "issue": 9, "merged_issues": [2, 3, 4, 5, 6, 7, 9],
+        "schema_version": 5, "issue": 11,
+        "merged_issues": [2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 13],
         "mode": "functional_only" if args.functional_only else "windows_gui_acceptance",
         "status": "running", "windows_acceptance": "not_run",
         "requested_scale_percent": args.scale, "platform": platform.platform(),
