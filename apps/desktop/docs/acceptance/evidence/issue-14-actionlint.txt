@@ -19,3 +19,12 @@ Diagnostics: none
 Related tests: 8 tests, OK, 1.014s (workflow, public installer package commands, non-Windows black-box guard).
 Privacy: ISCC raw help output is omitted; only exit code, content-validation boolean and selected file version are recorded.
 Boundary: real compilation and native black-box acceptance remain mandatory and were not run locally.
+
+2026-12-30 third-round fix after installer run 52653460869 (cloud dc3b4d1):
+Program Files Inno 6 ISCC now precedes Chocolatey PATH shim.
+Native help probe explicitly sets PSNativeCommandUseErrorActionPreference=false and restores it in finally.
+Command: /tmp/opencode/actionlint-1.7.7 .github/workflows/*.yml
+Exit status: 0
+Diagnostics: none
+Tests: 4 workflow tests OK (0.041s); 9 related tests OK (1.389s).
+Boundary: real compilation and native black-box acceptance remain mandatory and were not run locally.

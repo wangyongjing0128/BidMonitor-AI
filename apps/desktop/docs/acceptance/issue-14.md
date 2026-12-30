@@ -2,7 +2,7 @@
 
 验证日期：2026-12-29；2026-12-30 追加首次云端失败及修复。分支 `issue/14-per-user-installer`，基线 `aa224b6cd152e44923dad539a034204d0883ae83`（已集成 #2–#9/#13）。本子分支只提交本地实现，并按主代理明确要求合并 integration 修复；不推送、不关闭 Issue，也不创建正式 Release。
 
-**当前结论：安装器、升级准备、手动下载/校验/启动、卸载数据规则及独立 Windows 黑盒入口已经实现；确定性测试通过不等于真实 Windows 验收。`081753b` 首轮 installer/UI/portable 失败；`f528497` 第二轮 portable/UI/Workbench 已成功，installer 仍在准备阶段失败。详见两节云端记录；当前修复 HEAD 尚未推送，真实 ISCC 编译和原生安装黑盒仍未进入。**
+**当前结论：安装器、升级准备、手动下载/校验/启动、卸载数据规则及独立 Windows 黑盒入口已经实现；确定性测试通过不等于真实 Windows 验收。`081753b` 首轮 installer/UI/portable 失败；`f528497` 第二轮 portable/UI/Workbench 成功而 installer 准备失败；`dc3b4d1` 第三轮 installer 仍在 pwsh 帮助探测阶段失败。当前修复 HEAD 尚未推送，真实 ISCC 编译和原生安装黑盒仍未进入。**
 
 ## 2026-12-30 首次云端失败与修复
 
@@ -35,6 +35,17 @@
 这只放宽了**帮助探针的退出码判断**。`installer_package.py build` 的真实 ISCC 编译、产物哈希/清单核验以及 `check_installer.py` 的原生安装/升级/卸载黑盒仍为无条件、不可 `continue-on-error` 的必要步骤；探针内容误判也无法代替这些真实门禁。
 
 本轮相关公开命令/workflow 测试为 **8 tests，OK（1.014s）**，actionlint 1.7.7 对全部 workflow 无诊断。没有在本地执行 PowerShell 或真实 ISCC，第二轮 installer 失败仍需在新精确 HEAD 上复验。
+
+## 2026-12-30 第三轮 ISCC 原生错误偏好修复
+
+第三轮云端提交 `dc3b4d1` 的 installer run [52653460869](https://github.com/wangyongjing0128/BidMonitor-AI/actions/runs/52653460869) **仍在准备阶段失败，未编译安装器**。日志只有 `Process exit 1`，没有上一轮自定义的帮助内容 throw，说明 pwsh 的 `$PSNativeCommandUseErrorActionPreference` 可在 `ISCC /?` 非零时直接终止，导致尚不能捕获输出和 `$LASTEXITCODE`。
+
+本轮同时修复两个相互独立的问题：
+
+1. 候选顺序改为先 `${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe`、`${env:ProgramFiles}\Inno Setup 6\ISCC.exe`，最后才考虑 PATH 中的 Chocolatey shim。存在标准安装时，FileVersion 来自真实 Inno 编译器而不是 shim。
+2. 帮助探测前保存 `$PSNativeCommandUseErrorActionPreference`，在 `try` 中显式设为 `$false`，然后执行 `/?` 并捕获 `$LASTEXITCODE`；`finally` 恢复原偏好。输出仍须通过产品、usage/options 和 ISCC 内容验证，原始输出继续省略。
+
+真实编译与原生黑盒没有条件跳过或 `continue-on-error`。新增 workflow 回归固定候选优先级及“偏好设置 → 执行 → 捕获 → 恢复”的顺序。本轮 workflow 专项 **4 tests，OK（0.041s）**；连同公开安装包命令和黑盒防模拟共 **9 tests，OK（1.389s）**。actionlint 1.7.7 全部 workflow 无诊断。本地没有 pwsh/真实 ISCC，第三轮失败仍需新精确 HEAD 复验。
 
 ## 验收项逐项证据
 

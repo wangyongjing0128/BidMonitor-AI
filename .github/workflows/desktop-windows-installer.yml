@@ -40,14 +40,16 @@ jobs:
         run: |
           $ErrorActionPreference = "Stop"
           $candidates = @()
-          $onPath = Get-Command ISCC.exe -ErrorAction SilentlyContinue
-          if ($null -ne $onPath) { $candidates += [string]$onPath.Source }
+          # Prefer the real installed compiler over a Chocolatey PATH shim so the
+          # recorded FileVersion belongs to Inno itself whenever Program Files exists.
           if (-not [string]::IsNullOrWhiteSpace(${env:ProgramFiles(x86)})) {
             $candidates += Join-Path ${env:ProgramFiles(x86)} "Inno Setup 6\ISCC.exe"
           }
           if (-not [string]::IsNullOrWhiteSpace($env:ProgramFiles)) {
             $candidates += Join-Path $env:ProgramFiles "Inno Setup 6\ISCC.exe"
           }
+          $onPath = Get-Command ISCC.exe -ErrorAction SilentlyContinue
+          if ($null -ne $onPath) { $candidates += [string]$onPath.Source }
           $compiler = $null
           $source = "preexisting"
           foreach ($candidate in @($candidates | Select-Object -Unique)) {
@@ -75,8 +77,16 @@ jobs:
           }
           # ISCC can print valid help yet return a non-zero status. Validate the CLI
           # contract from its content; the actual compile step remains mandatory.
-          $help = @(& $compiler /? 2>&1)
-          $helpExitCode = $LASTEXITCODE
+          $previousNativePreference = $PSNativeCommandUseErrorActionPreference
+          try {
+            # pwsh can otherwise turn ISCC's documented non-zero help status into a
+            # terminating error before this probe can capture output or LASTEXITCODE.
+            $PSNativeCommandUseErrorActionPreference = $false
+            $help = @(& $compiler /? 2>&1)
+            $helpExitCode = $LASTEXITCODE
+          } finally {
+            $PSNativeCommandUseErrorActionPreference = $previousNativePreference
+          }
           $helpText = $help | Out-String
           $helpContentValid = (
             $helpText -match '(?i)Inno Setup' -and

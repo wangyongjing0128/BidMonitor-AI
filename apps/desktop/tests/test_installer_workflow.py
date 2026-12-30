@@ -113,5 +113,23 @@ class InstallerWorkflowTest(unittest.TestCase):
             item for item in steps if item.get("id") == "installer_acceptance")["run"])
 
 
+    def test_program_files_precedes_path_shim_and_help_probe_disables_native_stop(self):
+        workflow = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))
+        steps = workflow["jobs"]["installer"]["steps"]
+        command = next(step for step in steps if step.get("id") == "inno_setup")["run"]
+
+        program_files = command.index('Join-Path ${env:ProgramFiles(x86)} "Inno Setup 6\\ISCC.exe"')
+        path_shim = command.index("Get-Command ISCC.exe")
+        self.assertLess(program_files, path_shim)
+
+        preference = "$PSNativeCommandUseErrorActionPreference = $false"
+        self.assertIn(preference, command)
+        preference_index = command.index(preference)
+        self.assertLess(preference_index, command.index("$help = @(& $compiler /? 2>&1)"))
+        self.assertLess(command.index("$help = @(& $compiler /? 2>&1)"), command.index("$helpExitCode = $LASTEXITCODE"))
+        self.assertIn("$previousNativePreference = $PSNativeCommandUseErrorActionPreference", command)
+        self.assertIn("$PSNativeCommandUseErrorActionPreference = $previousNativePreference", command)
+
+
 if __name__ == "__main__":
     unittest.main()
