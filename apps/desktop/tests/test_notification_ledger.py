@@ -1,6 +1,7 @@
+import os
 import sqlite3
 import threading
-from contextlib import closing
+from contextlib import closing, contextmanager
 import tempfile
 import unittest
 
@@ -8,7 +9,6 @@ import yaml
 from pathlib import Path
 from unittest.mock import patch
 
-from apps.desktop.bidmonitor_desktop import notification_ledger
 from apps.desktop.bidmonitor_desktop.application import DesktopApplication
 from apps.desktop.bidmonitor_desktop.history import History
 from apps.desktop.bidmonitor_desktop.storage.storage import BidInfo
@@ -30,6 +30,34 @@ class DeterministicNotificationAdapter:
             "bid_ids": [bid.unique_id for bid in bids],
         })
         return self.outcomes.pop(0) if self.outcomes else False
+
+
+@contextmanager
+def fail_post_publish_database_read(database_file):
+    """在迁移原子发布目标库后，让活动库连接经公共 SQLite/OS seam 失败。"""
+    database_file = Path(database_file).resolve()
+    real_connect = sqlite3.connect
+    real_replace = os.replace
+    published = False
+
+    def tracked_replace(source, destination, *args, **kwargs):
+        nonlocal published
+        result = real_replace(source, destination, *args, **kwargs)
+        if Path(destination).resolve() == database_file:
+            published = True
+        return result
+
+    def connect_after_publish(target, *args, **kwargs):
+        if published and isinstance(target, (str, os.PathLike)):
+            raw_target = os.fspath(target)
+            if (not raw_target.startswith("file:")
+                    and Path(raw_target).resolve() == database_file):
+                raise sqlite3.OperationalError("deterministic post-publish read failure")
+        return real_connect(target, *args, **kwargs)
+
+    with patch.object(os, "replace", tracked_replace), \
+            patch.object(sqlite3, "connect", connect_after_publish):
+        yield
 
 
 class NotificationLedgerTest(unittest.TestCase):
@@ -435,16 +463,8 @@ class NotificationLedgerTest(unittest.TestCase):
                 VALUES ('legacy-rollback', 'email', 'legacy-hash', 1, 4)
             """)
         application = self.application(database_file=database)
-        real_verify = notification_ledger._verify_migration
 
-        def fail_live_verification(backup, candidate):
-            real_verify(backup, candidate)
-            if Path(candidate).resolve() == database.resolve():
-                raise OSError("deterministic post-publish verification failure")
-
-        with patch.object(
-                notification_ledger, "_verify_migration",
-                side_effect=fail_live_verification):
+        with fail_post_publish_database_read(database):
             with self.assertRaisesRegex(RuntimeError, "已从迁移前备份恢复"):
                 application.migrate_notification_ledger(confirmed=True)
 
@@ -666,11 +686,25 @@ class NotificationLedgerTest(unittest.TestCase):
         original = database.read_bytes()
         application = self.application(database_file=database)
 
-        def fail_snapshot(source, destination):
-            Path(destination).write_bytes(b"incomplete-backup")
-            raise OSError("deterministic snapshot failure")
+        real_connect = sqlite3.connect
 
-        with patch.object(notification_ledger, "_snapshot_database", fail_snapshot):
+        class InterruptedBackupConnection:
+            def __init__(self, connection):
+                self.connection = connection
+
+            def __getattr__(self, name):
+                return getattr(self.connection, name)
+
+            def backup(self, target, *args, **kwargs):
+                target.execute("CREATE TABLE partial_backup (id INTEGER)")
+                target.commit()
+                raise sqlite3.OperationalError("deterministic snapshot failure")
+
+        def connect_with_interrupted_backup(target, *args, **kwargs):
+            return InterruptedBackupConnection(real_connect(target, *args, **kwargs))
+
+        with patch.object(
+                sqlite3, "connect", side_effect=connect_with_interrupted_backup):
             with self.assertRaisesRegex(RuntimeError, "备份失败.*未开始迁移"):
                 application.migrate_notification_ledger(confirmed=True)
 

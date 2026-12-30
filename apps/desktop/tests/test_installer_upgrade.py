@@ -11,6 +11,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from apps.desktop.bidmonitor_desktop.application import DesktopApplication
+from apps.desktop.bidmonitor_desktop.data_protection import BackupRecoveryError
 from apps.desktop.bidmonitor_desktop.main import main
 from apps.desktop.tests.test_application import StaticCrawler
 from apps.desktop.tests.test_credentials import IsolatedCredentialStore
@@ -387,6 +388,74 @@ class InstallerUpgradeTest(unittest.TestCase):
             )
             self.applications.append(restarted)
             self.assertEqual(1, restarted.query_history()[0])
+
+
+    def test_incomplete_receipt_rollback_has_recovery_diagnostic_and_can_retry(self):
+        program = self.root / "incomplete-receipt-program"
+        legacy = program / "original_desktop"
+        local_app_data = self.root / "incomplete-receipt-local"
+        program.mkdir()
+        (program / ".bidmonitor-installed").write_text("installed\n", encoding="utf-8")
+        old = self.application(home=legacy)
+        self.populate(old)
+        old.close()
+        legacy_before = {
+            str(path.relative_to(legacy)): hashlib.sha256(path.read_bytes()).hexdigest()
+            for path in legacy.rglob("*") if path.is_file()
+        }
+        environment = {
+            "LOCALAPPDATA": str(local_app_data),
+            "BIDMONITOR_DESKTOP_MODE": "installed",
+        }
+        with patch.dict(os.environ, environment, clear=True), \
+                patch.object(sys, "executable", str(program / "BidMonitorDesktop.exe")), \
+                patch.object(sys, "frozen", True, create=True):
+            upgrading = DesktopApplication(
+                crawler_factory=lambda config: [StaticCrawler()],
+                credential_store=IsolatedCredentialStore(),
+                clock=lambda: "2026-12-29T14:00:00+00:00",
+            )
+            self.applications.append(upgrading)
+            target_home = Path(upgrading.data_diagnostics()["data_home"])
+            target_config = target_home / "user_config.json"
+            receipt = target_home / "legacy-migration.json"
+            real_replace = os.replace
+            real_unlink = Path.unlink
+
+            def fail_receipt_publish(source, destination):
+                if Path(destination).expanduser().resolve() == receipt.resolve():
+                    raise OSError("确定性回执发布失败")
+                return real_replace(source, destination)
+
+            def fail_target_withdrawal(path, *args, **kwargs):
+                if Path(path).expanduser().resolve() == target_config.resolve():
+                    raise OSError("确定性目标配置撤回失败")
+                return real_unlink(path, *args, **kwargs)
+
+            with patch(
+                    "apps.desktop.bidmonitor_desktop.application.os.replace",
+                    side_effect=fail_receipt_publish), \
+                    patch.object(Path, "unlink", new=fail_target_withdrawal):
+                with self.assertRaises(BackupRecoveryError) as caught:
+                    upgrading.prepare_upgrade()
+
+            message = str(caught.exception)
+            self.assertIn("迁移回执发布失败且目标撤回不完整", message)
+            self.assertIn(str(target_config), message)
+            self.assertIn("旧目录和已验证备份仍保留", message)
+            self.assertNotIn("NameError", message)
+            self.assertTrue(target_config.is_file())
+            self.assertFalse((target_home / "data" / "bids.db").exists())
+            backups = list((target_home / "backups" / "upgrades").glob("*.zip"))
+            self.assertEqual(1, len(backups))
+            self.assertEqual("valid", upgrading.verify_backup(backups[0])["status"])
+            self.assertEqual(legacy_before, {
+                str(path.relative_to(legacy)): hashlib.sha256(path.read_bytes()).hexdigest()
+                for path in legacy.rglob("*") if path.is_file()
+            })
+
+            self.assertEqual("migrated", upgrading.prepare_upgrade()["migration"])
+            self.assertEqual(1, upgrading.query_history()[0])
 
 
     def test_public_build_info_reports_the_real_running_version_without_other_actions(self):

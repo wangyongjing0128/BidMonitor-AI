@@ -29,8 +29,8 @@ from .credentials import (
     remove_secret, set_secret, validate_no_embedded_credentials,
 )
 from .data_protection import (
-    BackupError, create_backup_archive, delete_data_directory, restore_backup_archive,
-    verify_backup_archive,
+    BackupError, BackupRecoveryError, create_backup_archive, delete_data_directory,
+    restore_backup_archive, verify_backup_archive,
 )
 from .history import History
 from .monitor_core import MonitorCore, get_default_sites
