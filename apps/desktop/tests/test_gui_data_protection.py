@@ -183,7 +183,7 @@ class GuiDataProtectionTest(unittest.TestCase):
                 patch("apps.desktop.bidmonitor_desktop.gui.messagebox.showerror") as shown_error, \
                 patch("apps.desktop.bidmonitor_desktop.gui.messagebox.showinfo"):
             self.invoke_data_menu("彻底删除数据")
-        self.assertIn(str(self.home), asked.call_args.kwargs["prompt"])
+        self.assertIn(str(self.home.resolve()), asked.call_args.kwargs["prompt"])
         self.assertFalse(self.home.exists())
         self.assertEqual("不得修改", sentinel.read_text(encoding="utf-8"))
         with self.assertRaises(TclError):
