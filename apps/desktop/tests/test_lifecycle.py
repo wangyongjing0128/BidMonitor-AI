@@ -1,10 +1,13 @@
 import tempfile
 import threading
+import time
 import unittest
 from unittest.mock import patch
 from pathlib import Path
 
 import yaml
+
+TEST_TIMEOUT_SECONDS = 10
 
 from apps.desktop.bidmonitor_desktop.application import DesktopApplication
 from apps.desktop.bidmonitor_desktop.storage.storage import BidInfo
@@ -15,12 +18,15 @@ class BlockingCrawler:
     last_status = "ok"
     last_error = ""
 
-    def __init__(self):
+    def __init__(self, start_delay=0):
         self.started = threading.Event()
+        self.start_delay = start_delay
 
     def crawl(self, stop_event=None):
+        if self.start_delay:
+            time.sleep(self.start_delay)
         self.started.set()
-        stop_event.wait(5)
+        stop_event.wait(TEST_TIMEOUT_SECONDS)
         return []
 
 
@@ -86,8 +92,42 @@ class DesktopLifecycleTest(unittest.TestCase):
     def setUp(self):
         self.temporary_directory = tempfile.TemporaryDirectory()
         self.home = Path(self.temporary_directory.name)
+        self.applications = []
+        self.workers = []
 
     def tearDown(self):
+        # Stop every owned Module before joining any worker. Never remove SQLite while
+        # a failing test's background thread can still hold or reopen its handles.
+        cleanup_errors = []
+        for application in self.applications:
+            for operation in (application.stop, application.close):
+                try:
+                    operation()
+                except Exception as error:
+                    cleanup_errors.append(error)
+        workers = list(self.workers)
+        for application in self.applications:
+            monitor = application._monitor_thread
+            if monitor is not None:
+                workers.append(monitor)
+        # DesktopApplication does not expose its single-run thread; its stable dedicated
+        # name lets this sequential unittest class reclaim only application-owned workers.
+        for worker in threading.enumerate():
+            if worker.name in ("BidMonitorSingleRun", "BidMonitorMonitoring"):
+                workers.append(worker)
+        seen = set()
+        for worker in workers:
+            if worker is threading.current_thread() or worker in seen:
+                continue
+            # Thread identifiers can be reused after a worker exits; object identity cannot.
+            seen.add(worker)
+            worker.join(TEST_TIMEOUT_SECONDS)
+            self.assertFalse(
+                worker.is_alive(),
+                f"后台线程 {worker.name} 在 {TEST_TIMEOUT_SECONDS} 秒内未停止；保留现场，不清理其数据库",
+            )
+        if cleanup_errors:
+            raise AssertionError("生命周期测试应用清理失败") from cleanup_errors[0]
         self.temporary_directory.cleanup()
 
     def start_blocking_run(self, application, crawler, save=True):
@@ -105,12 +145,19 @@ class DesktopLifecycleTest(unittest.TestCase):
                 "result", application.run_once(application.snapshot())),
             daemon=True,
         )
+        self.workers.append(worker)
         worker.start()
-        self.assertTrue(crawler.started.wait(1))
+        self.assertTrue(
+            crawler.started.wait(TEST_TIMEOUT_SECONDS),
+            f"crawler 未在 {TEST_TIMEOUT_SECONDS} 秒有界超时内启动",
+        )
         return worker, outcome
 
     def application(self, **kwargs):
-        return DesktopApplication(home=self.home, **kwargs)
+        kwargs.setdefault("home", self.home)
+        application = DesktopApplication(**kwargs)
+        self.applications.append(application)
+        return application
 
     def test_idle_close_exits_without_creating_a_close_preference(self):
         application = self.application()
@@ -128,12 +175,25 @@ class DesktopLifecycleTest(unittest.TestCase):
 
         self.assertEqual("ask", application.request_close()["action"])
         result = application.request_close("exit")
-        worker.join(1)
+        worker.join(TEST_TIMEOUT_SECONDS)
 
         self.assertEqual("exit", result["action"])
         self.assertFalse(worker.is_alive())
         self.assertTrue(outcome["result"]["stopped"])
         self.assertEqual("idle", application.lifecycle_status()["state"])
+
+    def test_delayed_crawler_start_uses_bounded_timeout_and_stops_cleanly(self):
+        crawler = BlockingCrawler(start_delay=1.25)
+        application = self.application(crawler_factory=lambda config: [crawler])
+
+        worker, outcome = self.start_blocking_run(application, crawler)
+        result = application.request_close("exit")
+        worker.join(TEST_TIMEOUT_SECONDS)
+
+        self.assertEqual("exit", result["action"])
+        self.assertFalse(worker.is_alive())
+        self.assertTrue(outcome["result"]["stopped"])
+
 
     def test_active_close_can_enter_a_started_tray_without_stopping(self):
         crawler = BlockingCrawler()
@@ -148,7 +208,7 @@ class DesktopLifecycleTest(unittest.TestCase):
         self.assertEqual("running", application.lifecycle_status()["state"])
         self.assertFalse(outcome)
         application.request_close("exit")
-        worker.join(1)
+        worker.join(TEST_TIMEOUT_SECONDS)
         self.assertFalse(worker.is_alive())
 
     def test_unavailable_tray_keeps_the_active_run_visible_without_fake_background(self):
@@ -166,7 +226,7 @@ class DesktopLifecycleTest(unittest.TestCase):
         self.assertEqual("running", application.lifecycle_status()["state"])
         self.assertFalse(outcome)
         application.request_close("exit")
-        worker.join(1)
+        worker.join(TEST_TIMEOUT_SECONDS)
         self.assertFalse(worker.is_alive())
 
     def test_remembered_stop_choice_is_reused_after_restart(self):
@@ -174,7 +234,7 @@ class DesktopLifecycleTest(unittest.TestCase):
         application = self.application(crawler_factory=lambda config: [first_crawler])
         worker, _ = self.start_blocking_run(application, first_crawler)
         result = application.request_close("exit", remember=True)
-        worker.join(1)
+        worker.join(TEST_TIMEOUT_SECONDS)
         self.assertEqual("exit", result["action"])
 
         second_crawler = BlockingCrawler()
@@ -182,7 +242,7 @@ class DesktopLifecycleTest(unittest.TestCase):
         second_worker, second_outcome = self.start_blocking_run(restarted, second_crawler, save=False)
         remembered = restarted.lifecycle_status()
         second_result = restarted.request_close()
-        second_worker.join(1)
+        second_worker.join(TEST_TIMEOUT_SECONDS)
 
         self.assertTrue(remembered["close_action_remembered"])
         self.assertEqual("exit", remembered["close_action"])
@@ -198,7 +258,7 @@ class DesktopLifecycleTest(unittest.TestCase):
         result = application.request_close("tray", remember=True, tray_adapter=tray)
         self.assertEqual("background", result["action"])
         application.request_close("exit")
-        worker.join(1)
+        worker.join(TEST_TIMEOUT_SECONDS)
 
         second_crawler = BlockingCrawler()
         restarted = self.application(crawler_factory=lambda config: [second_crawler])
@@ -210,7 +270,7 @@ class DesktopLifecycleTest(unittest.TestCase):
         self.assertEqual(2, tray.starts)
         self.assertEqual("running", restarted.lifecycle_status()["state"])
         restarted.request_close("exit")
-        second_worker.join(1)
+        second_worker.join(TEST_TIMEOUT_SECONDS)
         self.assertFalse(second_worker.is_alive())
 
     def test_continuous_monitor_remains_busy_between_runs_and_stops(self):
@@ -231,10 +291,10 @@ class DesktopLifecycleTest(unittest.TestCase):
             finished_callback=stopped.set,
         )
 
-        self.assertTrue(first_result.wait(1))
+        self.assertTrue(first_result.wait(TEST_TIMEOUT_SECONDS))
         self.assertEqual("monitoring", application.lifecycle_status()["state"])
         self.assertEqual("exit", application.request_close("exit")["action"])
-        self.assertTrue(stopped.wait(1))
+        self.assertTrue(stopped.wait(TEST_TIMEOUT_SECONDS))
         self.assertEqual("idle", application.lifecycle_status()["state"])
 
     def test_autostart_defaults_off_and_only_explicit_user_action_changes_state(self):
@@ -311,12 +371,12 @@ class DesktopLifecycleTest(unittest.TestCase):
             application.snapshot(), result_callback=results.append,
             finished_callback=stopped.set,
         )
-        self.assertTrue(crawler.started.wait(1))
+        self.assertTrue(crawler.started.wait(TEST_TIMEOUT_SECONDS))
 
         result = application.request_close("exit")
 
         self.assertEqual("exit", result["action"])
-        self.assertTrue(stopped.wait(1))
+        self.assertTrue(stopped.wait(TEST_TIMEOUT_SECONDS))
         self.assertTrue(results[0]["stopped"])
         self.assertEqual("idle", application.lifecycle_status()["state"])
 
@@ -354,14 +414,14 @@ class DesktopLifecycleTest(unittest.TestCase):
         self.assertEqual("exit", idle_result["action"])
         crawler = BlockingCrawler()
         # #7 禁止保存覆盖损坏配置；用独立目录布置活动中场景，不绕过该保护。
-        application = DesktopApplication(
+        application = self.application(
             home=self.home / "active", crawler_factory=lambda config: [crawler])
         worker, _ = self.start_blocking_run(application, crawler)
         application.config_file.write_text("{broken-again", encoding="utf-8")
 
         active_result = application.request_close()
         exit_result = application.request_close("exit")
-        worker.join(1)
+        worker.join(TEST_TIMEOUT_SECONDS)
 
         self.assertEqual("ask", active_result["action"])
         self.assertEqual("exit", exit_result["action"])
@@ -373,8 +433,7 @@ class DesktopLifecycleTest(unittest.TestCase):
         config_file.parent.mkdir(parents=True)
         # The unterminated quote makes PyYAML include this source line in its error.
         config_file.write_text(f'ai:\n  api_key: "{secret}\n', encoding="utf-8")
-        application = DesktopApplication(
-            home=self.home, config_file=config_file)
+        application = self.application(home=self.home, config_file=config_file)
 
         with patch(
                 "apps.desktop.bidmonitor_desktop.application.yaml.safe_load",
@@ -399,7 +458,7 @@ class DesktopLifecycleTest(unittest.TestCase):
         self.assertEqual("TRAY_UNAVAILABLE", result["error_code"])
         self.assertTrue(application.lifecycle_status()["busy"])
         application.request_close("exit")
-        worker.join(1)
+        worker.join(TEST_TIMEOUT_SECONDS)
 
     def test_idle_race_after_dialog_still_remembers_the_explicit_choice(self):
         application = self.application()
@@ -449,7 +508,7 @@ class DesktopLifecycleTest(unittest.TestCase):
         self.assertEqual("running", immediate_status["state"])
         self.assertEqual("ask", close_result["action"])
         self.assertEqual("exit", exit_result["action"])
-        self.assertTrue(finished.wait(1))
+        self.assertTrue(finished.wait(TEST_TIMEOUT_SECONDS))
         self.assertTrue(results[0]["stopped"])
         self.assertEqual("idle", application.lifecycle_status()["state"])
 
@@ -470,7 +529,7 @@ class DesktopLifecycleTest(unittest.TestCase):
             finished_callback=finished.set,
         )
 
-        self.assertTrue(finished.wait(1))
+        self.assertTrue(finished.wait(TEST_TIMEOUT_SECONDS))
         self.assertEqual("MONITOR_RUNTIME_ERROR", results[0]["error_code"])
         self.assertIn("确定性循环异常", results[0]["source_error"])
         self.assertEqual("idle", application.lifecycle_status()["state"])

@@ -34,6 +34,11 @@ from .data_protection import (
 from .history import History
 from .monitor_core import MonitorCore, get_default_sites
 from .notifier.service import NotificationService
+from .notification_channels import (
+    EVIDENCE_FILENAME, begin_verification, channel_catalog, consent_required, disabled_result,
+    notification_config_changed, read_evidence, record_evidence, validation_error,
+    verification_channel,
+)
 from . import ai_review, notification_ledger
 from .redaction import redact_structure, redact_text
 from .storage.storage import Storage
@@ -606,10 +611,10 @@ class DesktopApplication:
         if any(iter_secret_values(current)):
             raise CredentialStoreError(
                 "检测到旧版明文凭据；保存前必须创建无秘密备份并经明确同意迁移，未继续写入")
+        current_effective = self.load_config() if self.config_file.exists() else {}
         effective = public_config(copy.deepcopy(config))
         if preserve_ai and self.config_file.exists():
             # Ordinary/source saves never submit AI edits or require AI consent.
-            current_effective = self.load_config()
             if "ai" in current_effective:
                 effective["ai"] = copy.deepcopy(current_effective["ai"])
             else:
@@ -627,6 +632,10 @@ class DesktopApplication:
             ordinary[CREDENTIAL_REFS_KEY] = sorted(secret_values)
         else:
             ordinary.pop(CREDENTIAL_REFS_KEY, None)
+        if notification_config_changed(current_effective, effective):
+            # Never leave a verified claim attached to a changed request or recipient.
+            # If a later save step fails, losing evidence is safer than retaining a stale claim.
+            self._notification_evidence_file.unlink(missing_ok=True)
         self._save_with_credentials(ordinary, secret_values, previous_refs)
         self._known_secrets.update(secret_values.values())
         # Return the effective form of what was actually persisted, not the pre-redaction input.
@@ -1179,6 +1188,89 @@ class DesktopApplication:
                 raise RuntimeError("请先停止采集或监控，再迁移通知账本")
             return notification_ledger.migrate(self.database_file)
 
+    @property
+    def _notification_evidence_file(self):
+        return self.home / EVIDENCE_FILENAME
+
+    def notification_channels(self):
+        """公开渠道能力、验证证据与实际开关；读取状态不会发起第三方请求。"""
+        return channel_catalog(
+            self._load_raw_config(), read_evidence(self._notification_evidence_file))
+
+    def test_notification(self, channel, config, recipient=None, consent=False):
+        """经同意执行一次真实验证；不写公告账本，只保存脱敏的渠道证据。"""
+        channel_id = verification_channel(channel, config)
+        if channel_id in ("tencent_sms", "enterprise_wechat"):
+            return disabled_result(channel_id)
+        if consent is not True:
+            return consent_required(channel_id)
+        error = validation_error(channel_id, config, recipient)
+        self._require_writable_data()
+        try:
+            with self._state_lock:
+                begin_verification(self._notification_evidence_file, channel_id)
+        except (OSError, TypeError, ValueError):
+            return {
+                "ok": False, "status": "evidence_unavailable", "status_label": "证据不可写",
+                "channel": channel_id,
+                "verification_state": "unverified", "release_state": "unverified",
+                "verified_at": None,
+                "message": "数据目录或验证证据不可写；未创建第三方请求。请先修复数据目录。",
+            }
+        if error:
+            with self._state_lock:
+                record_evidence(
+                    self._notification_evidence_file, channel_id,
+                    {"status": "failed"}, self._clock())
+            return {
+                "ok": False, "status": "invalid_configuration", "status_label": "配置无效",
+                "channel": channel_id, "message": error,
+                "verification_state": "failed", "release_state": "unverified",
+                "verified_at": None,
+            }
+        if self._notification_adapter is None:
+            notifications = self._notification_factory(None, None)
+        else:
+            notifications = self._notification_factory(
+                None, None, adapter=self._notification_adapter)
+        result = notifications.send_test(channel, config, recipient)
+        try:
+            with self._state_lock:
+                record_evidence(
+                    self._notification_evidence_file, channel_id, result, self._clock())
+        except (OSError, TypeError, ValueError):
+            result.pop("provider_request_id", None)
+            result.update({
+                "ok": False,
+                "status_label": "证据保存失败",
+                "channel": channel_id,
+                "verification_state": "evidence_error",
+                "verified_at": None,
+                "release_state": "unverified",
+                "evidence": {
+                    "status": "not_run",
+                    "summary": "渠道请求已结束，但本次验证证据未能保存。",
+                },
+                "message": (
+                    result["message"]
+                    + " 验证证据保存失败，本次不得记为已验证；请求已经发出，"
+                      "请不要直接重复可能收费的重试，先检查数据目录。"
+                ),
+            })
+            return result
+        result.pop("provider_request_id", None)
+        record = next(item for item in self.notification_channels()["channels"]
+                      if item["channel"] == channel_id)
+        result.update({
+            "channel": channel_id,
+            "verification_state": record["verification_state"],
+            "verified_at": record["verified_at"],
+            "release_state": record["release_state"],
+            "evidence": record["evidence"],
+        })
+        return result
+
+
     def ai_review_status(self):
         """Read state counts and migration truth without creating or changing SQLite."""
         result = {
@@ -1230,15 +1322,6 @@ class DesktopApplication:
             if self._running or self._monitoring or self._single_pending is not None:
                 raise RuntimeError("请先停止采集或监控，再迁移 AI 三态记录")
             return ai_review.migrate(self.database_file)
-
-    def test_notification(self, channel, config, recipient=None):
-        """GUI and CLI share this explicit test path; no announcement ledger is written."""
-        if self._notification_adapter is None:
-            notifications = self._notification_factory(None, None)
-        else:
-            notifications = self._notification_factory(
-                None, None, adapter=self._notification_adapter)
-        return notifications.send_test(channel, config, recipient)
 
     def autostart_status(self):
         """读取当前用户的真实专用设置；普通配置中的旧布尔值不是事实源。"""

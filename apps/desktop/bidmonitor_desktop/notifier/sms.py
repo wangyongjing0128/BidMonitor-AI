@@ -73,6 +73,12 @@ class AliyunSMS:
         return signature
     
     def send(self, phone: str, bids: List[BidInfo], summary: Dict[str, Any] = None) -> bool:
+        """兼容自动通知的布尔接口；True 仍只表示提供方受理。"""
+        result = self.send_with_evidence(phone, bids, summary)
+        return result["status"] == "submitted"
+
+    def send_with_evidence(self, phone: str, bids: List[BidInfo],
+                           summary: Dict[str, Any] = None) -> Dict[str, Any]:
         """
         发送短信
         
@@ -82,7 +88,7 @@ class AliyunSMS:
             summary: 汇总信息 {'count': int, 'source': str}
             
         Returns:
-            是否发送成功
+            结构化提交/失败结果；OK 不代表送达
         """
         try:
             # 优先使用 summary，如果没有则从 bids 构建
@@ -126,16 +132,17 @@ class AliyunSMS:
             
             result = response.json()
             if result.get("Code") == "OK":
-                self.logger.info(f"阿里云短信请求已提交（不代表已送达）: {phone}")
-                return True
+                self.logger.info("阿里云短信请求已提交（不代表已送达）；完整收件号码不记录")
+                return {"status": "submitted",
+                        "provider_request_id": str(result.get("BizId") or "")}
             else:
                 safe_result = redact_text(str(result), [self.access_key_id, self.access_key_secret])
                 self.logger.error(f"阿里云短信发送失败: {safe_result}")
-                return False
+                return {"status": "failed"}
                 
         except Exception as e:
             self.logger.error(f"阿里云短信发送异常: {redact_text(str(e), [self.access_key_id, self.access_key_secret])}")
-            return False
+            return {"status": "failed"}
 
 
 class TencentSMS:
@@ -206,10 +213,11 @@ class SMSNotifier:
             
         return self.client.send(phone, bids, summary)
     
-    def send_test(self, phone: str) -> bool:
-        """发送测试短信"""
-        summary = {
-            'count': 5,
-            'source': '测试来源'
-        }
-        return self.send(phone, summary=summary)
+    def send_test(self, phone: str) -> Dict[str, Any]:
+        """真实验证保留提供方请求标识；BizId 不是送达回执。"""
+        if not phone:
+            return {"status": "failed"}
+        summary = {'count': 5, 'source': '测试来源'}
+        if self.provider == 'aliyun':
+            return self.client.send_with_evidence(phone, [], summary)
+        return {"status": "failed"}

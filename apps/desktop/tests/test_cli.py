@@ -353,12 +353,21 @@ class DesktopCliTest(unittest.TestCase):
                 },
                 "ai": {"enable": False},
             })
-            output = io.StringIO()
+            denied_output = io.StringIO()
+            denied_errors = io.StringIO()
+            with contextlib.redirect_stdout(denied_output),                     contextlib.redirect_stderr(denied_errors):
+                denied = main(["--test-email"], application=application)
 
+            self.assertEqual(2, denied)
+            self.assertEqual([], adapter.calls)
+            self.assertIn("--yes", denied_errors.getvalue())
+            self.assertFalse((Path(directory) / "notification-channel-evidence.json").exists())
+
+            output = io.StringIO()
             with patch(
                     "apps.desktop.bidmonitor_desktop.notifier.email.smtplib.SMTP_SSL",
                     side_effect=AssertionError("CLI 不得绕过 Module 直接连接 SMTP")),                     contextlib.redirect_stdout(output):
-                status = main(["--test-email"], application=application)
+                status = main(["--test-email", "--yes"], application=application)
 
             self.assertEqual(0, status)
             self.assertEqual(1, len(adapter.calls))
@@ -419,6 +428,32 @@ class DesktopCliTest(unittest.TestCase):
             self.assertEqual(
                 "submitted", application.notification_status()["entries"][0]["status"])
             self.assertTrue(list(home.glob("*.notification-ledger-*.db")))
+
+
+    def test_notification_channel_status_is_read_only_and_lists_release_claims(self):
+        with tempfile.TemporaryDirectory() as directory:
+            adapter = DeterministicNotificationAdapter([True])
+            application = DesktopApplication(
+                home=Path(directory),
+                credential_store=IsolatedCredentialStore(),
+                notification_adapter=adapter,
+            )
+            output = io.StringIO()
+
+            with contextlib.redirect_stdout(output):
+                status = main(["--notification-channels"], application=application)
+
+            self.assertEqual(0, status)
+            self.assertEqual([], adapter.calls)
+            text = output.getvalue()
+            self.assertIn("已验证 0 个；未验证 4 个；禁用 2 个", text)
+            for label in ("邮件", "PushPlus", "阿里云短信", "阿里云语音", "腾讯云短信", "企业微信"):
+                self.assertIn(label, text)
+            self.assertIn("未接入桌面自动通知流程", text)
+            self.assertIn("模拟占位实现", text)
+            self.assertFalse(application.config_file.exists())
+            self.assertFalse(application.database_file.exists())
+            self.assertFalse((Path(directory) / "notification-channel-evidence.json").exists())
 
 
     def test_yes_help_includes_notification_ledger_migration(self):

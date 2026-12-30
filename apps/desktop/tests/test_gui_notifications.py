@@ -68,6 +68,12 @@ class GuiNotificationTest(unittest.TestCase):
         self.assertEqual({
             "email": False, "sms": False, "wechat": False, "voice": False,
         }, self.switches(new_view))
+        self.assertIn(
+            "已验证 0 个；未验证 4 个；禁用 2 个",
+            new_view.notification_channel_status_var.get(),
+        )
+        self.assertIn("腾讯云短信", new_view.notification_channel_status_var.get())
+        self.assertIn("企业微信", new_view.notification_channel_status_var.get())
         self.assertTrue(new_view._save_config())
         self.assertEqual({
             "email_enabled": False, "sms_enabled": False,
@@ -106,20 +112,61 @@ class GuiNotificationTest(unittest.TestCase):
             "use_ssl": True, "sender": "sender@example.test",
             "receiver": "receiver@example.test", "password": "isolated-dialog-secret",
         }
-        dialog = EmailConfigDialog(view.root, [config], application=application)
+        refreshed = unittest.mock.Mock()
+        dialog = EmailConfigDialog(
+            view.root, [config], application=application, on_tested=refreshed)
         dialog.email_listbox.selection_set(0)
         result = {
             "ok": True, "status": "submitted", "status_label": "已提交",
             "message": "测试通知请求已提交；服务受理不代表已送达。",
         }
 
-        with patch.object(application, "test_notification", return_value=result) as test,                 patch("apps.desktop.bidmonitor_desktop.notifier.email.smtplib.SMTP_SSL",
-                      side_effect=AssertionError("GUI 不得绕过 Module 直接连接 SMTP")),                 patch("apps.desktop.bidmonitor_desktop.gui.messagebox.showinfo") as info:
+        pending = {
+            "ok": False, "status": "consent_required", "status_label": "需要明确同意",
+            "message": "真实测试可能产生费用；受理不代表送达。",
+        }
+        with patch.object(application, "test_notification", side_effect=[pending, result]) as test,                 patch("apps.desktop.bidmonitor_desktop.notifier.email.smtplib.SMTP_SSL",
+                      side_effect=AssertionError("GUI 不得绕过 Module 直接连接 SMTP")),                 patch("apps.desktop.bidmonitor_desktop.gui.messagebox.askyesno",
+                      return_value=True) as confirm,                 patch("apps.desktop.bidmonitor_desktop.gui.messagebox.showerror"),                 patch("apps.desktop.bidmonitor_desktop.gui.messagebox.showinfo") as info:
+            dialog._test()
+
+        self.assertEqual(2, test.call_count)
+        self.assertEqual(unittest.mock.call("email", config), test.call_args_list[0])
+        self.assertEqual(
+            unittest.mock.call("email", config, consent=True), test.call_args_list[1])
+        confirm.assert_called_once()
+        refreshed.assert_called_once_with()
+        self.assertIn("可能产生费用", confirm.call_args.args[1])
+        self.assertIn("已提交", info.call_args.args[1])
+        self.assertNotIn("请查收", info.call_args.args[1])
+        dialog.destroy()
+
+
+    def test_email_dialog_rejected_consent_never_sends(self):
+        from apps.desktop.bidmonitor_desktop.gui import EmailConfigDialog
+        application = self.application(self.home / "cancel-consent")
+        view = self.view(application)
+        config = {
+            "smtp_server": "smtp.example.test", "smtp_port": 465,
+            "use_ssl": True, "sender": "sender@example.test",
+            "receiver": "receiver@example.test", "password": "isolated-dialog-secret",
+        }
+        dialog = EmailConfigDialog(view.root, [config], application=application)
+        dialog.email_listbox.selection_set(0)
+        pending = {
+            "ok": False, "status": "consent_required", "status_label": "需要明确同意",
+            "message": "真实测试可能产生费用；受理不代表送达。",
+        }
+
+        with patch.object(application, "test_notification", return_value=pending) as test,                 patch("apps.desktop.bidmonitor_desktop.notifier.email.smtplib.SMTP_SSL",
+                      side_effect=AssertionError("拒绝同意后不得连接 SMTP")),                 patch("apps.desktop.bidmonitor_desktop.gui.messagebox.askyesno",
+                      return_value=False) as confirm,                 patch("apps.desktop.bidmonitor_desktop.gui.messagebox.showerror") as error,                 patch("apps.desktop.bidmonitor_desktop.gui.messagebox.showinfo") as info:
             dialog._test()
 
         test.assert_called_once_with("email", config)
-        self.assertIn("已提交", info.call_args.args[1])
-        self.assertNotIn("请查收", info.call_args.args[1])
+        confirm.assert_called_once()
+        error.assert_not_called()
+        info.assert_not_called()
         dialog.destroy()
 
 

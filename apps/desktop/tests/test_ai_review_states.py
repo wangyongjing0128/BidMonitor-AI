@@ -190,6 +190,80 @@ class AIReviewStatesTest(unittest.TestCase):
         self.assertEqual(3, restarted.query_history()[0])
 
 
+    def test_channel_verification_and_ai_transitions_share_ledger_without_state_conflicts(self):
+        bids = [
+            notice(70, "无人机巡检服务相关"),
+            notice(71, "无人机设备采购筛除"),
+            notice(72, "无人机巡检等待复核"),
+        ]
+        ai = ScriptedAIAdapter([
+            ScriptedAIResponse(True, "联合测试：相关"),
+            ScriptedAIResponse(False, "联合测试：筛除"),
+            ScriptedAIResponse(None),
+            ScriptedAIResponse(True, "联合测试：复核后相关"),
+        ])
+        notifications = DeterministicNotificationAdapter([True, True, True, True])
+        application = self.application(ReviewCrawler(bids), ai, notifications)
+        self.save_enabled(application, email_enabled=True)
+        email = {
+            "smtp_server": "smtp.example.test", "smtp_port": 465,
+            "sender": "sender@example.test", "receiver": "receiver@example.test",
+            "password": "isolated-channel-evidence-secret",
+        }
+        verified = application.test_notification("email", email, consent=True)
+        self.assertEqual("verified", verified["verification_state"])
+        self.assertEqual("submitted", verified["evidence"]["status"])
+
+        application.run_once(application.snapshot())
+
+        # The second Adapter call is the first announcement notification, not the channel test.
+        self.assertEqual(2, len(notifications.calls))
+        self.assertEqual([bids[0].unique_id], notifications.calls[1]["bid_ids"])
+        rows = {row["url"]: row for row in application.query_history()[1]}
+        self.assertEqual("submitted", rows[bids[0].url]["notification_state"])
+        self.assertEqual("ai_rejected", rows[bids[1].url]["notification_state"])
+        self.assertEqual("已筛除，默认不通知", rows[bids[1].url]["notification_state_label"])
+        self.assertEqual("ai_pending", rows[bids[2].url]["notification_state"])
+        self.assertEqual("待复核，暂不通知", rows[bids[2].url]["notification_state_label"])
+        self.assertEqual(
+            [bids[0].unique_id],
+            [entry["bid_id"] for entry in application.notification_status()["entries"]],
+        )
+        channel = next(item for item in application.notification_channels()["channels"]
+                       if item["channel"] == "email")
+        self.assertEqual("verified", channel["release_state"])
+        self.assertEqual("2026-12-30T10:00:00+00:00", channel["verified_at"])
+
+        corrected = application.correct_ai_rejection(
+            bids[1].url, correction_reason="联合测试：人工纠正")
+        self.assertEqual("corrected", corrected["status"])
+        self.assertEqual(3, len(notifications.calls))
+        self.assertEqual([bids[1].unique_id], notifications.calls[2]["bid_ids"])
+
+        retried = application.retry_ai_pending()
+        self.assertEqual("completed", retried["status"])
+        self.assertEqual(1, retried["relevant"])
+        self.assertEqual(4, len(notifications.calls))
+        self.assertEqual([bids[2].unique_id], notifications.calls[3]["bid_ids"])
+        self.assertEqual(4, len(ai.requests))
+        self.assertEqual(3, application.ai_review_status()["relevant"])
+        self.assertEqual(0, application.ai_review_status()["rejected"])
+        self.assertEqual(0, application.ai_review_status()["pending"])
+        ledger = application.notification_status()["entries"]
+        self.assertEqual({bid.unique_id for bid in bids},
+                         {entry["bid_id"] for entry in ledger})
+        self.assertTrue(all(entry["status"] == "submitted" for entry in ledger))
+        self.assertTrue(all(entry["attempts"] == 1 for entry in ledger))
+
+        application.correct_ai_rejection(bids[1].url)
+        application.retry_ai_pending()
+        channel = next(item for item in application.notification_channels()["channels"]
+                       if item["channel"] == "email")
+        self.assertEqual("verified", channel["release_state"])
+        self.assertEqual(4, len(notifications.calls))
+        self.assertEqual(4, len(ai.requests))
+
+
     def test_user_correction_preserves_reason_respects_switch_and_deduplicates_ledger(self):
         rejected = [notice(10, "无人机设备采购甲"), notice(11, "无人机设备采购乙")]
         crawler = ReviewCrawler(rejected)
