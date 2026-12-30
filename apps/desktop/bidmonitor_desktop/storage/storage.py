@@ -15,6 +15,9 @@ from typing import List, Optional
 from dataclasses import dataclass, asdict
 from contextlib import closing
 from .. import paths
+from ..notification_ledger import (
+    NotificationMigrationRequired, migration_required as notification_migration_required,
+)
 
 
 @dataclass
@@ -73,6 +76,9 @@ class Storage:
     def _init_db(self):
         """初始化数据库表"""
         with closing(sqlite3.connect(self.db_path, timeout=30)) as conn:
+            if notification_migration_required(conn):
+                raise NotificationMigrationRequired(
+                    "旧通知账本仍需明确迁移；请先通过桌面 Module 备份并迁移")
             conn.execute("PRAGMA journal_mode=WAL")
             cursor = conn.cursor()
             cursor.execute("""
@@ -104,6 +110,11 @@ class Storage:
                     channel TEXT NOT NULL,
                     recipient TEXT NOT NULL,
                     success INTEGER NOT NULL DEFAULT 0,
+                    status TEXT NOT NULL DEFAULT 'failed',
+                    contact_name TEXT NOT NULL DEFAULT '',
+                    failure_reason TEXT NOT NULL DEFAULT '',
+                    receipt_id TEXT,
+                    delivered_at TEXT,
                     attempts INTEGER NOT NULL DEFAULT 0,
                     updated_at TEXT DEFAULT CURRENT_TIMESTAMP,
                     PRIMARY KEY (bid_id, channel, recipient)
@@ -280,21 +291,59 @@ class Storage:
     def delivered_ids(self, channel: str, recipient: str):
         rows = self._get_connection().execute("""
             SELECT d.bid_id FROM deliveries d JOIN bids b ON b.unique_id = d.bid_id
-            WHERE d.channel = ? AND d.recipient = ? AND d.success = 1 AND b.notified = 0
+            WHERE d.channel = ? AND d.recipient = ?
+              AND d.status IN ('submitted', 'delivered') AND b.notified = 0
         """, (channel, recipient))
         return {row[0] for row in rows}
 
+    def failed_delivery_ids(self):
+        """Failures remain outstanding even while their channel is temporarily disabled."""
+        rows = self._get_connection().execute(
+            "SELECT DISTINCT bid_id FROM deliveries WHERE status = 'failed'").fetchall()
+        return {row[0] for row in rows}
+
     def record_delivery(self, bids, channel: str, recipient: str, success: bool):
+        """Compatibility for old callers: a boolean success proves submission only."""
+        self.record_delivery_state(
+            bids, channel, recipient, "submitted" if success else "failed")
+
+    def record_delivery_state(self, bids, channel: str, recipient: str, status: str,
+                              contact_name: str = "", failure_reason: str = "",
+                              receipt_id: str = None):
+        """Persist one real attempt; delivered requires a non-empty receipt identity."""
+        if status not in ("failed", "submitted", "delivered"):
+            raise ValueError("未知通知账本状态")
+        if status == "delivered" and not str(receipt_id or "").strip():
+            raise ValueError("已送达必须有真实回执标识")
+        success = int(status in ("submitted", "delivered"))
+        delivered_at = "CURRENT_TIMESTAMP" if status == "delivered" else "NULL"
         conn = self._get_connection()
         with conn:
-            conn.executemany("""
-                INSERT INTO deliveries (bid_id, channel, recipient, success, attempts)
-                VALUES (?, ?, ?, ?, 1)
-                ON CONFLICT(bid_id, channel, recipient) DO UPDATE SET
-                    success = MAX(deliveries.success, excluded.success),
-                    attempts = deliveries.attempts + 1,
-                    updated_at = CURRENT_TIMESTAMP
-            """, [(b.unique_id, channel, recipient, int(success)) for b in bids])
+            for bid in bids:
+                conn.execute(f"""
+                    INSERT INTO deliveries (
+                        bid_id, channel, recipient, success, status, contact_name,
+                        failure_reason, receipt_id, delivered_at, attempts
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, {delivered_at}, 1)
+                    ON CONFLICT(bid_id, channel, recipient) DO UPDATE SET
+                        success = CASE
+                            WHEN deliveries.status = 'delivered' OR excluded.status = 'delivered'
+                            THEN 1 ELSE MAX(deliveries.success, excluded.success) END,
+                        status = CASE
+                            WHEN deliveries.status = 'delivered' OR excluded.status = 'delivered'
+                            THEN 'delivered'
+                            WHEN deliveries.status = 'submitted' OR excluded.status = 'submitted'
+                            THEN 'submitted' ELSE 'failed' END,
+                        contact_name = excluded.contact_name,
+                        failure_reason = excluded.failure_reason,
+                        receipt_id = COALESCE(excluded.receipt_id, deliveries.receipt_id),
+                        delivered_at = COALESCE(excluded.delivered_at, deliveries.delivered_at),
+                        attempts = deliveries.attempts + 1,
+                        updated_at = CURRENT_TIMESTAMP
+                """, (
+                    bid.unique_id, channel, recipient, success, status, contact_name,
+                    failure_reason, receipt_id,
+                ))
 
     def save_pending_ai(self, bid: BidInfo, reason: str):
         conn = self._get_connection()

@@ -126,7 +126,7 @@ class AliyunSMS:
             
             result = response.json()
             if result.get("Code") == "OK":
-                self.logger.info(f"阿里云短信发送成功: {phone}")
+                self.logger.info(f"阿里云短信请求已提交（不代表已送达）: {phone}")
                 return True
             else:
                 safe_result = redact_text(str(result), [self.access_key_id, self.access_key_secret])
@@ -153,31 +153,9 @@ class TencentSMS:
         self.logger = logging.getLogger("sms.tencent")
     
     def send(self, phone: str, bids: List[BidInfo], summary: Dict[str, Any] = None) -> bool:
-        """
-        发送短信
-        """
-        try:
-            if summary:
-                count = str(summary.get('count', 0))
-                source = summary.get('source', '')
-            else:
-                count = str(len(bids))
-                source = bids[0].source if bids else "未知"
-
-            # 腾讯云模板参数顺序需要与申请时一致
-            # 假设模板参数顺序为: {1}数量, {2}来源
-            template_params = [count, source]
-            
-            # ... (rest of the code similar to before, simplified for brevity)
-            # 实际发送逻辑需要完整签名，这里仅做模拟
-            
-            self.logger.info(f"腾讯云短信: 请使用官方SDK发送到 {phone}")
-            self.logger.info(f"参数: count={count}, source={source}")
-            return True
-                
-        except Exception as e:
-            self.logger.error(f"腾讯云短信发送异常: {redact_text(str(e), [self.secret_id, self.secret_key])}")
-            return False
+        """The placeholder is disabled: it has no signed request and no provider receipt."""
+        self.logger.error("腾讯云短信尚未真实实现，渠道禁用，未发送任何请求")
+        return False
 
 
 class SMSNotifier:

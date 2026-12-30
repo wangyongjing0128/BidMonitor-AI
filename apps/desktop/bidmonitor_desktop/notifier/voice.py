@@ -119,7 +119,7 @@ class AliyunVoiceNotifier:
                 result = response.json()
                 
                 if result.get("Code") == "OK":
-                    logging.info(f"[阿里云语音] 呼叫成功: {phone}")
+                    logging.info(f"[阿里云语音] 呼叫请求已提交（不代表已送达）: {phone}")
                     return True
                 else:
                     safe_message = redact_text(

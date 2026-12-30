@@ -10,6 +10,7 @@ on:
       - issue/7-credential-manager
       - issue/8-backup-restore
       - issue/9-ai-transparency
+      - issue/10-notification-ledger
       - issue/13-tray-lifecycle
   pull_request: {}
   workflow_dispatch:

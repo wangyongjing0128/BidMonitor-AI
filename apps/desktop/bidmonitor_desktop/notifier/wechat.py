@@ -51,7 +51,7 @@ class PushPlusNotifier:
             msg = redact_text(str(result.get("msg", "未知错误")), [self.token])
             
             if code == 200:
-                logging.info(f"[PushPlus] 发送成功: {title}")
+                logging.info(f"[PushPlus] 请求已提交（不代表已送达）: {title}")
                 return True
             elif code == 999:
                 # 999 通常表示：1)发送频率限制 2)token过期 3)账户异常
@@ -103,7 +103,7 @@ class EnterpriseWeChatNotifier:
             result = response.json()
             
             if result.get("errcode") == 0:
-                logging.info("[企业微信] 发送成功")
+                logging.info("[企业微信] 请求已提交（不代表已送达）")
                 return True
             else:
                 logging.error(f"[企业微信] 发送失败: {redact_text(str(result.get('errmsg')), [self.webhook_url])}")
@@ -133,7 +133,7 @@ class EnterpriseWeChatNotifier:
             result = response.json()
             
             if result.get("errcode") == 0:
-                logging.info("[企业微信] Markdown 发送成功")
+                logging.info("[企业微信] Markdown 请求已提交（不代表已送达）")
                 return True
             else:
                 logging.error(f"[企业微信] Markdown 发送失败: {redact_text(str(result.get('errmsg')), [self.webhook_url])}")
