@@ -1378,10 +1378,13 @@ class UpdateDownloadConfirmation(tk.Toplevel):
 class UpdateDialog(tk.Toplevel):
     """中文手动更新窗口；结果和错误均由桌面 Module 提供。"""
 
-    def __init__(self, parent, application):
+    def __init__(self, parent, application, on_installer_launched=None):
         super().__init__(parent)
         self.application = application
+        self.on_installer_launched = on_installer_launched
         self.result = None
+        self.downloaded_installer = None
+        self._installer_downloading = False
         self.confirmation = None
         self.title("检查更新")
         self.geometry("660x560")
@@ -1396,6 +1399,10 @@ class UpdateDialog(tk.Toplevel):
         buttons.pack(side=tk.BOTTOM, fill=tk.X, pady=(14, 0))
         self.download_button = ttk.Button(
             buttons, text="打开下载页面", command=self._ask_download_consent)
+        self.installer_button = ttk.Button(
+            buttons, text="下载并校验安装器", command=self._ask_installer_download)
+        self.run_installer_button = ttk.Button(
+            buttons, text="确认运行安装器", command=self._confirm_run_installer)
         ttk.Button(buttons, text="关闭", command=self.destroy).pack(side=tk.RIGHT, padx=6)
 
         self.content = ttk.Frame(main)
@@ -1444,6 +1451,10 @@ class UpdateDialog(tk.Toplevel):
         self.version_label.configure(text=self._version_text())
         self.message_label.configure(text="正在主动查询发布方 Fork 的最新 Release，请稍候……")
         self.download_button.pack_forget()
+        self.installer_button.pack_forget()
+        self.run_installer_button.pack_forget()
+        self.downloaded_installer = None
+        self._installer_downloading = False
         self.error_label.pack_forget()
         self.notes_heading.pack_forget()
         self.notes_frame.pack_forget()
@@ -1461,11 +1472,17 @@ class UpdateDialog(tk.Toplevel):
         self.version_label.configure(text=self._version_text())
         self.message_label.configure(text=result["message"])
         self.download_button.pack_forget()
+        self.installer_button.pack_forget()
+        self.run_installer_button.pack_forget()
+        self.downloaded_installer = None
         self.error_label.pack_forget()
         self.notes_heading.pack_forget()
         self.notes_frame.pack_forget()
         if result["status"] == "update_available":
             self.download_button.pack(side=tk.LEFT, padx=6)
+            if result.get("installer_available"):
+                self.installer_button.configure(state=tk.NORMAL)
+                self.installer_button.pack(side=tk.LEFT, padx=6)
             self.notes_heading.pack(anchor=tk.W, fill=tk.X, pady=(4, 6))
             self.notes_frame.pack(fill=tk.BOTH, expand=True)
             self.notes_text.configure(state=tk.NORMAL)
@@ -1500,6 +1517,89 @@ class UpdateDialog(tk.Toplevel):
         else:
             self.error_label.configure(text=f"无法打开下载页面：{detail}")
             self.error_label.pack(anchor=tk.W, fill=tk.X, pady=(4, 8))
+    def _ask_installer_download(self):
+        if (not self.result or self.result["status"] != "update_available"
+                or self._installer_downloading):
+            return
+        asset = self.result.get("installer") or {}
+        confirmed = messagebox.askyesno(
+            "确认下载安装器",
+            "是否从发布方 Fork 下载这个新版本安装器？\n\n"
+            f"版本：{self.result['latest_version']}\n文件：{asset.get('name', '')}\n"
+            "下载后必须核验 Release 提供的 SHA-256；本步骤不会运行安装器。",
+            parent=self,
+        )
+        if not confirmed:
+            return
+        destination = filedialog.askdirectory(
+            title="选择安装器下载目录（不会覆盖同名异哈希文件）", parent=self)
+        if not destination:
+            return
+        self._installer_downloading = True
+        self.installer_button.configure(state=tk.DISABLED)
+        self.message_label.configure(text="正在下载并核验安装器；不会自动安装……")
+        release_url = self.result["release_url"]
+
+        def worker():
+            try:
+                result = self.application.download_update_installer(
+                    destination, consent=True, release_url=release_url)
+            except Exception as error:
+                result = {
+                    "status": "download_failed",
+                    "message": "安装器下载或 SHA-256 校验失败，未运行安装器。",
+                    "error": str(error),
+                }
+            try:
+                self.after(0, lambda: self._present_installer_download(result))
+            except tk.TclError:
+                pass
+
+        threading.Thread(target=worker, daemon=True, name="confirmed-installer-download").start()
+
+    def _present_installer_download(self, result):
+        self._installer_downloading = False
+        self.installer_button.configure(state=tk.NORMAL)
+        self.message_label.configure(text=result["message"])
+        if result["status"] == "installer_ready":
+            self.downloaded_installer = result
+            self.run_installer_button.pack(side=tk.LEFT, padx=6)
+        elif result.get("error"):
+            self.error_label.configure(text=f"具体原因：{result['error']}")
+            self.error_label.pack(anchor=tk.W, fill=tk.X, pady=(4, 8))
+
+    def _confirm_run_installer(self):
+        downloaded = self.downloaded_installer
+        if not downloaded:
+            return
+        confirmed = messagebox.askyesno(
+            "单独确认运行安装器",
+            "安装器已下载并通过 SHA-256 校验。是否现在退出当前应用并以交互方式运行安装器？\n\n"
+            f"版本：{downloaded['latest_version']}\nSHA-256：{downloaded['sha256']}\n\n"
+            "升级器会先备份并验证普通配置和数据库；卸载默认保留数据。",
+            parent=self,
+        )
+        if not confirmed:
+            return
+        try:
+            launched = self.application.run_update_installer(
+                downloaded["installer_file"], consent=True,
+                release_url=downloaded["release_url"])
+        except Exception as error:
+            launched = False
+            detail = str(error)
+        else:
+            detail = "文件已变化、确认已失效或系统拒绝启动；请重新下载并校验"
+        if not launched:
+            self.error_label.configure(text=f"安装器未运行：{detail}")
+            self.error_label.pack(anchor=tk.W, fill=tk.X, pady=(4, 8))
+            return
+        callback = self.on_installer_launched
+        self.destroy()
+        if callback is not None:
+            callback()
+
+
 class CloseDialog(tk.Toplevel):
     """监控中关闭的三选一对话框；选择只在用户点击按钮后返回。"""
 
@@ -3324,7 +3424,8 @@ class MonitorGUI:
                 dialog.lift()
                 return
         else:
-            dialog = UpdateDialog(self.root, self.application)
+            dialog = UpdateDialog(
+                self.root, self.application, on_installer_launched=self._quit_app)
             self._update_dialog = dialog
         self._update_in_progress = True
         self._update_request = getattr(self, "_update_request", 0) + 1

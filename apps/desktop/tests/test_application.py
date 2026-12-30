@@ -1,6 +1,7 @@
 import copy
 import hashlib
 import http.client
+import io
 import json
 import sqlite3
 import sys
@@ -55,6 +56,9 @@ class StaticUpdateAdapter:
         self.error = error
         self.calls = 0
         self.opened = []
+        self.downloads = []
+        self.launched = []
+        self.installer_content = b"deterministic real installer payload"
 
     def fetch_latest_release(self):
         self.calls += 1
@@ -64,6 +68,14 @@ class StaticUpdateAdapter:
 
     def open_release(self, url):
         self.opened.append(url)
+        return True
+
+    def download_installer(self, url, destination, expected_size):
+        self.downloads.append((url, Path(destination), expected_size))
+        Path(destination).write_bytes(self.installer_content)
+
+    def launch_installer(self, installer):
+        self.launched.append(Path(installer))
         return True
 
 
@@ -200,6 +212,54 @@ class DesktopApplicationTest(unittest.TestCase):
         self.assertTrue(application.open_update_download(
             consent=True, release_url=result["release_url"]))
         self.assertEqual([self.release()["html_url"]], adapter.opened)
+
+
+    def test_installer_download_and_launch_require_separate_consent_and_valid_sha256(self):
+        content = b"deterministic signed-or-unsigned Windows installer bytes"
+        release = self.release("v1.8.1")
+        name = "BidMonitorDesktop-Setup-1.8.1.0123456789ab-windows-x64.exe"
+        release["assets"] = [{
+            "name": name,
+            "browser_download_url": (
+                "https://github.com/wangyongjing0128/BidMonitor-AI/"
+                f"releases/download/v1.8.1/{name}"
+            ),
+            "size": len(content),
+            "digest": "sha256:" + hashlib.sha256(content).hexdigest(),
+        }]
+        adapter = StaticUpdateAdapter(release=release)
+        adapter.installer_content = content
+        application = self.application(update_adapter=adapter)
+        checked = application.check_for_updates()
+        self.assertEqual("update_available", checked["status"])
+        self.assertTrue(checked["installer_available"])
+        downloads = self.home / "downloads"
+
+        self.assertEqual(
+            "consent_required",
+            application.download_update_installer(downloads)["status"],
+        )
+        self.assertEqual([], adapter.downloads)
+        downloaded = application.download_update_installer(
+            downloads, consent=True, release_url=checked["release_url"])
+        installer = Path(downloaded["installer_file"])
+        self.assertEqual("installer_ready", downloaded["status"])
+        self.assertEqual(content, installer.read_bytes())
+        self.assertEqual(hashlib.sha256(content).hexdigest(), downloaded["sha256"])
+        self.assertEqual(1, len(adapter.downloads))
+        self.assertFalse(application.run_update_installer(installer))
+        self.assertFalse(application.run_update_installer(
+            installer, consent=False, release_url=checked["release_url"]))
+        self.assertEqual([], adapter.launched)
+
+        self.assertTrue(application.run_update_installer(
+            installer, consent=True, release_url=checked["release_url"]))
+        self.assertEqual([installer], adapter.launched)
+
+        installer.write_bytes(b"tampered installer")
+        self.assertFalse(application.run_update_installer(
+            installer, consent=True, release_url=checked["release_url"]))
+        self.assertEqual(1, len(adapter.launched))
 
     def test_download_consent_is_bound_to_the_exact_release_url_user_confirmed(self):
         adapter = StaticUpdateAdapter(release=self.release("v1.8.1"))
@@ -351,6 +411,61 @@ class DesktopApplicationTest(unittest.TestCase):
         self.assertTrue(application.open_update_download(
             consent=True, release_url=result["release_url"]))
         self.assertEqual([(self_release["html_url"], 2)], opened)
+
+
+    def test_production_installer_adapter_streams_verified_asset_and_starts_without_arguments(self):
+        content = b"production-adapter-installer-fixture"
+        name = "BidMonitorDesktop-Setup-1.8.1.0123456789ab-windows-x64.exe"
+        release = self.release("v1.8.1")
+        release["assets"] = [{
+            "name": name,
+            "browser_download_url": (
+                "https://github.com/wangyongjing0128/BidMonitor-AI/"
+                f"releases/download/v1.8.1/{name}"
+            ),
+            "size": len(content),
+            "digest": "sha256:" + hashlib.sha256(content).hexdigest(),
+        }]
+        requests = []
+
+        def transport(request, timeout):
+            requests.append(request.full_url)
+            if request.full_url.endswith("/releases/latest"):
+                return io.BytesIO(json.dumps(release).encode("utf-8"))
+            return io.BytesIO(content)
+
+        adapter = GitHubReleasesAdapter(transport=transport)
+        application = self.application(update_adapter=adapter)
+        checked = application.check_for_updates()
+        downloaded = application.download_update_installer(
+            self.home / "production-download", consent=True,
+            release_url=checked["release_url"])
+        installer = Path(downloaded["installer_file"])
+        self.assertEqual(content, installer.read_bytes())
+        self.assertEqual([release["assets"][0]["browser_download_url"]], requests[1:])
+
+        with patch("os.startfile", create=True) as startfile:
+            self.assertTrue(application.run_update_installer(
+                installer, consent=True, release_url=checked["release_url"]))
+        startfile.assert_called_once_with(str(installer))
+
+        with self.assertRaises(InvalidReleaseResponse):
+            adapter.download_installer(
+                "https://example.test/installer.exe", self.home / "evil.exe", len(content))
+
+        class NonBytesResponse:
+            def __enter__(self):
+                return self
+            def __exit__(self, *arguments):
+                return False
+            def read(self, limit):
+                return "not bytes"
+
+        bad_adapter = GitHubReleasesAdapter(transport=lambda request, timeout: NonBytesResponse())
+        with self.assertRaises(InvalidReleaseResponse):
+            bad_adapter.download_installer(
+                release["assets"][0]["browser_download_url"],
+                self.home / "not-bytes.exe", len(content))
 
     def test_production_adapter_maps_transport_and_malformed_json_without_network(self):
         cases = (
@@ -1026,3 +1141,33 @@ class DesktopApplicationTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class InstallerVersionIdentityTest(unittest.TestCase):
+
+    def test_controlled_previous_base_version_uses_the_same_build_identity_module(self):
+        previous = BuildVersion(
+            commit="0123456789abcdef0123456789abcdef01234567",
+            channel="development", base_version="1.7.9",
+        )
+
+        self.assertEqual("1.7.9", previous.as_dict()["version"])
+        self.assertEqual("1.7.9-dev", previous.as_dict()["display_version"])
+        self.assertIn("1.7.9-dev", previous.as_dict()["window_title"])
+
+    def test_release_candidate_and_development_identity_share_one_base_version(self):
+        candidate = BuildVersion(
+            commit="0123456789abcdef0123456789abcdef01234567",
+            channel="release-candidate", candidate=1,
+        )
+        development = BuildVersion(
+            commit="0123456789abcdef0123456789abcdef01234567", channel="development",
+        )
+
+        self.assertEqual("1.8.0", candidate.as_dict()["version"])
+        self.assertEqual("1.8.0-rc.1", candidate.as_dict()["display_version"])
+        self.assertEqual("release-candidate", candidate.as_dict()["release_channel"])
+        self.assertFalse(candidate.as_dict()["development"])
+        self.assertEqual(1, candidate.as_dict()["release_candidate"])
+        self.assertNotEqual(
+            development.as_dict()["display_version"], candidate.as_dict()["display_version"])

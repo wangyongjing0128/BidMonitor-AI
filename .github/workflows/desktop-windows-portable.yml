@@ -14,6 +14,7 @@ on:
       - issue/11-ai-review-states
       - issue/12-channel-evidence
       - issue/13-tray-lifecycle
+      - issue/14-per-user-installer
   pull_request: {}
   workflow_dispatch:
     inputs:

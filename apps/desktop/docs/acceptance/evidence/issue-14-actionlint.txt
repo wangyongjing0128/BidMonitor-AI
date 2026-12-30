@@ -1,0 +1,100 @@
+2026-12-29
+Command: /tmp/opencode/actionlint-1.7.7 .github/workflows/*.yml
+Scope: desktop-windows-installer.yml, desktop-windows-portable.yml, desktop-windows-ui.yml, workbench.yml
+Exit status: 0
+Diagnostics: none
+Boundary: static workflow validation only; no Windows run was performed locally.
+
+2026-12-30 follow-up after runs 52648500521 / 52648500471 / 52648500441:
+Command: /tmp/opencode/actionlint-1.7.7 .github/workflows/*.yml
+Exit status: 0
+Diagnostics: none
+Additional local result: 202 desktop tests, OK, 14.762s.
+Boundary: no PowerShell, real ISCC or native installer was run locally; cloud failures remain open until rerun on the new HEAD.
+
+2026-12-30 ISCC help-content probe fix after runs 52651703583 / 52651703589 / 52651703656 / 52651703601:
+Command: /tmp/opencode/actionlint-1.7.7 .github/workflows/*.yml
+Exit status: 0
+Diagnostics: none
+Related tests: 8 tests, OK, 1.014s (workflow, public installer package commands, non-Windows black-box guard).
+Privacy: ISCC raw help output is omitted; only exit code, content-validation boolean and selected file version are recorded.
+Boundary: real compilation and native black-box acceptance remain mandatory and were not run locally.
+
+2026-12-30 third-round fix after installer run 52653460869 (cloud dc3b4d1):
+Program Files Inno 6 ISCC now precedes Chocolatey PATH shim.
+Native help probe explicitly sets PSNativeCommandUseErrorActionPreference=false and restores it in finally.
+Command: /tmp/opencode/actionlint-1.7.7 .github/workflows/*.yml
+Exit status: 0
+Diagnostics: none
+Tests: 4 workflow tests OK (0.041s); 9 related tests OK (1.389s).
+Boundary: real compilation and native black-box acceptance remain mandatory and were not run locally.
+
+2026-12-30 fourth-round fix after installer run 52654696817 (cloud 85b9217):
+Removed ISCC /? and every help-output/exit-code/content/pwsh-preference probe entirely.
+Retained standard-path priority, actual file existence, FileVersion metadata and fixed fallback only when absent.
+Command: /tmp/opencode/actionlint-1.7.7 .github/workflows/*.yml
+Exit status: 0
+Diagnostics: none
+Tests: 9 related tests OK (1.086s), including 4 workflow tests.
+Gate: actual ISCC compilation proves compiler usability; native black-box acceptance remains mandatory.
+
+2026-12-30 native uninstall/reinstall orchestration fix after run 52655718676 (cloud e302f87):
+Installer SHA-256: fd43603b45fc87e12d8f959e5add0ee846a15e8d7fe8798dcee17da69e45639f
+Real native passes: fresh/data/upgrade/failed-recovery/default-retain.
+Real failure: wrong-delete-confirmation Popen WinError 2; 04 log created unins001.exe while stale unins000.exe was reused.
+Fix: settle HKCU/files after uninstall, then resolve and stabilize the newly registered uninsNNN.exe before reuse.
+Tests: 207 desktop tests OK (15.436s); actionlint all workflows exit 0, no diagnostics.
+Remaining boundaries: cross-version upgrade and standard-user token not tested.
+
+2026-12-30 silent wrong-confirmation and timeout-cleanup fix after run 52658019820 (evidence e2757a5):
+Installer SHA-256: 82fa3f8dc897ef7a1c2f505fc74a7528648bb4357f5bb9b3d57b035888320080
+Real passes: fresh/data/upgrade/recovery/default-retain/reinstall and stable registered unins000.
+Real failure: wrong phrase timeout; parent exit 1 but unins000.dat remained locked and cleanup hit WinError 32.
+Product fix: no custom MsgBox for silent wrong confirmation; immediate non-zero InitializeUninstall=False.
+Cleanup fix: taskkill parent/child tree plus bounded exclusive-reopen checks before any later scenario.
+Tests: 209 desktop tests OK (15.080s); actionlint all workflows exit 0, no diagnostics.
+Remaining boundaries: new native rerun, cross-version upgrade and standard-user token not tested.
+
+2026-12-30 full native acceptance expansion after successful run 52661139415:
+Existing native evidence: 17 real processes, all existing scenarios passed.
+Installer SHA-256: 0e8022f4e36df76a3a9abd5915a7c28e296429bcffd08770e53bd4086e97ab57
+Added controlled real 1.7.9-dev installer to current-version upgrade and disposable standard-user native execution.
+Full acceptance now requires both new scenarios plus every existing scenario; blocked policy is recorded and fails.
+Tests: 216 desktop tests OK (17.602s); actionlint all workflows exit 0, no diagnostics; compileall/diff checks passed.
+Boundary: new standard-user and cross-version native scenarios have not run locally or on the new HEAD.
+
+2026-12-30 standard-user staged diagnosis and cleanup fix after run 52664374157:
+Cross-version 1.7.9-dev -> 1.8.0-dev actually passed with backup/history/cleanup.
+Standard user failed: created/deleted=true, owned_data_removed=false, child exit 1, CimException.
+Fix: unique ProgramData directory with only SYSTEM/Administrators/disposable-user ACL; no D:\a grants.
+Added non-secret stage codes and sanitized error types; raw errors/environment/password omitted.
+Profile cleanup uses one CIM enumeration only plus scoped path verification, not repeated post-delete CIM queries.
+Tests: 217 desktop tests OK (15.414s); actionlint all workflows exit 0, no diagnostics.
+Boundary: standard-user native fix has not run on the new HEAD; full acceptance remains not passed.
+
+2026-12-30 standard-user native launch fix after run 52666250744:
+Owned data cleanup actually succeeded; native_install child exit 1 and no standard-user-install.log.
+Installer SHA-256: d0e032af25a3dd66585e39b02def2e4a344635a1bf5f4e25d971de49f29b4b8c
+Replaced call-operator installer launch with Start-Process -Wait -PassThru in the disposable-user child.
+Evidence now includes actual installer_exit_code and sanitized launch_error_type; install_log_verify requires a non-empty owned log.
+Safety parameters and isolated DIR/LOG are unchanged; passwords/private environment remain omitted.
+Tests: 218 desktop tests OK (15.353s); actionlint all workflows exit 0, no diagnostics.
+Boundary: new launch method has not run on the new HEAD; blocked/failed cannot pass.
+
+2026-12-30 standard-user data-path decoding fix after run 52668002252:
+Native installer exit 0 and install log generated; install log shows User privileges: None and HKCU.
+Failure moved to data_paths; user/owned-data cleanup succeeded.
+Installer SHA-256: a0fdc6ddab0bb24dede5153233e4460eae2dedcc2b09f1d02d4284e37b4dd73a
+Child now records pathsExit, expected/actual test paths and isolated-only output; UTF-8 decoding is explicit.
+Path acceptance uses one parsed data-home line and normalized OrdinalIgnoreCase equality, never Contains.
+Tests: 219 desktop tests OK (18.290s); actionlint all workflows exit 0, no diagnostics.
+Boundary: revised path readback has not run on the new HEAD; full acceptance remains not passed.
+
+2026-12-30 final native run and integration merge:
+Native run 52669796081 (cloud 1663fe930e38525991f97ee7e3d31b7a8fe71c78): full_issue_14_acceptance=passed, 26 real processes.
+Installer SHA-256: 71c4df4773870c24e12e1047fbf69af8001f8e0a8cc0f8b573bbfa7145c6e8e0 (locally recomputed from project artifact and matched).
+Merged integration 6dd9add with #11/#12 while retaining installer Module/GUI/CLI/notifier/workflow behavior.
+Desktop tests after merge: 271 tests OK (21.022s), using project-local isolated environment.
+Actionlint: official 1.7.7 archive checksum verified from release checksums; all workflows exit 0, no diagnostics.
+All current temporary files/tools/logs are under project .artifacts/issue14-local; no external temporary directory used.
+Boundary: the merged HEAD has not run cloud workflows; the final native pass belongs to 1663fe9.

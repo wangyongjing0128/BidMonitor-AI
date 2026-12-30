@@ -1,6 +1,7 @@
 """仅由用户主动触发的发布方 Fork Releases Adapter。"""
 import http.client
 import json
+import os
 import urllib.error
 import urllib.request
 import webbrowser
@@ -76,6 +77,54 @@ class GitHubReleasesAdapter:
         if not isinstance(payload, dict):
             raise InvalidReleaseResponse("Release 响应不是对象")
         return payload
+
+
+    def download_installer(self, url, destination, expected_size):
+        """Download only an already validated Release asset into an application staging file."""
+        try:
+            parsed = urlsplit(url)
+        except (TypeError, ValueError):
+            raise InvalidReleaseResponse("安装器下载地址无效") from None
+        if (parsed.scheme != "https" or parsed.netloc != "github.com"
+                or not unquote(parsed.path).startswith(f"/{REPOSITORY}/releases/download/")
+                or parsed.query or parsed.fragment):
+            raise InvalidReleaseResponse("拒绝下载非发布方 Fork Releases 的安装器")
+        request = urllib.request.Request(
+            url,
+            headers={
+                "Accept": "application/octet-stream",
+                "User-Agent": "BidMonitorDesktop-Installer-Download",
+                "X-GitHub-Api-Version": "2022-11-28",
+            },
+        )
+        total = 0
+        try:
+            with self._transport(request, timeout=self._timeout) as response:
+                with open(destination, "wb") as output:
+                    while True:
+                        block = response.read(1024 * 1024)
+                        if not block:
+                            break
+                        if not isinstance(block, bytes):
+                            raise InvalidReleaseResponse("安装器下载响应不是字节内容")
+                        total += len(block)
+                        if total > expected_size:
+                            raise InvalidReleaseResponse("安装器下载超过 Release 登记大小")
+                        output.write(block)
+        except UpdateError:
+            raise
+        except urllib.error.HTTPError as error:
+            raise UpdateNetworkError(
+                f"安装器下载返回 HTTP {error.code}：{error.reason}") from error
+        except (OSError, ValueError, http.client.HTTPException) as error:
+            raise UpdateNetworkError(f"安装器下载失败：{error}") from error
+        if total != expected_size:
+            raise InvalidReleaseResponse("安装器下载大小与 Release 登记不一致")
+
+    def launch_installer(self, installer):
+        """Shell-open only the verified path; no process handle, silent or elevation arguments."""
+        os.startfile(str(installer))
+        return True
 
     def open_release(self, url):
         if not isinstance(url, str) or not url.startswith(RELEASE_PAGE_PREFIX):

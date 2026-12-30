@@ -5,10 +5,12 @@ import subprocess
 import sys
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Optional
 
 
 VERSION = "1.8.0"
-RELEASE_CHANNEL = "development"
+RELEASE_CHANNEL = "development"  # development、release-candidate 或 stable
+RELEASE_CANDIDATE = 1
 PRODUCT_TITLE = "招标信息监控系统"
 
 _VERSION_PATTERN = re.compile(
@@ -64,7 +66,10 @@ class BuildVersion:
     """一次源码或冻结构建的版本身份；提交只读发现，不访问网络。"""
 
     commit: str = ""
-    development: bool = RELEASE_CHANNEL == "development"
+    development: Optional[bool] = None
+    channel: Optional[str] = None
+    candidate: Optional[int] = None
+    base_version: Optional[str] = None
 
     def __post_init__(self):
         if not isinstance(self.commit, str):
@@ -74,22 +79,60 @@ class BuildVersion:
             raise ValueError("构建提交必须是完整的 40 位 Git SHA")
         object.__setattr__(self, "commit", self_commit)
 
+        channel = self.channel
+        if channel is None:
+            if self.development is None:
+                channel = RELEASE_CHANNEL
+            else:
+                if not isinstance(self.development, bool):
+                    raise ValueError("development 必须是布尔值")
+                channel = "development" if self.development else "stable"
+        if channel not in ("development", "release-candidate", "stable"):
+            raise ValueError("发布通道仅支持 development、release-candidate 或 stable")
+        expected_development = channel == "development"
+        if self.development is not None and self.development != expected_development:
+            raise ValueError("development 与发布通道不一致")
+        candidate = self.candidate
+        if channel == "release-candidate":
+            candidate = RELEASE_CANDIDATE if candidate is None else candidate
+            if type(candidate) is not int or candidate < 1:
+                raise ValueError("Release Candidate 序号必须是正整数")
+        elif candidate is not None:
+            raise ValueError("只有 Release Candidate 可以设置候选序号")
+        object.__setattr__(self, "development", expected_development)
+        object.__setattr__(self, "channel", channel)
+        object.__setattr__(self, "candidate", candidate)
+        base_version = VERSION if self.base_version is None else self.base_version
+        if not isinstance(base_version, str):
+            raise ValueError("受控构建基础版本必须是数字语义化版本")
+        normalized, _core, prerelease = _version_parts(base_version)
+        if prerelease is not None or normalized != base_version:
+            raise ValueError("基础版本只允许 x.y.z；开发/RC 通道由 RELEASE_CHANNEL 单独派生")
+        object.__setattr__(self, "base_version", normalized)
+
     @property
     def display_version(self):
-        return VERSION + ("-dev" if self.development else "")
+        if self.channel == "development":
+            return self.base_version + "-dev"
+        if self.channel == "release-candidate":
+            return f"{self.base_version}-rc.{self.candidate}"
+        return self.base_version
 
     @property
     def release_channel(self):
-        return "development" if self.development else "stable"
+        return self.channel
 
     def as_dict(self):
         window_title = f"{PRODUCT_TITLE} · {self.display_version}"
         if self.development:
             window_title += f" · 开发构建 · {self.commit or '提交未知'}"
+        elif self.channel == "release-candidate":
+            window_title += f" · Release Candidate {self.candidate}"
         return {
-            "version": VERSION,
+            "version": self.base_version,
             "display_version": self.display_version,
             "release_channel": self.release_channel,
+            "release_candidate": self.candidate,
             "development": self.development,
             "commit": self.commit,
             "window_title": window_title,
@@ -105,11 +148,13 @@ class BuildVersion:
                     raise ValueError("BUILD-INFO.json 必须是对象")
                 return cls(
                     commit=metadata.get("commit", ""),
-                    development=metadata.get("release_channel") == "development",
+                    channel=metadata.get("release_channel"),
+                    candidate=metadata.get("release_candidate"),
+                    base_version=metadata.get("base_version", VERSION),
                 )
             except (OSError, ValueError, TypeError):
                 # 损坏或缺失的旁置元数据不能伪造提交；包核验会拒绝这种产物。
-                return cls(development=RELEASE_CHANNEL == "development")
+                return cls()
         root = Path(__file__).resolve().parents[3]
         try:
             completed = subprocess.run(

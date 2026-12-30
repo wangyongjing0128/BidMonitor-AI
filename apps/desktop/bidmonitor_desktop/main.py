@@ -2,6 +2,7 @@
 import argparse
 import json
 import logging
+import os
 import sys
 from pathlib import Path
 
@@ -65,10 +66,23 @@ def _parser():
     parser.add_argument("--retry-ai", action="store_true", help="显式执行一轮可停止的待复核重试；不循环到成功")
     parser.add_argument("--migrate-ai-review", action="store_true", help="备份并迁移旧 AI 待复核记录；过去未入库筛除不可恢复")
     parser.add_argument("--data-paths", action="store_true", help="显示实际数据目录、配置、数据库和日志路径")
+    parser.add_argument("--build-info", action="store_true", help="只读输出当前真实运行版本、通道和提交的 JSON")
     parser.add_argument("--migrate-credentials", action="store_true", help="备份无秘密普通配置并迁移旧版明文凭据")
     parser.add_argument("--migrate-notifications", action="store_true", help="备份并迁移旧通知账本；历史成功最多成为已提交")
     parser.add_argument("--export-diagnostics", metavar="JSON", help="导出遮蔽秘密的诊断；不清理历史公告")
     parser.add_argument("--backup", metavar="ZIP", help="创建并验证不含 Windows 凭据的普通配置和数据库备份")
+    parser.add_argument(
+        "--prepare-upgrade", action="store_true",
+        help="安装器替换程序前自动备份并验证数据；旧安装数据同时受控迁移，不删除旧目录",
+    )
+    parser.add_argument(
+        "--target-installed", action="store_true",
+        help="仅与 --prepare-upgrade 合用；便携旧数据在备份后受控迁入安装数据目录",
+    )
+    parser.add_argument(
+        "--upgrade-receipt", metavar="INI",
+        help="仅与 --prepare-upgrade 合用；原子写入安装器核验的确切备份回执",
+    )
     parser.add_argument("--verify-backup", metavar="ZIP", help="独立验证备份清单、SHA-256、普通配置和 SQLite 完整性")
     parser.add_argument("--restore-backup", metavar="ZIP", help="恢复普通配置和数据库；必须同时传入 --yes")
     parser.add_argument(
@@ -119,6 +133,10 @@ def main(argv=None, application=None):
     args = _parser().parse_args(argv)
     app = application
     try:
+        if args.upgrade_receipt is not None and not args.prepare_upgrade:
+            raise ValueError("--upgrade-receipt 只能与 --prepare-upgrade 合用")
+        if args.target_installed and not args.prepare_upgrade:
+            raise ValueError("--target-installed 只能与 --prepare-upgrade 合用")
         ai_actions = [
             args.correct_ai is not None, args.retry_ai, args.migrate_ai_review,
         ]
@@ -132,12 +150,13 @@ def main(argv=None, application=None):
                 args.add_source is not None, args.test_email, args.crawl_once,
                 args.history, args.migrate_credentials, args.migrate_notifications,
                 args.notification_channels, args.tray_dependencies,
+                args.build_info, args.prepare_upgrade,
             )
             if sum(ai_actions) != 1 or any(other_actions):
                 raise ValueError("AI 纠正、待复核重试和三态迁移必须分别单独执行")
         data_protection_actions = [
             args.export_diagnostics is not None,
-            args.backup is not None, args.verify_backup is not None,
+            args.backup is not None, args.prepare_upgrade, args.verify_backup is not None,
             args.restore_backup is not None, args.delete_all_data is not None,
         ]
         if args.notification_channels and any((
@@ -148,14 +167,21 @@ def main(argv=None, application=None):
             raise ValueError("--notification-channels 是只读状态查询，必须单独执行")
         if any(data_protection_actions) and (
                 sum(data_protection_actions) != 1 or any((
-                    args.data_paths, args.add_source, args.test_email, args.crawl_once,
+                    args.data_paths, args.build_info, args.add_source, args.test_email, args.crawl_once,
                     args.history, args.migrate_credentials, args.tray_dependencies,
                 ))):
-            raise ValueError("诊断、备份、验证、恢复和彻底删除必须分别单独执行，不能与其他操作组合")
+            raise ValueError("诊断、备份、升级准备、验证、恢复和彻底删除必须分别单独执行，不能与其他操作组合")
         if args.data_paths and any((
                 args.add_source, args.test_email, args.crawl_once, args.history,
                 args.migrate_credentials, args.tray_dependencies)):
             raise ValueError("--data-paths 是只读诊断，不能与采集、来源、邮件、历史、迁移或托盘诊断同时使用")
+        if args.build_info and any((
+                args.data_paths, args.add_source, args.test_email, args.crawl_once,
+                args.history, args.migrate_credentials, args.tray_dependencies,
+                args.migrate_notifications, args.notification_channels,
+                args.correct_ai is not None, args.retry_ai, args.migrate_ai_review,
+                *data_protection_actions)):
+            raise ValueError("--build-info 是只读版本诊断，不能与任何其他操作组合")
         if args.yes and not (
                 args.test_email or args.migrate_credentials or args.migrate_notifications
                 or args.migrate_ai_review or args.restore_backup):
@@ -171,15 +197,20 @@ def main(argv=None, application=None):
                 args.tray_dependencies)):
             raise ValueError("凭据迁移必须单独执行，不能与采集、来源、邮件、历史或托盘诊断组合")
         if args.tray_dependencies:
-            if any((args.add_source, args.test_email, args.crawl_once, args.history,
+            if any((args.build_info, args.add_source, args.test_email, args.crawl_once, args.history,
                     args.migrate_credentials, *data_protection_actions)):
                 raise ValueError("--tray-dependencies 是只读诊断，不能与其他操作同时使用")
             diagnostics = tray_dependency_diagnostics()
             print(json.dumps(diagnostics, ensure_ascii=False))
             return 0 if diagnostics["importable"] else 3
         if app is None:
+            if args.target_installed:
+                os.environ["BIDMONITOR_DESKTOP_MODE"] = "installed"
             config_file = args.config if args.config is not None else paths.cli_config_path()
             app = DesktopApplication(config_file=config_file)
+        if args.build_info:
+            print(json.dumps(app.version_info(), ensure_ascii=False))
+            return 0
         if args.data_paths:
             _print_data_paths(app)
             return 0
@@ -223,6 +254,11 @@ def main(argv=None, application=None):
             destination = app.export_diagnostics(args.export_diagnostics)
             print(f"诊断已导出并遮蔽秘密：{destination}；未自动清理历史公告。")
             return 0
+        if args.prepare_upgrade:
+            result = app.prepare_upgrade(receipt_file=args.upgrade_receipt)
+            print(json.dumps(result, ensure_ascii=False))
+            return 0
+
         if args.backup is not None:
             result = app.create_backup(args.backup)
             print(f"备份已创建并验证：{result['backup_file']}")

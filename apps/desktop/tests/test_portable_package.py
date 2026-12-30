@@ -1,4 +1,6 @@
+import contextlib
 import hashlib
+import io
 import json
 import os
 import subprocess
@@ -7,6 +9,7 @@ import tempfile
 import unittest
 import zipfile
 from pathlib import Path
+from unittest.mock import patch
 
 
 SCRIPT = Path(__file__).resolve().parents[1] / "packaging" / "portable_package.py"
@@ -152,6 +155,50 @@ class PortablePackageCommandTest(unittest.TestCase):
 
         self.assertNotEqual(0, verified.returncode)
         self.assertIn("排除", verified.stderr)
+
+
+    def test_public_build_command_distinguishes_release_candidate_from_development(self):
+        from apps.desktop.packaging import portable_package
+        from apps.desktop.bidmonitor_desktop import version as version_module
+
+        with patch.object(version_module, "RELEASE_CHANNEL", "release-candidate"), \
+                patch.object(version_module, "RELEASE_CANDIDATE", 2), \
+                contextlib.redirect_stdout(io.StringIO()), \
+                contextlib.redirect_stderr(io.StringIO()):
+            status = portable_package.main([
+                "build", "--onedir", str(self.onedir), "--output-dir", str(self.output),
+                "--commit", COMMIT, "--source-date-epoch", "1767000000",
+            ])
+
+        self.assertEqual(0, status)
+        archive = self.output / (
+            "BidMonitorDesktop-1.8.0-rc.2.0123456789ab-windows-x64.zip"
+        )
+        self.assertTrue(archive.is_file())
+        with zipfile.ZipFile(archive) as package:
+            info = json.loads(package.read("BidMonitorDesktop/BUILD-INFO.json"))
+        self.assertEqual("1.8.0-rc.2", info["version"])
+        self.assertEqual("release-candidate", info["release_channel"])
+        self.assertEqual(2, info["release_candidate"])
+        self.assertNotIn("development", info["milestone"])
+
+
+    def test_public_build_command_accepts_controlled_previous_base_version(self):
+        completed = self.command(
+            "build", "--onedir", self.onedir, "--output-dir", self.output,
+            "--commit", COMMIT, "--source-date-epoch", "1767000000",
+            "--base-version", "1.7.9",
+        )
+
+        self.assertEqual(0, completed.returncode, completed.stderr)
+        archive = self.output / (
+            "BidMonitorDesktop-1.7.9-dev.0123456789ab-windows-x64.zip"
+        )
+        self.assertTrue(archive.is_file())
+        with zipfile.ZipFile(archive) as package:
+            info = json.loads(package.read("BidMonitorDesktop/BUILD-INFO.json"))
+        self.assertEqual("1.7.9", info["base_version"])
+        self.assertEqual("1.7.9-dev", info["version"])
 
 
 if __name__ == "__main__":

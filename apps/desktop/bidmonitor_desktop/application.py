@@ -1,5 +1,6 @@
 """桌面应用 Module：GUI、CLI 与自动化测试共用的业务 Interface。"""
 import copy
+import hashlib
 import json
 import os
 import sqlite3
@@ -9,7 +10,7 @@ from contextlib import closing
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from urllib.parse import urlsplit
+from urllib.parse import unquote, urlsplit
 
 import yaml
 
@@ -34,6 +35,7 @@ from .data_protection import (
 from .history import History
 from .monitor_core import MonitorCore, get_default_sites
 from .notifier.service import NotificationService
+from .process_lock import DesktopOperationLock
 from .notification_channels import (
     EVIDENCE_FILENAME, begin_verification, channel_catalog, consent_required, disabled_result,
     notification_config_changed, read_evidence, record_evidence, validation_error,
@@ -76,7 +78,7 @@ class DesktopApplication:
                  crawler_factory=None, notification_factory=NotificationService, clock=None,
                  browser_adapter=None, build_version=None, update_adapter=None,
                  credential_store=None, autostart_adapter=None, ai_adapter=None,
-                 notification_adapter=None):
+                 operation_lock=None, notification_adapter=None):
         paths.configured_mode()  # 即使显式 home 优先，也不能静默忽略非法模式配置。
         selected = paths.paths_for_home(home) if home is not None else paths.select_data_paths()
         self.home = selected.home
@@ -102,10 +104,12 @@ class DesktopApplication:
         self._build_version = build_version or BuildVersion.current()
         self._update_adapter = update_adapter or GitHubReleasesAdapter()
         self._last_update_result = None
+        self._last_downloaded_installer = None
         self._credential_store = credential_store or WindowsCredentialStore(
             namespace_for_config(self.config_file))
         self._known_secrets = set()
         self._autostart_adapter = autostart_adapter or AutoStart
+        self._operation_lock = operation_lock or DesktopOperationLock()
         self._state_lock = threading.Lock()
         self._stop_event = threading.Event()
         self._running = False
@@ -131,9 +135,54 @@ class DesktopApplication:
             "message": messages[status],
         }
 
+    @staticmethod
+    def _release_installer(release, raw_tag, latest):
+        """Return one unambiguous current-user installer asset with an independent digest."""
+        assets = release.get("assets", [])
+        if not isinstance(assets, list):
+            return None
+        candidates = []
+        for asset in assets:
+            if not isinstance(asset, dict):
+                continue
+            name = asset.get("name")
+            if not isinstance(name, str):
+                continue
+            prefix = "BidMonitorDesktop-Setup-"
+            suffix = "-windows-x64.exe"
+            if not name.startswith(prefix) or not name.endswith(suffix):
+                continue
+            identity = name[len(prefix):-len(suffix)]
+            try:
+                display, commit = identity.rsplit(".", 1)
+                if (len(commit) != 12 or any(c not in "0123456789abcdef" for c in commit)
+                        or normalize_version(display) != latest):
+                    continue
+                digest = asset.get("digest")
+                size = asset.get("size")
+                if (not isinstance(digest, str) or len(digest) != 71
+                        or not digest.startswith("sha256:")
+                        or any(c not in "0123456789abcdef" for c in digest[7:])
+                        or type(size) is not int or not 0 < size <= 512 * 1024 * 1024):
+                    continue
+                url = asset.get("browser_download_url")
+                parsed = urlsplit(url)
+                expected_path = f"/{REPOSITORY}/releases/download/{raw_tag}/{name}"
+                if (parsed.scheme != "https" or parsed.netloc != "github.com"
+                        or parsed.query or parsed.fragment
+                        or unquote(parsed.path) != expected_path):
+                    continue
+            except (TypeError, ValueError):
+                continue
+            candidates.append({
+                "name": name, "url": url, "size": size, "sha256": digest[7:],
+            })
+        return candidates[0] if len(candidates) == 1 else None
+
     def check_for_updates(self):
         """主动查询固定 Fork；构造应用和读取版本不会调用此入口。"""
         self._last_update_result = None
+        self._last_downloaded_installer = None
         try:
             release = self._update_adapter.fetch_latest_release()
         except UpdateNetworkError as error:
@@ -154,9 +203,12 @@ class DesktopApplication:
         except (TypeError, ValueError) as error:
             return self._update_failure("invalid_response", error)
         current = self.version_info()["display_version"]
+        installer = self._release_installer(release, raw_tag, latest)
         result = {
             "current_version": current,
             "latest_version": latest,
+            "installer_available": installer is not None,
+            "installer": installer,
             "release_notes": notes.strip() if notes and notes.strip() else "发布方未提供更新说明。",
             "release_url": release_url,
             "repository": REPOSITORY,
@@ -173,6 +225,70 @@ class DesktopApplication:
                 "message": f"没有发现新版本。\n当前版本：{current}\n发布方最新版本：{latest}",
             })
         return result
+
+    def download_update_installer(self, destination, consent=False, release_url=None):
+        """Download only after consent, then publish a size- and SHA-256-verified installer."""
+        if consent is not True:
+            return {"status": "consent_required", "message": "下载安装器需要用户明确确认。"}
+        checked = self._last_update_result
+        if checked is None or release_url != checked["release_url"]:
+            return {"status": "stale_confirmation", "message": "更新确认已失效，请重新检查更新。"}
+        asset = checked.get("installer")
+        if not asset:
+            return {
+                "status": "installer_unavailable",
+                "message": "该 Release 没有可自动校验的每用户安装器；可打开 Release 页面手动选择。",
+            }
+        directory = Path(destination).expanduser().resolve()
+        directory.mkdir(parents=True, exist_ok=True)
+        destination_file = directory / asset["name"]
+        if destination_file.exists():
+            if (destination_file.is_file()
+                    and hashlib.sha256(destination_file.read_bytes()).hexdigest() == asset["sha256"]):
+                temporary = None
+            else:
+                raise InvalidReleaseResponse("下载目录已有同名但哈希不同的文件；为避免覆盖，已停止")
+        else:
+            descriptor, temporary_name = tempfile.mkstemp(
+                prefix=asset["name"] + ".", suffix=".download", dir=directory)
+            os.close(descriptor)
+            temporary = Path(temporary_name)
+        try:
+            if temporary is not None:
+                self._update_adapter.download_installer(
+                    asset["url"], temporary, asset["size"])
+                if (temporary.stat().st_size != asset["size"]
+                        or hashlib.sha256(temporary.read_bytes()).hexdigest() != asset["sha256"]):
+                    raise InvalidReleaseResponse("安装器 SHA-256 与 Release 资产摘要不匹配；未运行该文件")
+                os.replace(temporary, destination_file)
+                temporary = None
+            actual = hashlib.sha256(destination_file.read_bytes()).hexdigest()
+            if actual != asset["sha256"]:
+                raise InvalidReleaseResponse("安装器发布后 SHA-256 复核失败；未运行该文件")
+            result = {
+                "status": "installer_ready",
+                "installer_file": str(destination_file),
+                "sha256": actual,
+                "release_url": release_url,
+                "latest_version": checked["latest_version"],
+                "message": "安装器已下载并通过 SHA-256 校验；启动安装仍需再次明确确认。",
+            }
+            self._last_downloaded_installer = copy.deepcopy(result)
+            return result
+        finally:
+            if temporary is not None:
+                temporary.unlink(missing_ok=True)
+
+    def run_update_installer(self, installer, consent=False, release_url=None):
+        """Launch only the exact verified download after a separate user confirmation."""
+        downloaded = self._last_downloaded_installer
+        if consent is not True or downloaded is None or release_url != downloaded["release_url"]:
+            return False
+        installer = Path(installer).expanduser().resolve()
+        if (installer != Path(downloaded["installer_file"]) or not installer.is_file()
+                or hashlib.sha256(installer.read_bytes()).hexdigest() != downloaded["sha256"]):
+            return False
+        return bool(self._update_adapter.launch_installer(installer))
 
     def open_update_download(self, consent=False, release_url=None):
         """确认后只打开用户所见的 Release 入口；不下载、不安装或修改数据。"""
@@ -272,15 +388,24 @@ class DesktopApplication:
             json.dumps(safe, ensure_ascii=False, indent=2), encoding="utf-8")
         return destination
 
-    def create_backup(self, destination):
-        """Create and independently verify a local config/SQLite archive without secrets."""
+    def _create_backup(self, destination, allow_missing_credentials=False):
         if not self.config_file.is_file():
             raise BackupError("普通配置文件不存在；为避免发布空配置备份，未创建备份")
-        configuration = self.load_config()
+        credentials_available = True
+        try:
+            configuration = self.load_config()
+        except CredentialStoreError:
+            if not allow_missing_credentials:
+                raise
+            # The archive format never imports references or plaintext secrets. A missing OS
+            # credential therefore cannot block a secret-free upgrade safety backup.
+            configuration = self._load_raw_config()
+            credentials_available = False
         if not isinstance(configuration, dict) or not configuration:
             raise BackupError("普通配置为空或格式无效；为避免发布空配置备份，未创建备份")
-        secrets = [value for _key, value in iter_secret_values(configuration)]
-        return create_backup_archive(
+        secrets = set(self._known_secrets)
+        secrets.update(value for _key, value in iter_secret_values(configuration))
+        verified = create_backup_archive(
             configuration,
             self.database_file,
             destination,
@@ -289,6 +414,137 @@ class DesktopApplication:
             secrets=secrets,
             database_read_only=self._database_read_only,
         )
+        return verified, credentials_available
+
+    def create_backup(self, destination):
+        """Create and independently verify a local config/SQLite archive without secrets."""
+        verified, _credentials_available = self._create_backup(destination)
+        return verified
+
+    def operation_guard(self):
+        """Serialize the real GUI and installer preparation across processes on Windows."""
+        return self._operation_lock.guard()
+
+    @staticmethod
+    def _atomic_write_text(destination, content):
+        destination = Path(destination).expanduser().resolve()
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        descriptor, temporary_name = tempfile.mkstemp(
+            prefix=destination.name + ".", suffix=".tmp", dir=destination.parent)
+        temporary = Path(temporary_name)
+        try:
+            with os.fdopen(descriptor, "w", encoding="utf-8", newline="") as stream:
+                stream.write(content)
+                stream.flush()
+                os.fsync(stream.fileno())
+            os.replace(temporary, destination)
+            temporary = None
+        finally:
+            if temporary is not None:
+                temporary.unlink(missing_ok=True)
+
+    def prepare_upgrade(self, receipt_file=None):
+        """在旧程序仍完整时自动备份；需要时把旧数据受控迁入安装数据目录。"""
+        with self.operation_guard():
+            result = self._prepare_upgrade_while_locked()
+            if receipt_file is not None:
+                backup_file = result.get("backup_file") or ""
+                if any(character in backup_file for character in "\r\n"):
+                    raise BackupError("升级回执不能包含换行路径")
+                self._atomic_write_text(receipt_file, (
+                    "[upgrade]\n"
+                    f"status={result['status']}\n"
+                    f"verified={1 if result.get('verified') else 0}\n"
+                    f"migration={result['migration']}\n"
+                    f"backup_file={backup_file}\n"
+                ))
+            return result
+
+    def _prepare_upgrade_while_locked(self):
+        with self._state_lock:
+            if self._running or self._monitoring or self._single_pending is not None:
+                raise RuntimeError("请先停止采集或监控，再准备升级")
+        if not self.config_file.is_file() and not self.database_file.is_file():
+            return {
+                "status": "not_required", "verified": False,
+                "migration": "not_required", "backup_file": None,
+                "message": "没有发现需要备份的普通配置和数据库。",
+            }
+        if self._path_selection == "conflict":
+            raise BackupError(self._path_message)
+
+        directory = self.home / "backups" / "upgrades"
+        directory.mkdir(parents=True, exist_ok=True)
+        stamp = "".join(character if character.isalnum() else "-" for character in self._clock())
+        for index in range(1000):
+            destination = directory / f"upgrade-{stamp}-{os.getpid()}-{index}.zip"
+            if not destination.exists():
+                break
+        else:
+            raise BackupError("无法分配唯一的升级备份文件名；程序和数据未改动")
+        verified, credentials_available = self._create_backup(
+            destination, allow_missing_credentials=True)
+        migration = "not_required"
+        restart_required = False
+        reauthorization_required = False
+        message = "升级前普通配置和数据库备份已创建并验证。"
+        if self._migration_required:
+            target_config = self.home / paths.config_relative_path(
+                "yaml" if self._yaml_config else "json")
+            restore_backup_archive(
+                destination,
+                config_file=target_config,
+                database_file=self.home / "data" / "bids.db",
+                data_home=self.home,
+                yaml_config=self._yaml_config,
+                secrets=self._known_secrets,
+            )
+            receipt = self.home / "legacy-migration.json"
+            target_database = self.home / "data" / "bids.db"
+            try:
+                self._atomic_write_text(receipt, json.dumps({
+                    "format": "bidmonitor-desktop-legacy-migration",
+                    "format_version": 1,
+                    "legacy_home": str(self._legacy_home.resolve()),
+                    "config_file": str(target_config.resolve()),
+                    "database_file": str(target_database.resolve()),
+                    "backup_file": str(destination.resolve()),
+                    "backup_sha256": hashlib.sha256(destination.read_bytes()).hexdigest(),
+                    "contains_credentials": False,
+                }, ensure_ascii=False, indent=2) + "\n")
+            except Exception as error:
+                rollback_errors = []
+                for created in (target_config, target_database):
+                    try:
+                        created.unlink(missing_ok=True)
+                    except OSError:
+                        rollback_errors.append(str(created))
+                for suffix in ("-wal", "-shm"):
+                    target_database.with_name(target_database.name + suffix).unlink(missing_ok=True)
+                if rollback_errors:
+                    raise BackupRecoveryError(
+                        f"迁移回执发布失败且目标撤回不完整：{rollback_errors}；"
+                        f"旧目录和已验证备份仍保留在 {self._legacy_home}、{destination}") from None
+                raise BackupError(
+                    f"迁移回执发布失败（{type(error).__name__}）；本次目标配置和数据库已撤回，"
+                    f"旧目录未改动，已验证备份保留在 {destination}") from None
+            migration = "migrated"
+            restart_required = True
+            reauthorization_required = True
+            message += "旧数据已受控迁入安装数据目录并通过校验；旧目录保持只读且未删除。"
+        return {
+            "status": "backed_up",
+            "verified": True,
+            "migration": migration,
+            "restart_required": restart_required,
+            "reauthorization_required": reauthorization_required,
+            "backup_file": verified["backup_file"],
+            "notice_count": verified["database"]["notice_count"],
+            "contains_credentials": False,
+            "credentials_available": credentials_available,
+            "message": message + ("" if credentials_available else
+                "当前部分 Windows 凭据不可读；备份未包含秘密，请在恢复后重新授权。"),
+        }
 
     def _refresh_secrets_for_backup_validation(self):
         """Load known values for free-text scans; malformed old config must not block recovery."""

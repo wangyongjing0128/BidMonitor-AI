@@ -1,0 +1,12 @@
+{
+  "schema_version": 1,
+  "status": "failed",
+  "username": "bmci41d1bad16a0d",
+  "password_recorded": false,
+  "user_created": true,
+  "user_deleted": true,
+  "owned_data_removed": false,
+  "error_type": "System.Management.Automation.RuntimeException",
+  "error": "Standard-user child exited 1",
+  "cleanup_error": "Microsoft.Management.Infrastructure.CimException"
+}
