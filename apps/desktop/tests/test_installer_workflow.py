@@ -160,5 +160,22 @@ class InstallerWorkflowTest(unittest.TestCase):
         self.assertNotIn("$state.error = $message", script)
 
 
+    def test_standard_user_native_install_uses_real_process_exit_and_launch_error_evidence(self):
+        script = (ROOT / "apps/desktop/packaging/standard_user_acceptance.ps1").read_text(encoding="utf-8")
+        child = script.split("@'", 1)[1].split("'@", 1)[0]
+
+        self.assertIn("Start-Process -FilePath $Installer", child)
+        self.assertIn("-Wait -PassThru", child)
+        self.assertIn("$installerProcess.ExitCode", child)
+        self.assertIn("installer_exit_code", child)
+        self.assertIn("launch_error_type", child)
+        self.assertIn("install_log_verify", child)
+        self.assertNotIn("& $Installer /VERYSILENT", child)
+        self.assertIn('"/VERYSILENT"', child)
+        self.assertIn('"/SUPPRESSMSGBOXES"', child)
+        self.assertIn('"/NORESTART"', child)
+        self.assertIn('"/SP-"', child)
+
+
 if __name__ == "__main__":
     unittest.main()

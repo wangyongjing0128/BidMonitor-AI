@@ -71,3 +71,12 @@ Added non-secret stage codes and sanitized error types; raw errors/environment/p
 Profile cleanup uses one CIM enumeration only plus scoped path verification, not repeated post-delete CIM queries.
 Tests: 217 desktop tests OK (15.414s); actionlint all workflows exit 0, no diagnostics.
 Boundary: standard-user native fix has not run on the new HEAD; full acceptance remains not passed.
+
+2026-12-30 standard-user native launch fix after run 52666250744:
+Owned data cleanup actually succeeded; native_install child exit 1 and no standard-user-install.log.
+Installer SHA-256: d0e032af25a3dd66585e39b02def2e4a344635a1bf5f4e25d971de49f29b4b8c
+Replaced call-operator installer launch with Start-Process -Wait -PassThru in the disposable-user child.
+Evidence now includes actual installer_exit_code and sanitized launch_error_type; install_log_verify requires a non-empty owned log.
+Safety parameters and isolated DIR/LOG are unchanged; passwords/private environment remain omitted.
+Tests: 218 desktop tests OK (15.353s); actionlint all workflows exit 0, no diagnostics.
+Boundary: new launch method has not run on the new HEAD; blocked/failed cannot pass.

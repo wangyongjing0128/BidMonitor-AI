@@ -2,7 +2,7 @@
 
 验证日期：2026-12-29；2026-12-30 追加首次云端失败及修复。分支 `issue/14-per-user-installer`，基线 `aa224b6cd152e44923dad539a034204d0883ae83`（已集成 #2–#9/#13）。本子分支只提交本地实现，并按主代理明确要求合并 integration 修复；不推送、不关闭 Issue，也不创建正式 Release。
 
-**当前结论：run 52664374157 已真实通过 1.7.9-dev → 1.8.0-dev 跨版本升级、备份、历史和清理；标准用户仍失败，用户已创建/删除但子进程 exit 1、拥有数据未清理且发生 CimException。当前 HEAD 修复隔离 ACL、阶段诊断和 profile 清理，但尚未云端复验，完整验收仍不是 `passed`。**
+**当前结论：跨版本升级已真实通过。最新 run 52666250744 的标准用户隔离清理已成功（owned_data_removed=true、无 cleanup_errors），但 native_install exit 1 且没有 install.log；当前 HEAD 改为 Start-Process 真实进程启动并记录实际退出码/启动异常和日志核验，尚未云端复验，完整验收仍不是 `passed`。**
 
 ## 2026-12-30 首次云端失败与修复
 
@@ -145,6 +145,25 @@ Run [52664374157](https://github.com/wangyongjing0128/BidMonitor-AI/actions/runs
 - `owned_data_removed` 仅由真实目录消失计算；任何实际清理错误、`blocked/failed`、非管理员 token、HKCU/路径/版本不匹配都阻止通过。
 
 本轮桌面全套 **217 tests，OK（15.414s）**；actionlint 1.7.7 全部 workflow 无诊断。新的标准用户场景尚未在新 HEAD 运行，因此不能宣称标准用户或整票已通过。跨版本场景的真实通过结论则来自上述 run，不受本地测试替代。
+
+## 2026-12-30 标准用户真实安装器启动方式修复
+
+Run [52666250744](https://github.com/wangyongjing0128/BidMonitor-AI/actions/runs/52666250744) 的证据提交为 `077ad02840152d7f1f7319f4f6dd99878ff37262`，当前安装器 SHA-256 为 **`d0e032af25a3dd66585e39b02def2e4a344635a1bf5f4e25d971de49f29b4b8c`**。跨版本升级继续通过。原始证据保存为 `evidence/issue-14-native-52666250744.json` 和 `evidence/issue-14-standard-user-52666250744.json`。
+
+本轮隔离/profile 清理已实际成功：`owned_data_removed=true`、`cleanup_errors=[]`，仅保留一个已记录类型的 profile provider warning。标准用户子进程仍在 `native_install` 以 exit 1 失败，artifact 没有 `standard-user-install.log`，旧 `& $Installer` 编排只留下 RuntimeException，没有实际 installerExit 或进程启动异常类型。
+
+修复后子进程使用 `Start-Process -FilePath $Installer -WorkingDirectory <用户拥有根> -ArgumentList <安全参数> -Wait -PassThru`，直接取得真实进程对象与 `$installerProcess.ExitCode`。保留 `/VERYSILENT`、`/SUPPRESSMSGBOXES`、`/NORESTART`、`/SP-` 以及隔离 `/DIR` 和 `/LOG`，不改变产品安装范围。
+
+`child-error.json` 及父证据现在分别记录：
+
+- 实际 `installer_exit_code`（进程启动后）；
+- 启动失败的 sanitized `launch_error_type`（例如 Win32 错误类型）；
+- `native_install` 或独立 `install_log_verify` 阶段；
+- 原始错误文本、密码和私人环境继续省略。
+
+安装日志明确指向用户可写根的 `install.log`；进程返回 0 但日志不存在或为空仍会失败。若临时用户执行策略不允许 Start-Process，启动异常类型和阶段将如实形成 `blocked/failed`，不会变成通过。目标是下一次原生运行实际完成安装及 HKCU/路径读回，而不是只改善错误报告。
+
+本轮桌面全套 **218 tests，OK（15.353s）**，actionlint 1.7.7 全部 workflow 无诊断。新的启动方式尚未在新 HEAD 原生运行，标准用户与整票仍待验证。
 
 ## 验收项逐项证据
 

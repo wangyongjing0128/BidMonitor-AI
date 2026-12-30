@@ -66,6 +66,8 @@ param([string]$Installer, [string]$Program, [string]$Root)
 $ErrorActionPreference = "Stop"
 $PSNativeCommandUseErrorActionPreference = $false
 $stage = "start"
+$installerExit = $null
+$launchErrorType = $null
 try {
     $stage = "profile_resolve"
     $profile = [Environment]::GetFolderPath([Environment+SpecialFolder]::UserProfile)
@@ -97,9 +99,24 @@ try {
     Remove-Item -LiteralPath $programProbe -Force
 
     $stage = "native_install"
-    & $Installer /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /SP- "/DIR=$Program" "/LOG=$Root\install.log"
-    $installerExit = $LASTEXITCODE
+    $installLog = Join-Path $Root "install.log"
+    $installerArguments = @(
+        "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/SP-",
+        "`"/DIR=$Program`"", "`"/LOG=$installLog`""
+    )
+    try {
+        $installerProcess = Start-Process -FilePath $Installer -WorkingDirectory $Root `
+            -ArgumentList $installerArguments -Wait -PassThru
+        $installerExit = $installerProcess.ExitCode
+    } catch {
+        $launchErrorType = $_.Exception.GetType().FullName
+        throw
+    }
     if ($installerExit -ne 0) { throw "Native installer failed" }
+
+    $stage = "install_log_verify"
+    if (-not (Test-Path -LiteralPath $installLog -PathType Leaf)) { throw "Install log missing" }
+    if ((Get-Item -LiteralPath $installLog).Length -le 0) { throw "Install log empty" }
 
     $stage = "install_stability"
     $exe = Join-Path $Program "BidMonitorDesktop.exe"
@@ -159,6 +176,8 @@ try {
     [ordered]@{
         failure_stage = $stage
         child_error_type = $_.Exception.GetType().FullName
+        installer_exit_code = $installerExit
+        launch_error_type = $launchErrorType
         error = "omitted"
     } | ConvertTo-Json | Set-Content -LiteralPath "$Root\child-error.json" -Encoding utf8
     exit 1
@@ -183,6 +202,8 @@ try {
         $childFailure = Get-Content -LiteralPath $childError -Raw | ConvertFrom-Json
         $state.failure_stage = $childFailure.failure_stage
         $state.child_error_type = $childFailure.child_error_type
+        $state.installer_exit_code = $childFailure.installer_exit_code
+        $state.launch_error_type = $childFailure.launch_error_type
     }
     if ($process.ExitCode -ne 0) { throw "Native child failed" }
 
