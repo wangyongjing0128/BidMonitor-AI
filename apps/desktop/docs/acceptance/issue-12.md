@@ -84,3 +84,27 @@
 - 渠道证据时间和 `release_state=verified` 不被 AI 状态转换篡改；重复纠正和空待复核重试不增加 AI 或通知请求。
 
 合并冲突消除后的双方既有套件首先为 **233 tests，OK**；加入上述联合回归后的最终结果为 **234 tests，OK（17.668s）**，日志为 `merge-11-final-desktop.log`。actionlint 1.7.7 对全部 workflow 无诊断，桌面源码/测试 `compileall` 与 `git diff --check` 通过。合并未调用真实 AI 或通知渠道，也未推送或触发新 HEAD 的 GitHub Actions；本合并不重复发起整批独立审查。
+
+## 云端 d3e83c 反馈与线程测试可靠性修复
+
+真实云端提交为 `d3e83c69ffcd34e5d40d25ac1c3f2b22be23490c`。它与此前本地合并提交 `d5100f4` 的文件树完全相同（tree `7df56a479201c61acc3e3417e513fd76ede7fe54`），修复前已把本地分支锚定到实际云端历史，未制造重复功能合并。
+
+| Workflow | Run | 真实结果 |
+| --- | --- | --- |
+| Desktop Windows portable | [52665398642](https://github.com/wangyongjing0128/BidMonitor-AI/actions/runs/52665398642) | `success` |
+| Workbench delivery checks | [52665398824](https://github.com/wangyongjing0128/BidMonitor-AI/actions/runs/52665398824) | `success` |
+| Desktop Windows UI smoke | [52665398704](https://github.com/wangyongjing0128/BidMonitor-AI/actions/runs/52665398704) | 100% job `162983633793` 为 `success`；150% job `162983634155` 为 `failure` |
+
+150% job 的确定性桌面步骤实际为 **234 tests，7 failures、7 errors、6 skipped，73.368s**。失败集中于 `test_lifecycle` 的 1 秒 `crawler.started.wait(1)`、`first_result.wait(1)` 和 `finished.wait(1)`；超时后测试线程仍活动，tearDown 随即清理临时目录，在 Windows 产生七个 `bids.db` WinError32。真实失败日志保存在 `/tmp/opencode/issue-12/cloud-52665398704/failed.log`。该 job 后续真实 DPI、GUI、托盘步骤均因测试失败而跳过，不能写成已执行或通过。100% 成功也不能替代 150% 结果。
+
+本地反馈环 `lifecycle_delay_repro.py` 把真实生命周期用例的 crawler 启动延迟 1.25 秒：修复前在 1.013 秒精确出现等待断言失败，失败后仍有一个线程存活，随后访问已清理数据库；见 `lifecycle-delay-red.log`。修复后为 1.299 秒通过且 `alive_after_test=0`，见 `lifecycle-delay-green.log`。这支持根因为测试超时与清理所有权，而不是通过修改生产 stop 或 SQLite 行为来掩盖。
+
+修复仅涉及测试：
+
+- `test_lifecycle.py` 的所有启动、完成事件等待及 worker join 改为明确有界的 **10 秒**；新增 1.25 秒延迟启动回归，不跳过任何用例，也不降低 stopped/idle/账本等原断言。
+- 每个通过 `application()` 创建的 Module 都登记到 `self.applications`，包括原先直接构造的损坏配置场景；手工 `run_once` worker 登记到 `self.workers`。tearDown 先对所有应用执行 `stop()` / `close()`，再 join 手工 worker、应用 monitor 线程和专用单轮线程，确认无存活线程后才清理临时 SQLite。清理异常不会在循环中吞掉；若线程越界仍存活，会明确失败并保留现场，而不是继续删除数据库制造 WinError32。
+- `test_application.py` 的手工 worker 纳入同一失败路径清理，等待/join 改为 10 秒；`test_backup_restore.py` 已有 finally 停止语义不变，2 秒事件等待与 6 秒 join 提高到有界 10 秒，防止高负载下的下一处短超时。
+- 定向结果为 **83 tests，OK（4.808s）**。另有故意失败探针验证“断言失败时 tearDown 仍回收线程”，结果为预期一个故意失败、零 tearDown errors、`alive_after_teardown=0`；该探针不计为产品通过或失败。
+- 最终桌面全套为 **235 tests，OK（19.090s）**，日志为 `thread-reliability-final-desktop.log`；actionlint 1.7.7 对全部 workflow 无诊断，`compileall` 和 `git diff --check` 通过。
+
+以上云端结果只属于 `d3e83c`。本次可靠性修复的新提交仍只在本地，**未推送，因而修复后 HEAD 的 GitHub Actions 尚未运行**；不能提前继承 portable、Workbench 或 UI 100% 成功，也不能宣称 150% 已云端恢复。
