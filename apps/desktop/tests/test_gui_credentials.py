@@ -292,14 +292,14 @@ class GuiRunSnapshotTest(unittest.TestCase):
             handler.close()
         self.temporary_directory.cleanup()
 
-    def create_view(self, ai_enabled=True):
+    def create_view(self, ai_enabled=True, contacts=None):
         from apps.desktop.bidmonitor_desktop.gui import MonitorGUI
         from apps.desktop.tests.test_ai_transparency import StaticCrawler
 
         config = {
             "keywords": "无人机", "enabled_sites": [], "use_selenium": False,
             "custom_sites": [{"name": StaticCrawler.name, "url": StaticCrawler.source_url}],
-            "contacts": [], "email_enabled": False, "sms_enabled": False,
+            "contacts": list(contacts or []), "email_enabled": False, "sms_enabled": False,
             "wechat_enabled": False, "voice_enabled": False,
             "ai": {
                 "enable": ai_enabled,
@@ -478,15 +478,23 @@ class GuiRunSnapshotTest(unittest.TestCase):
         self.assertEqual([], self.ai.requests)
 
     def test_ordinary_save_preserves_persisted_ai_even_if_checkbox_is_unchecked(self):
-        view = self.create_view(ai_enabled=True)
-        # Simulate an unrelated save (theme/source/contact) while the checkbox is off
-        # or the AI panel did not load its persisted switch.
+        contact = {"name": "普通保存开关联系人", "enabled": False, "phone": ""}
+        view = self.create_view(ai_enabled=True, contacts=[contact])
+        # Simulate AI panel switch off/unloaded while an unrelated contact toggle saves.
         view.ai_enable_var.set(False)
+        toggles = [
+            widget for widget in self._walk_widgets(view.root)
+            if widget.winfo_class() == "TCheckbutton"
+            and contact["name"] in str(widget.cget("text"))
+        ]
+        self.assertEqual(1, len(toggles))
 
-        with patch("apps.desktop.bidmonitor_desktop.gui.messagebox.showerror"):
-            self.assertTrue(view._save_config())
+        with patch("apps.desktop.bidmonitor_desktop.gui.messagebox.showwarning"), \
+                patch("apps.desktop.bidmonitor_desktop.gui.messagebox.showerror"):
+            toggles[0].invoke()
 
         loaded = self.application.load_config()
+        self.assertTrue(loaded["contacts"][0]["enabled"], "真实普通保存开关未写入")
         self.assertTrue(loaded["ai"]["enable"])
         self.assertEqual("仅保留无人机巡检服务；排除设备采购。", loaded["ai"]["prompt"])
 

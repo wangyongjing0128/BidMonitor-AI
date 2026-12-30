@@ -719,6 +719,126 @@ class InstallerUpgradeTest(unittest.TestCase):
             self.assertEqual(1, upgrading.query_history()[0])
 
 
+    def test_incomplete_migration_withdrawal_does_not_restore_stale_evidence(self):
+        program = self.root / "incomplete-withdrawal-evidence-program"
+        legacy = program / "original_desktop"
+        local_app_data = self.root / "incomplete-withdrawal-evidence-local"
+        program.mkdir()
+        (program / ".bidmonitor-installed").write_text("installed\n", encoding="utf-8")
+        old = self.application(home=legacy)
+        self.populate(old)
+        old.close()
+
+        target_home = (local_app_data / "BidMonitor" / "Desktop").resolve()
+        target_home.mkdir(parents=True)
+        evidence_file = target_home / "notification-channel-evidence.json"
+        evidence_file.write_bytes(b'{"schema_version": 1, "channels": {}}\n')
+
+        environment = {
+            "LOCALAPPDATA": str(local_app_data),
+            "BIDMONITOR_DESKTOP_MODE": "installed",
+        }
+        with patch.dict(os.environ, environment, clear=True), \
+                patch.object(sys, "executable", str(program / "BidMonitorDesktop.exe")), \
+                patch.object(sys, "frozen", True, create=True):
+            upgrading = DesktopApplication(
+                crawler_factory=lambda config: [StaticCrawler()],
+                credential_store=IsolatedCredentialStore(),
+                clock=lambda: "2026-12-29T14:00:00+00:00",
+            )
+            self.applications.append(upgrading)
+            self.assertTrue(upgrading.data_diagnostics()["migration_required"])
+            target_config = target_home / "user_config.json"
+            target_sidecar = target_home / "data" / "bids.db-wal"
+            receipt = target_home / "legacy-migration.json"
+            real_replace = os.replace
+            real_unlink = Path.unlink
+            receipt_publish_failed = False
+
+            def fail_receipt_publish(source, destination):
+                nonlocal receipt_publish_failed
+                if Path(destination).expanduser().resolve() == receipt.resolve():
+                    receipt_publish_failed = True
+                    raise OSError("确定性回执发布失败")
+                return real_replace(source, destination)
+
+            def fail_target_withdrawal(path, *args, **kwargs):
+                if (receipt_publish_failed and Path(path).expanduser().resolve() in (
+                        target_config.resolve(), target_sidecar.resolve())):
+                    raise OSError("确定性目标文件撤回失败")
+                return real_unlink(path, *args, **kwargs)
+
+            with patch(
+                    "apps.desktop.bidmonitor_desktop.application.os.replace",
+                    side_effect=fail_receipt_publish), \
+                    patch.object(Path, "unlink", new=fail_target_withdrawal):
+                with self.assertRaises(BackupRecoveryError):
+                    upgrading.prepare_upgrade()
+
+            # Incomplete withdrawal left target_config on disk; old evidence must not return.
+            self.assertTrue(target_config.is_file())
+            self.assertFalse(evidence_file.exists(), "撤回不完整却放回迁移前渠道证据")
+            self.assertEqual([], list(target_home.glob(".notification-evidence-*.retire")))
+
+    def test_partial_upgrade_archives_reject_tampering_and_extra_members(self):
+        application = self.application()
+        self.populate(application)
+        application.config_file.unlink()
+        db_only = Path(application.prepare_upgrade()["backup_file"])
+
+        application.save_config(self.config())
+        config_only = Path(application.prepare_upgrade()["backup_file"])
+
+        def rewrite_archive(source, mutate):
+            with zipfile.ZipFile(source) as archive:
+                payloads = {name: archive.read(name) for name in archive.namelist()}
+            mutate(payloads)
+            target = self.root / f"tampered-{self._tamper_seq[0]}.zip"
+            self._tamper_seq[0] += 1
+            with zipfile.ZipFile(target, "w") as archive:
+                for name, payload in payloads.items():
+                    archive.writestr(name, payload)
+            return target
+
+        self._tamper_seq = [0]
+
+        def bad_config_hash(payloads):
+            payloads["config.json"] = payloads["config.json"] + b" "
+
+        def extra_member(payloads):
+            payloads["extra.txt"] = b"unexpected"
+
+        def manifest_member_mismatch(payloads):
+            manifest = json.loads(payloads["manifest.json"].decode("utf-8"))
+            manifest["files"]["bids.db"] = manifest["files"]["config.json"]
+            del manifest["files"]["config.json"]
+            payloads["manifest.json"] = json.dumps(manifest).encode("utf-8")
+
+        def corrupted_partial_db(payloads):
+            manifest = json.loads(payloads["manifest.json"].decode("utf-8"))
+            payloads["bids.db"] = b"not-sqlite"
+            manifest["files"]["bids.db"] = {
+                "sha256": hashlib.sha256(payloads["bids.db"]).hexdigest(),
+                "size": len(payloads["bids.db"]),
+            }
+            payloads["manifest.json"] = json.dumps(manifest).encode("utf-8")
+
+        candidates = [
+            rewrite_archive(config_only, bad_config_hash),
+            rewrite_archive(config_only, extra_member),
+            rewrite_archive(config_only, manifest_member_mismatch),
+            rewrite_archive(db_only, corrupted_partial_db),
+        ]
+        before_config = application.config_file.read_bytes()
+        for candidate in candidates:
+            with self.subTest(candidate=candidate.name):
+                with self.assertRaises(Exception):
+                    application.verify_backup(candidate)
+                with self.assertRaises(Exception):
+                    application.restore_backup(candidate, confirmed=True)
+        self.assertEqual(before_config, application.config_file.read_bytes())
+        self.assertEqual(1, application.query_history()[0])
+
     def test_public_build_info_reports_the_real_running_version_without_other_actions(self):
         application = self.application()
         output = io.StringIO()

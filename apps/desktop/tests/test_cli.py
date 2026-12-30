@@ -568,6 +568,44 @@ class DesktopCliContinuousMonitoringTest(unittest.TestCase):
         self.assertEqual("idle", application.lifecycle_status()["state"])
         self.assertEqual(1, crawler.calls, "停止后仍发生了后续采集处理")
 
+    def test_continuous_monitor_in_loop_source_error_exits_two_not_zero(self):
+        class FlakyBrowser:
+            def __init__(self):
+                self.calls = 0
+
+            def detect(self):
+                self.calls += 1
+                if self.calls == 1:
+                    return {"available": True, "message": "初始检测可用"}
+                return {"available": False, "message": "运行前 Chrome 已不可用"}
+
+        crawler = CountingCrawler()
+        application = DesktopApplication(
+            home=self.home,
+            credential_store=IsolatedCredentialStore(),
+            crawler_factory=lambda config: [crawler],
+            browser_adapter=FlakyBrowser(),
+        )
+        self.applications.append(application)
+        application.save_config({
+            "keywords": "无人机",
+            "interval": 60,
+            "enabled_sites": [],
+            "custom_sites": [{"name": crawler.name, "url": crawler.source_url}],
+            "use_selenium": True,
+            "contacts": [],
+            "ai": {"enable": False},
+        })
+
+        errors = io.StringIO()
+        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(errors):
+            status = main([], application=application)
+
+        self.assertEqual(2, status)
+        self.assertEqual(0, crawler.calls)
+        self.assertEqual("idle", application.lifecycle_status()["state"])
+        self.assertIn("Chrome", errors.getvalue())
+
     def test_continuous_monitor_stop_interrupts_active_crawl_via_module(self):
         crawler = BlockingCliCrawler()
         application = self._application(crawler)

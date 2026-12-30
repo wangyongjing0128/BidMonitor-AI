@@ -114,7 +114,7 @@ def _verify_database(payload, secrets=()):
         raise BackupValidationError("数据库不是有效的 SQLite 文件")
     _check_known_secrets("数据库", payload, secrets)
     with tempfile.TemporaryDirectory(prefix="bidmonitor-backup-check-") as directory:
-        candidate = Path(directory) / "bids.db"
+        candidate = Path(directory) / DATABASE_MEMBER
         candidate.write_bytes(payload)
         try:
             connection = sqlite3.connect(
@@ -142,7 +142,7 @@ def _read_valid_backup(backup_file, secrets=()):
             names = [info.filename for info in infos]
             if len(names) != len(set(names)) or not set(names).issubset(BACKUP_MEMBERS):
                 raise BackupValidationError("备份包含未授权成员或重复成员")
-            if "manifest.json" not in names:
+            if MANIFEST_MEMBER not in names:
                 raise BackupValidationError("备份缺少清单文件")
             if any(info.flag_bits & 0x1 for info in infos):
                 raise BackupValidationError("加密备份不受支持，因为无法验证其不含秘密")
@@ -160,22 +160,22 @@ def _read_valid_backup(backup_file, secrets=()):
     for name, payload in payloads.items():
         _check_known_secrets(name, payload, secrets)
     try:
-        manifest = json.loads(payloads["manifest.json"].decode("utf-8"))
+        manifest = json.loads(payloads[MANIFEST_MEMBER].decode("utf-8"))
     except (UnicodeDecodeError, json.JSONDecodeError):
         raise BackupValidationError("备份清单不是有效 UTF-8 JSON") from None
     _validate_manifest(manifest)
-    if set(names) != {"manifest.json"} | set(manifest["files"]):
+    if set(names) != {MANIFEST_MEMBER} | set(manifest["files"]):
         raise BackupValidationError("备份成员与清单登记不一致")
     for name, item in manifest["files"].items():
         payload = payloads[name]
         if len(payload) != item["size"] or _digest(payload) != item["sha256"]:
             raise BackupValidationError(f"备份成员 {name} 的大小或 SHA-256 不匹配")
-    has_config = "config.json" in payloads
-    has_database = "bids.db" in payloads
+    has_config = CONFIG_MEMBER in payloads
+    has_database = DATABASE_MEMBER in payloads
     config = None
     if has_config:
         try:
-            config = json.loads(payloads["config.json"].decode("utf-8"))
+            config = json.loads(payloads[CONFIG_MEMBER].decode("utf-8"))
         except (UnicodeDecodeError, json.JSONDecodeError):
             raise BackupValidationError("普通配置不是有效 UTF-8 JSON") from None
         if not isinstance(config, dict):
@@ -188,14 +188,14 @@ def _read_valid_backup(backup_file, secrets=()):
             raise BackupValidationError("普通配置含秘密、认证 URL 或无法安全验证") from None
     if contains_secret_value(manifest, secrets):
         raise BackupValidationError("备份清单含已知秘密")
-    notice_count = _verify_database(payloads["bids.db"], secrets) if has_database else None
+    notice_count = _verify_database(payloads[DATABASE_MEMBER], secrets) if has_database else None
     return {
         "status": "valid",
         "backup_file": str(backup_file),
         "created_at": manifest["created_at"],
         "application_version": manifest["application_version"],
-        "configuration": {"file": "config.json"} if has_config else None,
-        "database": {"file": "bids.db", "notice_count": notice_count} if has_database else None,
+        "configuration": {"file": CONFIG_MEMBER} if has_config else None,
+        "database": {"file": DATABASE_MEMBER, "notice_count": notice_count} if has_database else None,
         "contains_credentials": False,
         "requires_reauthorization": True,
     }, payloads, config
@@ -277,10 +277,10 @@ def create_backup_archive(config, database_file, destination, *, created_at,
             _check_known_secrets("数据库", database_bytes, secrets)
         files = {}
         if config_bytes is not None:
-            files["config.json"] = {
+            files[CONFIG_MEMBER] = {
                 "sha256": _digest(config_bytes), "size": len(config_bytes)}
         if database_bytes is not None:
-            files["bids.db"] = {
+            files[DATABASE_MEMBER] = {
                 "sha256": _digest(database_bytes), "size": len(database_bytes)}
         manifest = {
             "format": BACKUP_FORMAT,
@@ -294,11 +294,11 @@ def create_backup_archive(config, database_file, destination, *, created_at,
         manifest_bytes = (json.dumps(
             manifest, ensure_ascii=False, indent=2) + "\n").encode("utf-8")
         with zipfile.ZipFile(temporary, "w", compression=zipfile.ZIP_DEFLATED) as archive:
-            archive.writestr("manifest.json", manifest_bytes)
+            archive.writestr(MANIFEST_MEMBER, manifest_bytes)
             if config_bytes is not None:
-                archive.writestr("config.json", config_bytes)
+                archive.writestr(CONFIG_MEMBER, config_bytes)
             if database_bytes is not None:
-                archive.writestr("bids.db", database_bytes)
+                archive.writestr(DATABASE_MEMBER, database_bytes)
         verified = verify_backup_archive(temporary, secrets)
         os.replace(temporary, destination)
         temporary = None
@@ -359,8 +359,8 @@ def restore_backup_archive(backup_file, *, config_file, database_file, data_home
                            yaml_config=False, secrets=()):
     """Validate, protect, stage and restore config/SQLite with verified best-effort rollback."""
     verified, payloads, ordinary = _read_valid_backup(backup_file, secrets)
-    has_config = "config.json" in payloads
-    has_database = "bids.db" in payloads
+    has_config = CONFIG_MEMBER in payloads
+    has_database = DATABASE_MEMBER in payloads
     config_file = Path(config_file).expanduser().resolve()
     database_file = Path(database_file).expanduser().resolve()
     data_home = Path(data_home).expanduser().resolve()
@@ -392,7 +392,7 @@ def restore_backup_archive(backup_file, *, config_file, database_file, data_home
         if has_config:
             staged_config = _stage_bytes(config_file, config_bytes)
         if has_database:
-            staged_database = _stage_bytes(database_file, payloads["bids.db"])
+            staged_database = _stage_bytes(database_file, payloads[DATABASE_MEMBER])
 
         if has_config:
             config_attempted = True

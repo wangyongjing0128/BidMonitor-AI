@@ -114,6 +114,12 @@ class NotificationService:
                         "stopped": True,
                         "request_sent": result.get("sent") is not False,
                     }
+                if result.get("sent") is False:
+                    return {
+                        "status": "failed",
+                        "error": "未发出请求（DNS 解析失败，未创建语音呼叫）",
+                        "request_sent": False,
+                    }
                 return {"status": "failed", "error": "渠道返回失败"}
         return {"status": "failed"}
 

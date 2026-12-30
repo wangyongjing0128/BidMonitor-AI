@@ -380,6 +380,7 @@ def main(argv=None, application=None):
                     print(result["source_error"], file=sys.stderr)
 
             logging.getLogger("main").info("定时监控已启动，按 Ctrl+C 停止")
+            started = False
             try:
                 app.start_monitoring(
                     snapshot,
@@ -388,6 +389,7 @@ def main(argv=None, application=None):
                     interval_minutes=interval_minutes,
                     run_immediately=run_immediately,
                 )
+                started = True
                 # Short timed waits stay interruptible by Ctrl+C on Windows as well.
                 while not finished.wait(0.1):
                     pass
@@ -395,12 +397,16 @@ def main(argv=None, application=None):
                 logging.getLogger("main").info("收到停止信号，正在停止定时监控")
             finally:
                 app.stop()
-                deadline = time.monotonic() + 10
-                while time.monotonic() < deadline and not finished.wait(0.05):
-                    pass
-            if (run_results and run_results[-1].get("error_code") == "MONITOR_RUNTIME_ERROR"
-                    and not run_results[-1].get("stopped")):
-                return 1
+                if started:
+                    deadline = time.monotonic() + 10
+                    while time.monotonic() < deadline and not finished.wait(0.05):
+                        pass
+            if run_results and not run_results[-1].get("stopped"):
+                last_result = run_results[-1]
+                if last_result.get("error_code") == "MONITOR_RUNTIME_ERROR":
+                    return 1
+                if last_result.get("source_error"):
+                    return 2
         return 0
     except (OSError, ValueError, TypeError, RuntimeError) as error:
         print(f"错误：{error}", file=sys.stderr)

@@ -5,6 +5,7 @@ from contextlib import closing, contextmanager
 import tempfile
 import unittest
 
+import socket
 import requests
 import yaml
 from pathlib import Path
@@ -763,6 +764,12 @@ class NotificationLedgerTest(unittest.TestCase):
         ]
         return config
 
+    class _ImmediateEvent(threading.Event):
+        """Event double whose timed waits never sleep in real time."""
+
+        def wait(self, timeout=None):
+            return self.is_set()
+
     def test_stop_interrupts_production_voice_backoff_and_keeps_ledger_truthful(self):
         # Default notification_factory is production NotificationService -> VoiceNotifier.
         # Only external network transport boundaries (stdlib DNS and requests.get) are
@@ -787,47 +794,51 @@ class NotificationLedgerTest(unittest.TestCase):
                 raise requests.exceptions.ConnectionError("deterministic voice connection reset")
             return VoiceResponse()
 
-        with patch("socket.gethostbyname", return_value="203.0.113.1"), patch(
-                "requests.get", side_effect=fake_get):
-            application.start_single_run(
-                application.snapshot(), result_callback=results.append,
-                finished_callback=finished.set,
-            )
-            self.assertTrue(first_failed.wait(5), "首次语音请求未进入确定性失败路径")
-            application.stop()
-            stopped_promptly = finished.wait(1.5)
-            if not stopped_promptly:
-                # Bounded cleanup if a regression reintroduces real uninterruptible sleeps.
-                finished.wait(25)
+        original_timeout = socket.getdefaulttimeout()
+        try:
+            with patch("socket.gethostbyname", return_value="203.0.113.1"), patch(
+                    "requests.get", side_effect=fake_get):
+                application.start_single_run(
+                    application.snapshot(), result_callback=results.append,
+                    finished_callback=finished.set,
+                )
+                self.assertTrue(first_failed.wait(5), "首次语音请求未进入确定性失败路径")
+                application.stop()
+                stopped_promptly = finished.wait(1.5)
+                if not stopped_promptly:
+                    # Bounded cleanup if a regression reintroduces real uninterruptible sleeps.
+                    finished.wait(25)
 
-            self.assertFalse(application.lifecycle_status()["busy"])
-            self.assertTrue(stopped_promptly, "停止未能中断生产阿里云语音内部退避")
-            self.assertEqual(1, len(http_calls), "停止后生产语音仍发出了后续请求")
-            self.assertEqual(["13800000001"], [call["phone"] for call in http_calls])
-            self.assertTrue(results[0]["stopped"])
+                self.assertFalse(application.lifecycle_status()["busy"])
+                self.assertTrue(stopped_promptly, "停止未能中断生产阿里云语音内部退避")
+                self.assertEqual(1, len(http_calls), "停止后生产语音仍发出了后续请求")
+                self.assertEqual(["13800000001"], [call["phone"] for call in http_calls])
+                self.assertTrue(results[0]["stopped"])
 
-            status = application.notification_status()
-            self.assertEqual(
-                {"failed": 1, "submitted": 0, "delivered": 0}, status["summary"])
-            self.assertEqual(1, len(status["entries"]))
-            self.assertEqual("failed", status["entries"][0]["status"])
-            self.assertEqual("voice", status["entries"][0]["channel"])
-            self.assertIsNone(status["entries"][0]["receipt_id"])
-            self.assertIn("停止", status["entries"][0]["failure_reason"])
+                status = application.notification_status()
+                self.assertEqual(
+                    {"failed": 1, "submitted": 0, "delivered": 0}, status["summary"])
+                self.assertEqual(1, len(status["entries"]))
+                self.assertEqual("failed", status["entries"][0]["status"])
+                self.assertEqual("voice", status["entries"][0]["channel"])
+                self.assertIsNone(status["entries"][0]["receipt_id"])
+                self.assertIn("停止", status["entries"][0]["failure_reason"])
 
-            # A later non-stopped round retries only the unaccepted targets and never
-            # upgrades submission to delivery without a real receipt.
-            fail_mode["fail"] = False
-            application.run_once(application.snapshot())
+                # A later non-stopped round retries only the unaccepted targets and never
+                # upgrades submission to delivery without a real receipt.
+                fail_mode["fail"] = False
+                application.run_once(application.snapshot())
 
-            self.assertEqual(3, len(http_calls), "恢复后未重试未完成目标")
-            resumed = application.notification_status()
-            self.assertEqual(
-                {"failed": 0, "submitted": 2, "delivered": 0}, resumed["summary"])
-            by_name = {entry["contact_name"]: entry for entry in resumed["entries"]}
-            self.assertEqual(2, by_name["语音目标一"]["attempts"])
-            self.assertEqual(1, by_name["语音目标二"]["attempts"])
-            self.assertTrue(all(entry["status"] == "submitted" for entry in resumed["entries"]))
+                self.assertEqual(3, len(http_calls), "恢复后未重试未完成目标")
+                resumed = application.notification_status()
+                self.assertEqual(
+                    {"failed": 0, "submitted": 2, "delivered": 0}, resumed["summary"])
+                by_name = {entry["contact_name"]: entry for entry in resumed["entries"]}
+                self.assertEqual(2, by_name["语音目标一"]["attempts"])
+                self.assertEqual(1, by_name["语音目标二"]["attempts"])
+                self.assertTrue(all(entry["status"] == "submitted" for entry in resumed["entries"]))
+        finally:
+            socket.setdefaulttimeout(original_timeout)
 
     def test_stop_before_any_voice_request_records_no_phantom_delivery_failure(self):
         application = self.application()
@@ -845,9 +856,13 @@ class NotificationLedgerTest(unittest.TestCase):
             http_calls.append((args, kwargs))
             return None
 
-        with patch("socket.gethostbyname", side_effect=dns_in_progress_then_stop), patch(
-                "requests.get", side_effect=http_forbidden):
-            result = application.run_once(application.snapshot(), stop_event=stop_event)
+        original_timeout = socket.getdefaulttimeout()
+        try:
+            with patch("socket.gethostbyname", side_effect=dns_in_progress_then_stop), patch(
+                    "requests.get", side_effect=http_forbidden):
+                result = application.run_once(application.snapshot(), stop_event=stop_event)
+        finally:
+            socket.setdefaulttimeout(original_timeout)
 
         self.assertTrue(result["stopped"])
         self.assertEqual([], http_calls, "停止后仍发出了语音 HTTP 请求")
@@ -858,6 +873,61 @@ class NotificationLedgerTest(unittest.TestCase):
         self.assertEqual(1, total)
         self.assertEqual("pending", rows[0]["notification_state"])
         self.assertIn("待通知", rows[0]["notification_state_label"])
+
+    def test_voice_last_attempt_stop_and_dns_exhaustion_record_ledger_truthfully(self):
+        application = self.application()
+        application.save_config(self._voice_config())
+
+        # Phase 1: user stops during the 5th (last) DNS attempt; no HTTP ever leaves.
+        stop_event = self._ImmediateEvent()
+        dns_calls = []
+        http_calls = []
+
+        def dns_fail_and_stop_on_fifth(hostname):
+            dns_calls.append(hostname)
+            if len(dns_calls) == 5:
+                stop_event.set()
+            raise socket.gaierror("deterministic dns failure")
+
+        def record_http(*args, **kwargs):
+            http_calls.append((args, kwargs))
+            return None
+
+        original_timeout = socket.getdefaulttimeout()
+        try:
+            with patch("socket.gethostbyname", side_effect=dns_fail_and_stop_on_fifth), patch(
+                    "requests.get", side_effect=record_http):
+                first = application.run_once(
+                    application.snapshot(), stop_event=stop_event)
+        finally:
+            socket.setdefaulttimeout(original_timeout)
+
+        self.assertEqual(5, len(dns_calls))
+        self.assertTrue(first["stopped"])
+        self.assertEqual([], http_calls)
+        self.assertEqual([], application.notification_status()["entries"])
+
+        # Phase 2: non-stopped DNS exhaustion still reports a failed channel attempt,
+        # but its failure reason truthfully says no HTTP request was issued.
+        application.clear_history()
+        dns_calls.clear()
+        never_stop = self._ImmediateEvent()
+        original_timeout = socket.getdefaulttimeout()
+        try:
+            with patch("socket.gethostbyname", side_effect=socket.gaierror("dns down")), patch(
+                    "requests.get", side_effect=record_http):
+                application.run_once(application.snapshot(), stop_event=never_stop)
+        finally:
+            socket.setdefaulttimeout(original_timeout)
+
+        self.assertEqual([], http_calls)
+        status = application.notification_status()
+        self.assertEqual(
+            {"failed": 2, "submitted": 0, "delivered": 0}, status["summary"])
+        self.assertEqual(2, len(status["entries"]))
+        self.assertTrue(all(entry["status"] == "failed" for entry in status["entries"]))
+        self.assertTrue(
+            all("未发出请求" in entry["failure_reason"] for entry in status["entries"]))
 
 
 if __name__ == "__main__":

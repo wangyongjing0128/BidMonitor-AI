@@ -231,13 +231,7 @@ class GuiNotificationTest(unittest.TestCase):
 
     def test_restored_other_target_config_is_not_shown_as_verified_channel(self):
         adapter = DeterministicNotificationAdapter([True])
-        application = DesktopApplication(
-            home=self.home / "evidence-gui",
-            credential_store=IsolatedCredentialStore(),
-            autostart_adapter=FakeAutoStart(),
-            notification_adapter=adapter,
-        )
-        self.applications.append(application)
+        application = self.application(self.home / "evidence-gui", notification_adapter=adapter)
         backup_b, email_cfg_a = prepare_mismatched_restore_with_verified_email_setup(application)
         self.assertEqual(
             "verified",

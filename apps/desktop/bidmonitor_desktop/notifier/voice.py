@@ -103,8 +103,10 @@ class AliyunVoiceNotifier:
                             return {"status": "failed", "stopped": True, "sent": request_sent}
                         continue
                     else:
+                        if stop_event is not None and stop_event.is_set():
+                            return {"status": "failed", "stopped": True, "sent": request_sent}
                         logging.error(f"[阿里云语音] DNS解析失败，已重试{max_retries}次")
-                        return {"status": "failed"}
+                        return {"status": "failed", "sent": request_sent}
                 
                 # 公共参数 - 每次重试需要重新生成SignatureNonce和Timestamp
                 params = {
@@ -147,7 +149,7 @@ class AliyunVoiceNotifier:
                     safe_message = redact_text(
                         str(result.get('Message')), [self.access_key_id, self.access_key_secret])
                     logging.error(f"[阿里云语音] 呼叫失败: {safe_message}")
-                    return {"status": "failed"}
+                    return {"status": "failed", "sent": request_sent}
                     
             except (requests.exceptions.ConnectionError, requests.exceptions.Timeout) as e:
                 # 网络连接错误或超时，可以重试
@@ -156,13 +158,15 @@ class AliyunVoiceNotifier:
                     if _wait_backoff(retry_delay, stop_event):
                         return {"status": "failed", "stopped": True, "sent": request_sent}
                 else:
+                    if stop_event is not None and stop_event.is_set():
+                        return {"status": "failed", "stopped": True, "sent": request_sent}
                     logging.error(f"[阿里云语音] 网络异常，已重试{max_retries}次仍失败: {redact_text(str(e), [self.access_key_id, self.access_key_secret])}")
-                    return {"status": "failed"}
+                    return {"status": "failed", "sent": request_sent}
             except Exception as e:
                 logging.error(f"[阿里云语音] 呼叫异常: {redact_text(str(e), [self.access_key_id, self.access_key_secret])}")
-                return {"status": "failed"}
+                return {"status": "failed", "sent": request_sent}
         
-        return {"status": "failed"}
+        return {"status": "failed", "sent": request_sent}
 
 
 class VoiceNotifier:

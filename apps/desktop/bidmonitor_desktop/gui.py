@@ -4131,13 +4131,13 @@ class MonitorGUI:
         if not hasattr(self, 'ai_enable_var'):
             return True
         try:
-            persisted_ai = self.application.load_config().get('ai')
+            config = self.application.load_config()
+            persisted_ai = config.get('ai')
             if not self.ai_enable_var.get():
                 if not persisted_ai or persisted_ai.get('enable', False) is not True:
                     return True
                 merged_ai = copy.deepcopy(persisted_ai)
                 merged_ai['enable'] = False
-                config = self.application.load_config()
                 config['ai'] = merged_ai
                 self.application.save_config(
                     config, ai_consent=False, preserve_ai=False)

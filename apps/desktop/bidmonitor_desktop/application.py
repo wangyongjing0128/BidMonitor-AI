@@ -111,6 +111,8 @@ class DesktopApplication:
         self._autostart_adapter = autostart_adapter or AutoStart
         self._operation_lock = operation_lock or DesktopOperationLock()
         self._state_lock = threading.Lock()
+        self._evidence_epoch = 0
+        self._active_channel_tests = 0
         self._stop_event = threading.Event()
         self._running = False
         self._monitoring = False
@@ -583,11 +585,13 @@ class DesktopApplication:
 
     @contextmanager
     def _channel_evidence_retired_during(self):
-        """Quarantine old channel evidence; put it back unless the block succeeds.
+        """Quarantine old channel evidence across restore/migration.
 
-        Moving evidence aside before replacing data guarantees that a live evidence
-        path never survives a successful restore, while any failed/rolled-back restore
-        keeps its matching evidence. Cleanup failures never fail a committed restore.
+        - Success: live evidence path stays absent so stale claims are never shown.
+        - Complete preflight failure or complete rollback: put matching evidence back.
+        - Incomplete rollback/withdrawal (BackupRecoveryError): never put old evidence
+          back onto possibly replaced data; discard quarantine best-effort.
+        Cleanup never fails a committed restore, and retained evidence is reported.
         """
         evidence_file = self._notification_evidence_file
         quarantine = None
@@ -599,19 +603,36 @@ class DesktopApplication:
             try:
                 os.replace(evidence_file, quarantine)
             except OSError:
-                quarantine.unlink(missing_ok=True)
+                try:
+                    quarantine.unlink(missing_ok=True)
+                except OSError:
+                    pass
                 raise BackupError(
                     "当前渠道验证证据文件被占用，无法安全退休；未开始恢复或迁移，"
                     "现有配置和数据库未改动") from None
+        self._evidence_epoch += 1
         try:
             yield
-        except Exception:
+        except Exception as error:
+            if isinstance(error, BackupRecoveryError):
+                if quarantine is not None:
+                    try:
+                        quarantine.unlink(missing_ok=True)
+                    except OSError:
+                        pass
+                raise
+            restore_note = ""
             if quarantine is not None and quarantine.exists():
                 try:
                     os.replace(quarantine, evidence_file)
                 except OSError:
-                    # Live evidence path stays absent -> unverified, never stale verified.
-                    pass
+                    # Live evidence path stays absent -> unverified. Keep quarantine
+                    # bytes (the only copy) and tell the caller its exact location.
+                    restore_note = (
+                        f"；恢复前渠道证据未能放回，原证据保留在 {quarantine}，"
+                        "当前不展示为已验证")
+            if restore_note and isinstance(error, BackupError):
+                raise BackupError(f"{error}{restore_note}") from error
             raise
         else:
             if quarantine is not None:
@@ -632,6 +653,8 @@ class DesktopApplication:
         with self._state_lock:
             if self._running or self._monitoring or self._single_pending is not None:
                 raise RuntimeError("请先停止采集或监控，再恢复备份")
+            if self._active_channel_tests > 0:
+                raise RuntimeError("请先等待渠道验证结束，再恢复备份")
             with self._channel_evidence_retired_during():
                 return restore_backup_archive(
                     backup_file,
@@ -952,7 +975,9 @@ class DesktopApplication:
         if notification_config_changed(current_effective, effective):
             # Never leave a verified claim attached to a changed request or recipient.
             # If a later save step fails, losing evidence is safer than retaining a stale claim.
-            self._notification_evidence_file.unlink(missing_ok=True)
+            with self._state_lock:
+                self._evidence_epoch += 1
+                self._notification_evidence_file.unlink(missing_ok=True)
         self._save_with_credentials(ordinary, secret_values, previous_refs)
         self._known_secrets.update(secret_values.values())
         # Return the effective form of what was actually persisted, not the pre-redaction input.
@@ -1526,6 +1551,8 @@ class DesktopApplication:
         try:
             with self._state_lock:
                 begin_verification(self._notification_evidence_file, channel_id)
+                epoch = self._evidence_epoch
+                self._active_channel_tests += 1
         except (OSError, TypeError, ValueError):
             return {
                 "ok": False, "status": "evidence_unavailable", "status_label": "证据不可写",
@@ -1534,58 +1561,72 @@ class DesktopApplication:
                 "verified_at": None,
                 "message": "数据目录或验证证据不可写；未创建第三方请求。请先修复数据目录。",
             }
-        if error:
-            with self._state_lock:
-                record_evidence(
-                    self._notification_evidence_file, channel_id,
-                    {"status": "failed"}, self._clock())
-            return {
-                "ok": False, "status": "invalid_configuration", "status_label": "配置无效",
-                "channel": channel_id, "message": error,
-                "verification_state": "failed", "release_state": "unverified",
-                "verified_at": None,
-            }
-        if self._notification_adapter is None:
-            notifications = self._notification_factory(None, None)
-        else:
-            notifications = self._notification_factory(
-                None, None, adapter=self._notification_adapter)
-        result = notifications.send_test(channel, config, recipient)
         try:
-            with self._state_lock:
-                record_evidence(
-                    self._notification_evidence_file, channel_id, result, self._clock())
-        except (OSError, TypeError, ValueError):
+            if error:
+                with self._state_lock:
+                    if epoch == self._evidence_epoch:
+                        record_evidence(
+                            self._notification_evidence_file, channel_id,
+                            {"status": "failed"}, self._clock())
+                return {
+                    "ok": False, "status": "invalid_configuration", "status_label": "配置无效",
+                    "channel": channel_id, "message": error,
+                    "verification_state": "failed", "release_state": "unverified",
+                    "verified_at": None,
+                }
+            if self._notification_adapter is None:
+                notifications = self._notification_factory(None, None)
+            else:
+                notifications = self._notification_factory(
+                    None, None, adapter=self._notification_adapter)
+            result = notifications.send_test(channel, config, recipient)
+            stale_evidence = False
+            try:
+                with self._state_lock:
+                    if epoch != self._evidence_epoch:
+                        stale_evidence = True
+                        raise OSError("verification evidence epoch retired")
+                    record_evidence(
+                        self._notification_evidence_file, channel_id, result, self._clock())
+            except (OSError, TypeError, ValueError):
+                result.pop("provider_request_id", None)
+                detail = (
+                    "验证期间配置或备份已变更/恢复，本次证据未保存，不得记为已验证"
+                    if stale_evidence else "验证证据保存失败，本次不得记为已验证")
+                summary = (
+                    "渠道请求已结束，但因配置或恢复变更未保存验证证据。"
+                    if stale_evidence else "渠道请求已结束，但本次验证证据未能保存。")
+                result.update({
+                    "ok": False,
+                    "status_label": "证据保存失败",
+                    "channel": channel_id,
+                    "verification_state": "evidence_error",
+                    "verified_at": None,
+                    "release_state": "unverified",
+                    "evidence": {
+                        "status": "not_run",
+                        "summary": summary,
+                    },
+                    "message": (
+                        result["message"] + f" {detail}；请求已经发出，"
+                        "请不要直接重复可能收费的重试，先检查数据目录。"
+                    ),
+                })
+                return result
             result.pop("provider_request_id", None)
+            record = next(item for item in self.notification_channels()["channels"]
+                          if item["channel"] == channel_id)
             result.update({
-                "ok": False,
-                "status_label": "证据保存失败",
                 "channel": channel_id,
-                "verification_state": "evidence_error",
-                "verified_at": None,
-                "release_state": "unverified",
-                "evidence": {
-                    "status": "not_run",
-                    "summary": "渠道请求已结束，但本次验证证据未能保存。",
-                },
-                "message": (
-                    result["message"]
-                    + " 验证证据保存失败，本次不得记为已验证；请求已经发出，"
-                      "请不要直接重复可能收费的重试，先检查数据目录。"
-                ),
+                "verification_state": record["verification_state"],
+                "verified_at": record["verified_at"],
+                "release_state": record["release_state"],
+                "evidence": record["evidence"],
             })
             return result
-        result.pop("provider_request_id", None)
-        record = next(item for item in self.notification_channels()["channels"]
-                      if item["channel"] == channel_id)
-        result.update({
-            "channel": channel_id,
-            "verification_state": record["verification_state"],
-            "verified_at": record["verified_at"],
-            "release_state": record["release_state"],
-            "evidence": record["evidence"],
-        })
-        return result
+        finally:
+            with self._state_lock:
+                self._active_channel_tests -= 1
 
 
     def ai_review_status(self):
