@@ -2,7 +2,7 @@
 
 验证日期：2026-12-29；2026-12-30 追加首次云端失败及修复。分支 `issue/14-per-user-installer`，基线 `aa224b6cd152e44923dad539a034204d0883ae83`（已集成 #2–#9/#13）。本子分支只提交本地实现，并按主代理明确要求合并 integration 修复；不推送、不关闭 Issue，也不创建正式 Release。
 
-**当前结论：跨版本升级已真实通过。run 52668002252 证明 Start-Process 修复有效：标准用户 native installer exit=0、安装日志生成、用户/拥有数据清理成功，且安装日志明确 User privileges: None 与 HKCU；失败已移到 data_paths。当前 HEAD 修正该子进程 UTF-8 解码和精确路径读回，尚未云端复验，完整验收仍不是 `passed`。**
+**当前结论：run 52669796081 已在云端提交 `1663fe9` 达到 `full_issue_14_acceptance=passed`：26 个真实进程、真实 1.7.9-dev → 1.8.0-dev 升级、一次性非管理员用户及清理全部通过。当前工作树另合并 integration `6dd9add`（含 #11/#12），该合并结果只有本地回归，尚未云端复验，不转移历史 run 的提交归属。**
 
 ## 2026-12-30 首次云端失败与修复
 
@@ -182,6 +182,18 @@ Run [52668002252](https://github.com/wangyongjing0128/BidMonitor-AI/actions/runs
 - 非管理员 token、当前用户 HKCU、版本、用户删除和拥有数据清理仍全部为必要条件。
 
 本轮桌面全套 **219 tests，OK（18.290s）**，actionlint 1.7.7 全部 workflow 无诊断。新的编码/路径读回尚未在新 HEAD 原生运行，不能提前把标准用户或整票标为通过。
+
+## 2026-12-30 最终原生完整通过与 #11/#12 集成
+
+原生 run [52669796081](https://github.com/wangyongjing0128/BidMonitor-AI/actions/runs/52669796081) 的云端提交为 `1663fe930e38525991f97ee7e3d31b7a8fe71c78`，**`status=passed` 且 `full_issue_14_acceptance=passed`**。安装器 SHA-256 为 **`71c4df4773870c24e12e1047fbf69af8001f8e0a8cc0f8b573bbfa7145c6e8e0`**；项目内实际安装器重新计算 SHA-256 与旁置 `.sha256` 完全一致。
+
+26 个主记录进程和全部十类场景均通过：fresh/data、同版本覆盖升级、失败恢复、默认保留、重装、错误确认、明确删除、真实跨版本升级和一次性标准用户。跨版本证据为真实 `1.7.9-dev → 1.8.0-dev`，自动备份、历史保留、版本读回及清理均成功。标准用户证据明确 `is_administrator=false`、安装/data-paths/build-info 退出码均为 0，实际数据目录精确等于该用户 `%LOCALAPPDATA%\BidMonitor\Desktop`，HKCU 注册存在，用户删除且 `owned_data_removed=true`。密码未记录。
+
+原始成功证据已入库为 `evidence/issue-14-native-52669796081.json` 与 `evidence/issue-14-standard-user-52669796081.json`（仅 UTF-8/LF 规范化）。
+
+随后按主代理要求普通合并本地 integration HEAD `6dd9add`，包含 #11 AI 三态和 #12 渠道证据及 #10 账本。Module 同时保留 `operation_lock` 与 `notification_adapter`；GUI 保留安装器下载/运行接线和 AI/通知入口；CLI 同时保留升级准备、`--build-info`、AI 三态、通知迁移/渠道状态及各自确认互斥规则；notifier 的真实提交/送达语义不变；README 两组文档均保留。portable workflow 同时保留所有票据分支。
+
+合并后的项目内隔离环境实际执行桌面全套 **271 tests，OK（21.022s）**。官方 actionlint 1.7.7 linux_amd64 发行包先按 release checksums 核验 SHA-256，再检查全部 workflow，**无诊断**。所有本轮工具、临时文件和日志均位于项目 `.artifacts/issue14-local/`。当前合并结果尚未云端运行，最终原生通过仍明确归属于上述 `1663fe9` run。
 
 ## 验收项逐项证据
 

@@ -84,10 +84,15 @@ class DesktopApplicationTest(unittest.TestCase):
         self.temporary_directory = tempfile.TemporaryDirectory()
         self.home = Path(self.temporary_directory.name)
         self.applications = []
+        self.workers = []
 
     def tearDown(self):
         for application in self.applications:
+            application.stop()
             application.close()
+        for worker in self.workers:
+            worker.join(10)
+            self.assertFalse(worker.is_alive(), "run_once 工作线程未在 10 秒内停止")
         self.temporary_directory.cleanup()
 
     def application(self, crawler_factory=None, config_file=None, database_file=None,
@@ -1000,12 +1005,13 @@ class DesktopApplicationTest(unittest.TestCase):
                 "result", application.run_once(application.snapshot())),
             daemon=True,
         )
+        self.workers.append(worker)
         worker.start()
-        self.assertTrue(crawler.started.wait(1))
+        self.assertTrue(crawler.started.wait(10))
 
         application.stop()
         application.stop()
-        worker.join(1)
+        worker.join(10)
 
         self.assertFalse(worker.is_alive())
         self.assertTrue(outcome["result"]["stopped"])

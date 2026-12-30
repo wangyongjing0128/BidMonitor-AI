@@ -89,3 +89,12 @@ Child now records pathsExit, expected/actual test paths and isolated-only output
 Path acceptance uses one parsed data-home line and normalized OrdinalIgnoreCase equality, never Contains.
 Tests: 219 desktop tests OK (18.290s); actionlint all workflows exit 0, no diagnostics.
 Boundary: revised path readback has not run on the new HEAD; full acceptance remains not passed.
+
+2026-12-30 final native run and integration merge:
+Native run 52669796081 (cloud 1663fe930e38525991f97ee7e3d31b7a8fe71c78): full_issue_14_acceptance=passed, 26 real processes.
+Installer SHA-256: 71c4df4773870c24e12e1047fbf69af8001f8e0a8cc0f8b573bbfa7145c6e8e0 (locally recomputed from project artifact and matched).
+Merged integration 6dd9add with #11/#12 while retaining installer Module/GUI/CLI/notifier/workflow behavior.
+Desktop tests after merge: 271 tests OK (21.022s), using project-local isolated environment.
+Actionlint: official 1.7.7 archive checksum verified from release checksums; all workflows exit 0, no diagnostics.
+All current temporary files/tools/logs are under project .artifacts/issue14-local; no external temporary directory used.
+Boundary: the merged HEAD has not run cloud workflows; the final native pass belongs to 1663fe9.

@@ -4,6 +4,7 @@ import io
 import json
 import logging
 import os
+import sqlite3
 import sys
 import tempfile
 import unittest
@@ -14,6 +15,8 @@ from unittest.mock import patch
 from apps.desktop.bidmonitor_desktop.application import DesktopApplication
 from apps.desktop.bidmonitor_desktop.main import main
 from apps.desktop.tests.test_application import StaticCrawler
+from apps.desktop.tests.test_credentials import IsolatedCredentialStore
+from apps.desktop.tests.test_notification_ledger import DeterministicNotificationAdapter
 
 
 class DesktopCliTest(unittest.TestCase):
@@ -331,6 +334,138 @@ class DesktopCliTest(unittest.TestCase):
                 self.assertEqual(expected, status)
                 self.assertEqual(diagnostic, json.loads(output.getvalue()))
                 probe.assert_called_once_with()
+
+
+    def test_email_action_uses_module_adapter_and_reports_submission_not_delivery(self):
+        with tempfile.TemporaryDirectory() as directory:
+            adapter = DeterministicNotificationAdapter([True])
+            application = DesktopApplication(
+                home=Path(directory),
+                credential_store=IsolatedCredentialStore(),
+                notification_adapter=adapter,
+            )
+            application.save_config({
+                "keywords": "无人机",
+                "email": {
+                    "smtp_server": "smtp.example.test", "smtp_port": 465,
+                    "use_ssl": True, "sender": "sender@example.test",
+                    "receiver": "receiver@example.test", "password": "isolated-cli-test-secret",
+                },
+                "ai": {"enable": False},
+            })
+            denied_output = io.StringIO()
+            denied_errors = io.StringIO()
+            with contextlib.redirect_stdout(denied_output),                     contextlib.redirect_stderr(denied_errors):
+                denied = main(["--test-email"], application=application)
+
+            self.assertEqual(2, denied)
+            self.assertEqual([], adapter.calls)
+            self.assertIn("--yes", denied_errors.getvalue())
+            self.assertFalse((Path(directory) / "notification-channel-evidence.json").exists())
+
+            output = io.StringIO()
+            with patch(
+                    "apps.desktop.bidmonitor_desktop.notifier.email.smtplib.SMTP_SSL",
+                    side_effect=AssertionError("CLI 不得绕过 Module 直接连接 SMTP")),                     contextlib.redirect_stdout(output):
+                status = main(["--test-email", "--yes"], application=application)
+
+            self.assertEqual(0, status)
+            self.assertEqual(1, len(adapter.calls))
+            self.assertEqual("email", adapter.calls[0]["channel"])
+            self.assertIn("已提交", output.getvalue())
+            self.assertNotIn("测试通知已送达", output.getvalue())
+            self.assertNotIn("发送成功", output.getvalue())
+            self.assertFalse(application.database_file.exists())
+
+
+    def test_notification_migration_cli_requires_yes_and_uses_real_module(self):
+        with tempfile.TemporaryDirectory() as directory:
+            home = Path(directory)
+            database = home / "legacy.db"
+            with contextlib.closing(sqlite3.connect(database)) as connection, connection:
+                connection.execute("""
+                    CREATE TABLE bids (
+                        unique_id TEXT UNIQUE NOT NULL, title TEXT NOT NULL,
+                        url TEXT NOT NULL, notified INTEGER DEFAULT 0
+                    )
+                """)
+                connection.execute("""
+                    CREATE TABLE deliveries (
+                        bid_id TEXT NOT NULL, channel TEXT NOT NULL,
+                        recipient TEXT NOT NULL, success INTEGER NOT NULL,
+                        attempts INTEGER NOT NULL, updated_at TEXT,
+                        PRIMARY KEY (bid_id, channel, recipient)
+                    )
+                """)
+                connection.execute("""
+                    INSERT INTO bids (unique_id, title, url) VALUES
+                    ('cli-legacy', 'CLI 旧公告', 'https://legacy.test/cli')
+                """)
+                connection.execute("""
+                    INSERT INTO deliveries (
+                        bid_id, channel, recipient, success, attempts, updated_at
+                    ) VALUES ('cli-legacy', 'email', 'hash', 1, 1, '2026-12-01')
+                """)
+            application = DesktopApplication(home=home, database_file=database)
+            errors = io.StringIO()
+
+            with contextlib.redirect_stderr(errors):
+                refused = main(["--migrate-notifications"], application=application)
+
+            self.assertEqual(2, refused)
+            self.assertIn("--yes", errors.getvalue())
+            self.assertTrue(application.notification_status()["migration_required"])
+
+            output = io.StringIO()
+            with contextlib.redirect_stdout(output):
+                migrated = main([
+                    "--migrate-notifications", "--yes",
+                ], application=application)
+
+            self.assertEqual(0, migrated)
+            self.assertIn("历史成功仅记为已提交", output.getvalue())
+            self.assertFalse(application.notification_status()["migration_required"])
+            self.assertEqual(
+                "submitted", application.notification_status()["entries"][0]["status"])
+            self.assertTrue(list(home.glob("*.notification-ledger-*.db")))
+
+
+    def test_notification_channel_status_is_read_only_and_lists_release_claims(self):
+        with tempfile.TemporaryDirectory() as directory:
+            adapter = DeterministicNotificationAdapter([True])
+            application = DesktopApplication(
+                home=Path(directory),
+                credential_store=IsolatedCredentialStore(),
+                notification_adapter=adapter,
+            )
+            output = io.StringIO()
+
+            with contextlib.redirect_stdout(output):
+                status = main(["--notification-channels"], application=application)
+
+            self.assertEqual(0, status)
+            self.assertEqual([], adapter.calls)
+            text = output.getvalue()
+            self.assertIn("已验证 0 个；未验证 4 个；禁用 2 个", text)
+            for label in ("邮件", "PushPlus", "阿里云短信", "阿里云语音", "腾讯云短信", "企业微信"):
+                self.assertIn(label, text)
+            self.assertIn("未接入桌面自动通知流程", text)
+            self.assertIn("模拟占位实现", text)
+            self.assertFalse(application.config_file.exists())
+            self.assertFalse(application.database_file.exists())
+            self.assertFalse((Path(directory) / "notification-channel-evidence.json").exists())
+
+
+    def test_yes_help_includes_notification_ledger_migration(self):
+        output = io.StringIO()
+        with contextlib.redirect_stdout(output), self.assertRaises(SystemExit) as exit_info:
+            main(["--help"])
+
+        self.assertEqual(0, exit_info.exception.code)
+        self.assertIn("--migrate-notifications", output.getvalue())
+        yes_help = output.getvalue().rsplit("--yes", 1)[1].split(
+            "--tray-dependencies", 1)[0]
+        self.assertIn("--migrate-notifications", yes_help)
 
 
 if __name__ == "__main__":

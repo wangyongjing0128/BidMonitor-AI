@@ -1,0 +1,40 @@
+{
+  "schema_version": 2,
+  "status": "passed",
+  "username": "bmcicde4605fb238",
+  "password_recorded": false,
+  "user_created": true,
+  "user_deleted": true,
+  "owned_data_removed": true,
+  "cleanup_errors": [],
+  "cleanup_warnings": [
+    "profile_provider:Microsoft.Management.Infrastructure.CimException"
+  ],
+  "child_exit_code": 0,
+  "native_result": {
+    "installer_exit_code": 0,
+    "data_paths_exit_code": 0,
+    "build_info_exit_code": 0,
+    "actual_user": "runnervm8z2it\\bmcicde4605fb238",
+    "is_administrator": false,
+    "profile": "C:\\Users\\bmcicde4605fb238",
+    "local_app_data": "C:\\Users\\bmcicde4605fb238\\AppData\\Local",
+    "data_home": "C:\\Users\\bmcicde4605fb238\\AppData\\Local\\BidMonitor\\Desktop",
+    "expected_data_home": "C:\\Users\\bmcicde4605fb238\\AppData\\Local\\BidMonitor\\Desktop",
+    "actual_data_home": "C:\\Users\\bmcicde4605fb238\\AppData\\Local\\BidMonitor\\Desktop",
+    "data_paths_output": "运行模式：安装模式\r\n数据目录：C:\\Users\\bmcicde4605fb238\\AppData\\Local\\BidMonitor\\Desktop\r\n配置文件：C:\\Users\\bmcicde4605fb238\\AppData\\Local\\BidMonitor\\Desktop\\config\\config.yaml\r\n数据库：C:\\Users\\bmcicde4605fb238\\AppData\\Local\\BidMonitor\\Desktop\\data\\bids.db\r\n日志文件：C:\\Users\\bmcicde4605fb238\\AppData\\Local\\BidMonitor\\Desktop\\output_log.txt\r\n状态：路径选择不会自动移动、复制、覆盖或删除旧数据\r\n",
+    "current_user_registry": true,
+    "install_location": "C:\\ProgramData\\BidMonitorCI-b88adc9a9fc543b0a983902d30befdb6\\program\\",
+    "display_version": "1.8.0-dev",
+    "build_info": {
+      "version": "1.8.0",
+      "display_version": "1.8.0-dev",
+      "release_channel": "development",
+      "release_candidate": null,
+      "development": true,
+      "commit": "1663fe930e38525991f97ee7e3d31b7a8fe71c78",
+      "window_title": "招标信息监控系统 · 1.8.0-dev · 开发构建 · 1663fe930e38525991f97ee7e3d31b7a8fe71c78"
+    },
+    "completed_stage": "hkcu_readback"
+  }
+}

@@ -88,9 +88,14 @@ class EmailNotifier:
                 server.starttls()
             
             server.login(self.sender, self.password)
-            server.sendmail(self.sender, self.receiver, msg.as_string())
-            
-            self.logger.info(f"Email sent: {len(bids)} bids -> {self.receiver}")
+            refused = server.sendmail(self.sender, self.receiver, msg.as_string())
+            if refused:
+                # smtplib may return per-recipient refusals instead of raising.
+                self.logger.error("SMTP explicitly refused %d recipient(s)", len(refused))
+                return False
+
+            # SMTP acceptance is submission evidence only, never delivery evidence.
+            self.logger.info("Email submitted: %d bid(s); complete recipient not logged", len(bids))
             return True
             
         except smtplib.SMTPAuthenticationError as e:

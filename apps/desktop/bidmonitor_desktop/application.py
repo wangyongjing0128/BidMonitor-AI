@@ -8,7 +8,7 @@ import tempfile
 import threading
 from contextlib import closing
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from urllib.parse import unquote, urlsplit
 
@@ -36,6 +36,12 @@ from .history import History
 from .monitor_core import MonitorCore, get_default_sites
 from .notifier.service import NotificationService
 from .process_lock import DesktopOperationLock
+from .notification_channels import (
+    EVIDENCE_FILENAME, begin_verification, channel_catalog, consent_required, disabled_result,
+    notification_config_changed, read_evidence, record_evidence, validation_error,
+    verification_channel,
+)
+from . import ai_review, notification_ledger
 from .redaction import redact_structure, redact_text
 from .storage.storage import Storage
 from .updates import (
@@ -72,7 +78,7 @@ class DesktopApplication:
                  crawler_factory=None, notification_factory=NotificationService, clock=None,
                  browser_adapter=None, build_version=None, update_adapter=None,
                  credential_store=None, autostart_adapter=None, ai_adapter=None,
-                 operation_lock=None):
+                 operation_lock=None, notification_adapter=None):
         paths.configured_mode()  # 即使显式 home 优先，也不能静默忽略非法模式配置。
         selected = paths.paths_for_home(home) if home is not None else paths.select_data_paths()
         self.home = selected.home
@@ -92,6 +98,7 @@ class DesktopApplication:
         self._crawler_factory = crawler_factory
         self._ai_adapter = ai_adapter if ai_adapter is not None else RequestsAIAdapter()
         self._notification_factory = notification_factory
+        self._notification_adapter = notification_adapter
         self._clock = clock or (lambda: datetime.now(timezone.utc).isoformat())
         self._browser_adapter = browser_adapter or SystemChromeAdapter()
         self._build_version = build_version or BuildVersion.current()
@@ -860,10 +867,10 @@ class DesktopApplication:
         if any(iter_secret_values(current)):
             raise CredentialStoreError(
                 "检测到旧版明文凭据；保存前必须创建无秘密备份并经明确同意迁移，未继续写入")
+        current_effective = self.load_config() if self.config_file.exists() else {}
         effective = public_config(copy.deepcopy(config))
         if preserve_ai and self.config_file.exists():
             # Ordinary/source saves never submit AI edits or require AI consent.
-            current_effective = self.load_config()
             if "ai" in current_effective:
                 effective["ai"] = copy.deepcopy(current_effective["ai"])
             else:
@@ -881,6 +888,10 @@ class DesktopApplication:
             ordinary[CREDENTIAL_REFS_KEY] = sorted(secret_values)
         else:
             ordinary.pop(CREDENTIAL_REFS_KEY, None)
+        if notification_config_changed(current_effective, effective):
+            # Never leave a verified claim attached to a changed request or recipient.
+            # If a later save step fails, losing evidence is safer than retaining a stale claim.
+            self._notification_evidence_file.unlink(missing_ok=True)
         self._save_with_credentials(ordinary, secret_values, previous_refs)
         self._known_secrets.update(secret_values.values())
         # Return the effective form of what was actually persisted, not the pre-redaction input.
@@ -1098,7 +1109,10 @@ class DesktopApplication:
     def snapshot(self, config=None):
         config = copy.deepcopy(self.load_config() if config is None else config)
         keyword_config = config.get("keywords", {})
-        legacy_email_enabled = isinstance(keyword_config, dict) and isinstance(config.get("email"), dict)
+        legacy_email_enabled = (
+            isinstance(keyword_config, dict) and isinstance(config.get("email"), dict)
+            and bool(config.get("email_enabled", True))
+        )
         if isinstance(keyword_config, dict):
             config["keywords"] = keyword_config.get("include", [])
             config["exclude"] = config.get("exclude", keyword_config.get("exclude", []))
@@ -1109,6 +1123,9 @@ class DesktopApplication:
             "enabled_sites", crawler_config.get("enabled_sites", []))
         config["use_selenium"] = config.get(
             "use_selenium", crawler_config.get("use_selenium", False))
+        if legacy_email_enabled:
+            # Internal snapshot marker: the shared service handles legacy email too.
+            config["_legacy_email_delivery"] = True
         return RunSnapshot.capture(config, legacy_email_enabled)
 
     def validate_run(self, snapshot):
@@ -1199,20 +1216,23 @@ class DesktopApplication:
             crawler_config["enabled_sites"] = list(config.get("enabled_sites", []))
             crawler_config["use_selenium"] = bool(config.get("use_selenium", False))
             core_config["crawler"] = crawler_config
-            legacy_email = config.get("email") if snapshot.legacy_email_enabled else None
+            # Legacy notification blocks belong to NotificationService, not MonitorCore.
+            core_config.pop("email", None)
+            core_config.pop("sms", None)
             core = MonitorCore(
                 keywords=keywords,
                 exclude_keywords=exclude,
                 must_contain_keywords=must_contain,
-                notify_method="email" if legacy_email else None,
-                email=legacy_email.get("receiver", "") if legacy_email else "",
-                email_config=legacy_email,
+                notify_method=None,
+                email="",
+                email_config=None,
                 log_callback=log_callback,
                 ai_config=config.get("ai"),
                 storage=storage,
                 config=core_config,
                 crawler_factory=self._crawler_factory,
                 ai_adapter=self._ai_adapter,
+                clock=self._clock,
             )
             result = core.run_once(
                 progress_callback=progress_callback,
@@ -1253,8 +1273,13 @@ class DesktopApplication:
                 })
                 states.append(state)
             storage.record_source_states(states)
-            if not stop_event.is_set() and not legacy_email:
-                self._notification_factory(storage, log_callback).send_pending(config, stop_event)
+            if not stop_event.is_set():
+                if self._notification_adapter is None:
+                    notifications = self._notification_factory(storage, log_callback)
+                else:
+                    notifications = self._notification_factory(
+                        storage, log_callback, adapter=self._notification_adapter)
+                notifications.send_pending(config, stop_event)
             result["stopped"] = stop_event.is_set()
             return result
         finally:
@@ -1262,6 +1287,297 @@ class DesktopApplication:
                 storage.close()
             with self._state_lock:
                 self._running = False
+
+    def retry_ai_pending(self, urls=None, log_callback=None, stop_event=None):
+        """Run one explicit, stoppable review round; never loop until success."""
+        self._require_writable_data()
+        config = self.load_config()
+        validate_enabled_ai(config)
+        if build_ai_disclosure(config)["confirmation_required"]:
+            raise AIConsentRequired("AI 端点和筛选标准尚未经用户明确确认；待复核记录未改变")
+        ai = config.get("ai") or {}
+        if ai.get("enable", False) is not True:
+            return {
+                "status": "ai_disabled", "attempted": 0, "relevant": 0,
+                "rejected": 0, "pending": 0, "stopped": False,
+                "message": "AI 未启用；保留原待复核记录，不伪造三态判定。",
+            }
+        with self._state_lock:
+            if self._running or self._monitoring or self._single_pending is not None:
+                raise RuntimeError("已有采集、监控或复核任务正在运行")
+            self._running = True
+            self._stop_event = stop_event if stop_event is not None else threading.Event()
+            stop_event = self._stop_event
+        storage = None
+        try:
+            from .ai_guard import AIGuard
+            storage = Storage(self.database_file)
+            guard = AIGuard(ai, log_callback=log_callback, adapter=self._ai_adapter)
+            counts = {"relevant": 0, "rejected": 0, "pending": 0}
+            attempted = 0
+            for bid, previous_attempts in storage.get_pending_ai_results(urls):
+                if stop_event.is_set():
+                    break
+                # Exhausted automatic budgets restart only because this is an explicit call.
+                previous_attempts = 0 if previous_attempts >= 3 else previous_attempts
+                relevant, reason = guard.check_relevance(
+                    bid.title, bid.content or "", stop_event=stop_event)
+                attempted += 1
+                updated_at = str(self._clock())
+                if relevant is None:
+                    attempts = previous_attempts + 1
+                    if stop_event.is_set():
+                        attempts = previous_attempts
+                    if attempts >= 3 or stop_event.is_set():
+                        next_retry = None
+                    else:
+                        now = datetime.fromisoformat(updated_at.replace("Z", "+00:00"))
+                        if now.tzinfo is None:
+                            now = now.replace(tzinfo=timezone.utc)
+                        next_retry = (now + timedelta(seconds=60)).isoformat()
+                    storage.save_ai_result(
+                        bid, "pending", reason, attempts, next_retry, updated_at)
+                    counts["pending"] += 1
+                    continue
+                state = "relevant" if relevant else "rejected"
+                storage.save_ai_result(bid, state, reason, 0, None, updated_at)
+                counts[state] += 1
+            notification_requests = 0
+            if not stop_event.is_set():
+                if self._notification_adapter is None:
+                    notifications = self._notification_factory(storage, log_callback)
+                else:
+                    notifications = self._notification_factory(
+                        storage, log_callback, adapter=self._notification_adapter)
+                notification_requests = notifications.send_pending(config, stop_event) or 0
+            return {
+                "status": "stopped" if stop_event.is_set() else "completed",
+                "attempted": attempted, **counts,
+                "stopped": stop_event.is_set(),
+                "notification_attempted": notification_requests > 0,
+                "notification_request_count": notification_requests,
+            }
+        finally:
+            if storage is not None:
+                storage.close()
+            with self._state_lock:
+                self._running = False
+
+    def correct_ai_rejection(self, url, correction_reason="", log_callback=None,
+                             stop_event=None):
+        """User correction enters normal results while respecting switches and the ledger."""
+        self._require_writable_data()
+        url = str(url or "").strip()
+        if not url:
+            raise ValueError("请选择要纠正的已筛除公告")
+        correction_reason = str(correction_reason or "").strip() or "用户纠正为 AI 相关公告"
+        with self._state_lock:
+            if self._running or self._monitoring or self._single_pending is not None:
+                raise RuntimeError("请先停止采集或监控，再纠正 AI 判定")
+            self._running = True
+            self._stop_event = stop_event if stop_event is not None else threading.Event()
+            stop_event = self._stop_event
+        storage = None
+        try:
+            storage = Storage(self.database_file)
+            status = storage.correct_ai_rejection(url, correction_reason, str(self._clock()))
+            attempted = 0
+            if status == "corrected" and not stop_event.is_set():
+                config = self.snapshot().config()
+                if self._notification_adapter is None:
+                    notifications = self._notification_factory(storage, log_callback)
+                else:
+                    notifications = self._notification_factory(
+                        storage, log_callback, adapter=self._notification_adapter)
+                attempted = notifications.send_pending(config, stop_event) or 0
+            return {
+                "status": status,
+                "url": url,
+                "ai_state": "relevant",
+                "notification_attempted": attempted > 0,
+                "notification_request_count": attempted,
+                "stopped": stop_event.is_set(),
+            }
+        finally:
+            if storage is not None:
+                storage.close()
+            with self._state_lock:
+                self._running = False
+
+    @staticmethod
+    def _public_notification_status(required, entries):
+        labels = {"failed": "失败", "submitted": "已提交", "delivered": "已送达"}
+        summary = {status: 0 for status in labels}
+        for entry in entries:
+            entry["status_label"] = labels[entry["status"]]
+            summary[entry["status"]] += 1
+        return {"migration_required": required, "entries": entries, "summary": summary}
+
+    def notification_status(self):
+        """Read the per-target ledger without creating or migrating a database."""
+        if not self.database_file.exists():
+            return self._public_notification_status(False, [])
+        with closing(self._history().connect()) as connection:
+            required = notification_ledger.migration_required(connection)
+            entries = notification_ledger.read_ledger(connection)
+        return self._public_notification_status(required, entries)
+
+    def migrate_notification_ledger(self, confirmed=False):
+        """Explicitly back up and migrate boolean success without inventing receipts."""
+        if not self.database_file.exists():
+            return {"status": "not_required", "backup_file": None, "entry_count": 0}
+        with closing(self._history().connect()) as connection:
+            required = notification_ledger.migration_required(connection)
+            count = len(notification_ledger.read_ledger(connection))
+        if not required:
+            return {"status": "not_required", "backup_file": None, "entry_count": count}
+        if confirmed is not True:
+            return {
+                "status": "confirmation_required",
+                "backup_file": None,
+                "entry_count": count,
+                "message": "迁移会先备份真实 SQLite；历史成功最多成为已提交，明确确认后执行。",
+            }
+        self._require_writable_data()
+        with self._state_lock:
+            if self._running or self._monitoring or self._single_pending is not None:
+                raise RuntimeError("请先停止采集或监控，再迁移通知账本")
+            return notification_ledger.migrate(self.database_file)
+
+    @property
+    def _notification_evidence_file(self):
+        return self.home / EVIDENCE_FILENAME
+
+    def notification_channels(self):
+        """公开渠道能力、验证证据与实际开关；读取状态不会发起第三方请求。"""
+        return channel_catalog(
+            self._load_raw_config(), read_evidence(self._notification_evidence_file))
+
+    def test_notification(self, channel, config, recipient=None, consent=False):
+        """经同意执行一次真实验证；不写公告账本，只保存脱敏的渠道证据。"""
+        channel_id = verification_channel(channel, config)
+        if channel_id in ("tencent_sms", "enterprise_wechat"):
+            return disabled_result(channel_id)
+        if consent is not True:
+            return consent_required(channel_id)
+        error = validation_error(channel_id, config, recipient)
+        self._require_writable_data()
+        try:
+            with self._state_lock:
+                begin_verification(self._notification_evidence_file, channel_id)
+        except (OSError, TypeError, ValueError):
+            return {
+                "ok": False, "status": "evidence_unavailable", "status_label": "证据不可写",
+                "channel": channel_id,
+                "verification_state": "unverified", "release_state": "unverified",
+                "verified_at": None,
+                "message": "数据目录或验证证据不可写；未创建第三方请求。请先修复数据目录。",
+            }
+        if error:
+            with self._state_lock:
+                record_evidence(
+                    self._notification_evidence_file, channel_id,
+                    {"status": "failed"}, self._clock())
+            return {
+                "ok": False, "status": "invalid_configuration", "status_label": "配置无效",
+                "channel": channel_id, "message": error,
+                "verification_state": "failed", "release_state": "unverified",
+                "verified_at": None,
+            }
+        if self._notification_adapter is None:
+            notifications = self._notification_factory(None, None)
+        else:
+            notifications = self._notification_factory(
+                None, None, adapter=self._notification_adapter)
+        result = notifications.send_test(channel, config, recipient)
+        try:
+            with self._state_lock:
+                record_evidence(
+                    self._notification_evidence_file, channel_id, result, self._clock())
+        except (OSError, TypeError, ValueError):
+            result.pop("provider_request_id", None)
+            result.update({
+                "ok": False,
+                "status_label": "证据保存失败",
+                "channel": channel_id,
+                "verification_state": "evidence_error",
+                "verified_at": None,
+                "release_state": "unverified",
+                "evidence": {
+                    "status": "not_run",
+                    "summary": "渠道请求已结束，但本次验证证据未能保存。",
+                },
+                "message": (
+                    result["message"]
+                    + " 验证证据保存失败，本次不得记为已验证；请求已经发出，"
+                      "请不要直接重复可能收费的重试，先检查数据目录。"
+                ),
+            })
+            return result
+        result.pop("provider_request_id", None)
+        record = next(item for item in self.notification_channels()["channels"]
+                      if item["channel"] == channel_id)
+        result.update({
+            "channel": channel_id,
+            "verification_state": record["verification_state"],
+            "verified_at": record["verified_at"],
+            "release_state": record["release_state"],
+            "evidence": record["evidence"],
+        })
+        return result
+
+
+    def ai_review_status(self):
+        """Read state counts and migration truth without creating or changing SQLite."""
+        result = {
+            "migration_required": False, "legacy_pending_count": 0,
+            "relevant": 0, "rejected": 0, "pending": 0, "unscored": 0,
+            "max_automatic_attempts": ai_review.AI_REVIEW_MAX_ATTEMPTS,
+            "retry_delay_seconds": ai_review.AI_REVIEW_DELAY_SECONDS,
+            "historical_rejections_recoverable": False,
+        }
+        if not self.database_file.exists():
+            return result
+        with closing(self._history().connect()) as connection:
+            inspection = ai_review.inspect(connection)
+            result["migration_required"] = inspection["required"]
+            result["legacy_pending_count"] = inspection["legacy_pending_count"]
+            if not inspection["required"] and inspection["bids_present"]:
+                rows = connection.execute("""
+                    SELECT COALESCE(ai_state, ''), COUNT(*) FROM bids GROUP BY COALESCE(ai_state, '')
+                """).fetchall()
+                for state, count in rows:
+                    result[state if state else "unscored"] = count
+        return result
+
+    def migrate_ai_review_states(self, confirmed=False):
+        """Back up and preserve existing pending rows without creating announcements/notices."""
+        if not self.database_file.exists():
+            return {
+                "status": "not_required", "backup_file": None,
+                "legacy_pending_count": 0, "historical_rejections_recoverable": False,
+            }
+        with closing(self._history().connect()) as connection:
+            state = ai_review.inspect(connection)
+        if not state["required"]:
+            return {
+                "status": "not_required", "backup_file": None, **state,
+                "historical_rejections_recoverable": False,
+            }
+        if confirmed is not True:
+            return {
+                "status": "confirmation_required", "backup_file": None, **state,
+                "historical_rejections_recoverable": False,
+                "message": (
+                    "迁移会先备份真实 SQLite，再保留已有待复核公告及原因；不会调用 AI 或通知。"
+                    "过去从未入库的筛除公告无法恢复。明确确认后执行。"
+                ),
+            }
+        self._require_writable_data()
+        with self._state_lock:
+            if self._running or self._monitoring or self._single_pending is not None:
+                raise RuntimeError("请先停止采集或监控，再迁移 AI 三态记录")
+            return ai_review.migrate(self.database_file)
 
     def autostart_status(self):
         """读取当前用户的真实专用设置；普通配置中的旧布尔值不是事实源。"""

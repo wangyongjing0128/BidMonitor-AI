@@ -10,6 +10,9 @@ on:
       - issue/7-credential-manager
       - issue/8-backup-restore
       - issue/9-ai-transparency
+      - issue/10-notification-ledger
+      - issue/11-ai-review-states
+      - issue/12-channel-evidence
       - issue/13-tray-lifecycle
       - issue/14-per-user-installer
   pull_request: {}

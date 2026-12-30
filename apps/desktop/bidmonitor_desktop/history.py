@@ -44,7 +44,70 @@ class History:
         with closing(self.connect()) as db:
             return [r[0] for r in db.execute("SELECT DISTINCT source FROM bids WHERE source<>'' AND NOT notice_noise(title,url) ORDER BY source")]
 
-    def query(self, keyword='', source='', notified='', start='', end='', limit=100, offset=0):
+    @staticmethod
+    def _add_notification_states(connection, rows):
+        """Aggregate target evidence without presenting binary notified as delivery."""
+        labels = {
+            "pending": "待通知", "failed": "失败",
+            "submitted": "已提交", "delivered": "已送达",
+        }
+        table = connection.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='deliveries'"
+        ).fetchone()
+        by_url = {}
+        if table and rows:
+            columns = {
+                row[1] for row in connection.execute("PRAGMA table_info(deliveries)")
+            }
+            state_sql = "d.status" if "status" in columns else (
+                "CASE WHEN d.success = 1 THEN 'submitted' ELSE 'failed' END")
+            variable_limit = connection.getlimit(sqlite3.SQLITE_LIMIT_VARIABLE_NUMBER)
+            chunk_size = min(500, variable_limit) if variable_limit > 0 else 500
+            for start in range(0, len(rows), chunk_size):
+                chunk = rows[start:start + chunk_size]
+                placeholders = ",".join("?" for _row in chunk)
+                targets = connection.execute(f"""
+                    SELECT b.url, {state_sql} FROM deliveries d
+                    JOIN bids b ON b.unique_id = d.bid_id WHERE b.url IN ({placeholders})
+                """, [row["url"] for row in chunk]).fetchall()
+                for url, state in targets:
+                    if state not in ("failed", "submitted", "delivered"):
+                        raise ValueError("未知通知账本状态")
+                    by_url.setdefault(url, []).append(state)
+        for row in rows:
+            states = by_url.get(row["url"], [])
+            if any(state == "failed" for state in states):
+                state = "failed"
+                label = labels[state]
+            elif not row["notified"]:
+                # A submitted subset must not hide targets never attempted after stop.
+                state = "pending"
+                if states and all(state == "delivered" for state in states):
+                    label = "部分目标已送达，其余待通知"
+                elif states:
+                    label = "部分目标已提交，其余待通知"
+                else:
+                    label = labels[state]
+            elif states and all(state == "delivered" for state in states):
+                state = "delivered"
+                label = labels[state]
+            else:
+                # Old notified=1 and old success=1 prove at most submission.
+                state = "submitted"
+                label = labels[state]
+            row["notification_state"] = state
+            row["notification_state_label"] = label
+            if row.get("ai_state") == "rejected":
+                row["notification_state"] = "ai_rejected"
+                row["notification_state_label"] = "已筛除，默认不通知"
+            elif row.get("ai_state") == "pending":
+                row["notification_state"] = "ai_pending"
+                row["notification_state_label"] = "待复核，暂不通知"
+
+    def query(self, keyword='', source='', notified='', start='', end='', limit=100, offset=0,
+              ai_state=''):
+        if ai_state not in ('', 'relevant', 'rejected', 'pending', 'none'):
+            raise ValueError('未知 AI 复核状态')
         for value in (start, end):
             if value:
                 date.fromisoformat(value)
@@ -75,12 +138,36 @@ class History:
         with closing(self.connect()) as db:
             db.row_factory = sqlite3.Row
             db.execute('BEGIN')
+            bid_columns = {row[1] for row in db.execute('PRAGMA table_info(bids)')}
+            has_ai = 'ai_state' in bid_columns
+            if str(notified) == '0' and has_ai:
+                clauses.append("(ai_state IS NULL OR ai_state = 'relevant')")
+            if ai_state:
+                if not has_ai:
+                    return 0, []
+                clauses.append('ai_state IS NULL' if ai_state == 'none' else 'ai_state=?')
+                if ai_state != 'none':
+                    args.append(ai_state)
+            where = ' WHERE ' + ' AND '.join(clauses) if clauses else ''
             total = db.execute('SELECT COUNT(*) FROM bids' + where, args).fetchone()[0]
-            sql = 'SELECT title,publish_date,source,purchaser,notified,url,created_at FROM bids' + where + ' ORDER BY created_at DESC,id DESC'
+            ai_columns = ('ai_state,ai_reason,ai_attempt_count,ai_next_retry_at,ai_updated_at,'
+                          'ai_correction_reason,ai_corrected_at') if has_ai else (
+                              "NULL ai_state,'' ai_reason,0 ai_attempt_count,"
+                              "NULL ai_next_retry_at,NULL ai_updated_at,"
+                              "'' ai_correction_reason,NULL ai_corrected_at")
+            sql = ('SELECT title,publish_date,source,purchaser,notified,url,created_at,'
+                   + ai_columns + ' FROM bids' + where +
+                   ' ORDER BY created_at DESC,id DESC')
             if limit is not None:
                 sql += ' LIMIT ? OFFSET ?'
                 args.extend([max(1, int(limit)), max(0, int(offset))])
-            return total, [dict(r) for r in db.execute(sql, args)]
+            rows = [dict(r) for r in db.execute(sql, args)]
+            labels = {'relevant': 'AI 相关公告', 'rejected': '已筛除公告',
+                      'pending': '待复核公告'}
+            for row in rows:
+                row['ai_state_label'] = labels.get(row['ai_state'], '无 AI 判定')
+            self._add_notification_states(db, rows)
+            return total, rows
 
     def export(self, path, **filters):
         total, rows = self.query(**filters, limit=None)
@@ -91,8 +178,15 @@ class History:
 
         with open(path, 'w', encoding='utf-8-sig', newline='') as stream:
             writer = csv.writer(stream)
-            writer.writerow(['标题', '发布日期', '来源', '采购单位', '通知状态', '原文链接', '入库时间'])
+            writer.writerow([
+                '标题', '发布日期', '来源', '采购单位', 'AI 判定', 'AI 理由',
+                'AI 复核轮次', '下次复核时间', '人工纠正理由', '通知状态', '原文链接', '入库时间',
+            ])
+            keys = (
+                'title', 'publish_date', 'source', 'purchaser', 'ai_state_label',
+                'ai_reason', 'ai_attempt_count', 'ai_next_retry_at',
+                'ai_correction_reason', 'notification_state_label', 'url', 'created_at',
+            )
             for row in rows:
-                row['notified'] = '已完成通知' if row['notified'] else '待通知'
-                writer.writerow([safe(row[k]) for k in ('title', 'publish_date', 'source', 'purchaser', 'notified', 'url', 'created_at')])
+                writer.writerow([safe(row[k]) for k in keys])
         return total

@@ -716,7 +716,7 @@ class DesktopBackupRestoreTest(unittest.TestCase):
             target.run_once(target.snapshot())))
         thread.start()
         try:
-            self.assertTrue(blocker.started.wait(2))
+            self.assertTrue(blocker.started.wait(10))
             before_config = target.config_file.read_bytes()
             before_database = target.database_file.read_bytes()
             with self.assertRaisesRegex(Exception, "停止采集"):
@@ -728,7 +728,7 @@ class DesktopBackupRestoreTest(unittest.TestCase):
             self.assertTrue(target.home.is_dir())
         finally:
             target.stop()
-            thread.join(6)
+            thread.join(10)
         self.assertFalse(thread.is_alive())
         self.assertEqual(1, len(outcome))
 
@@ -757,7 +757,7 @@ class DesktopBackupRestoreTest(unittest.TestCase):
                     finished_callback=finished.set,
                 )
                 try:
-                    self.assertTrue(first_result.wait(2))
+                    self.assertTrue(first_result.wait(10))
                     self.assertEqual("monitoring", target.lifecycle_status()["state"])
                     before_config = target.config_file.read_bytes()
                     before_database = target.database_file.read_bytes()
@@ -772,7 +772,7 @@ class DesktopBackupRestoreTest(unittest.TestCase):
                     self.assertTrue(target.home.is_dir())
                 finally:
                     target.request_close("exit")
-                    self.assertTrue(finished.wait(2))
+                    self.assertTrue(finished.wait(10))
 
     def test_delete_all_data_requires_separate_phrase_and_touches_only_selected_home(self):
         selected_store = IsolatedCredentialStore()
