@@ -173,7 +173,9 @@ begin
   begin
     if RequestedConfirmation <> '彻底删除桌面数据' then
     begin
-      MsgBox('/DELETEDATA 确认短语不正确。卸载已停止，用户数据保持不变。', mbError, MB_OK);
+      { Custom MsgBox is not reliably suppressed by /VERYSILENT or /SUPPRESSMSGBOXES. }
+      if not UninstallSilent then
+        MsgBox('/DELETEDATA 确认短语不正确。卸载已停止，用户数据保持不变。', mbError, MB_OK);
       exit;
     end;
     DeleteConfirmed := True;

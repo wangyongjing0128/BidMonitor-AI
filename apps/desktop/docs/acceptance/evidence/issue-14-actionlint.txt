@@ -45,3 +45,12 @@ Real failure: wrong-delete-confirmation Popen WinError 2; 04 log created unins00
 Fix: settle HKCU/files after uninstall, then resolve and stabilize the newly registered uninsNNN.exe before reuse.
 Tests: 207 desktop tests OK (15.436s); actionlint all workflows exit 0, no diagnostics.
 Remaining boundaries: cross-version upgrade and standard-user token not tested.
+
+2026-12-30 silent wrong-confirmation and timeout-cleanup fix after run 52658019820 (evidence e2757a5):
+Installer SHA-256: 82fa3f8dc897ef7a1c2f505fc74a7528648bb4357f5bb9b3d57b035888320080
+Real passes: fresh/data/upgrade/recovery/default-retain/reinstall and stable registered unins000.
+Real failure: wrong phrase timeout; parent exit 1 but unins000.dat remained locked and cleanup hit WinError 32.
+Product fix: no custom MsgBox for silent wrong confirmation; immediate non-zero InitializeUninstall=False.
+Cleanup fix: taskkill parent/child tree plus bounded exclusive-reopen checks before any later scenario.
+Tests: 209 desktop tests OK (15.080s); actionlint all workflows exit 0, no diagnostics.
+Remaining boundaries: new native rerun, cross-version upgrade and standard-user token not tested.

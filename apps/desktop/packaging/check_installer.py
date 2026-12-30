@@ -70,6 +70,64 @@ def isolated_environment(root):
     return environment, sorted(environment)
 
 
+def terminate_process_tree(process, environment):
+    """Terminate the actual Windows parent/child tree; never treat kill(parent) as sufficient."""
+    if os.name != "nt":
+        process.kill()
+        return {"method": "process.kill", "status": "issued"}
+    completed = subprocess.run(
+        ["taskkill", "/PID", str(process.pid), "/T", "/F"],
+        env=environment, capture_output=True, text=True, encoding="utf-8",
+        errors="replace", timeout=30,
+    )
+    if completed.returncode and process.poll() is None:
+        process.kill()
+    # Do not copy taskkill output: it is unnecessary evidence and can expose host details.
+    return {
+        "method": "taskkill-tree", "status": "issued",
+        "exit_code": completed.returncode, "output": "omitted",
+    }
+
+
+def wait_for_uninstall_handles_released(program, timeout=30, poll_interval=0.25):
+    """Wait until native uninstall files can be reopened exclusively or no longer exist."""
+    if os.name != "nt":
+        return {"status": "not_applicable_non_windows"}
+    program = Path(program).expanduser().resolve()
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    create_file = kernel32.CreateFileW
+    create_file.argtypes = [
+        ctypes.c_wchar_p, ctypes.c_uint32, ctypes.c_uint32, ctypes.c_void_p,
+        ctypes.c_uint32, ctypes.c_uint32, ctypes.c_void_p,
+    ]
+    create_file.restype = ctypes.c_void_p
+    invalid = ctypes.c_void_p(-1).value
+    deadline = time.monotonic() + timeout
+    stable = 0
+    while True:
+        pending = set()
+        for pattern in ("unins*.exe", "unins*.dat", "unins*.tmp", "_iu*.tmp"):
+            pending.update(path for path in program.glob(pattern) if path.is_file())
+        blocked = []
+        for path in sorted(pending):
+            handle = create_file(
+                str(path), 0x80000000 | 0x40000000, 0, None, 3, 0x80, None)
+            if handle == invalid:
+                code = ctypes.get_last_error()
+                if code in (2, 32, 33):
+                    if code in (32, 33):
+                        blocked.append(path.name)
+                    continue
+                raise AcceptanceError(f"无法核验卸载文件句柄释放：{path.name}，Win32 {code}")
+            kernel32.CloseHandle(ctypes.c_void_p(handle))
+        stable = stable + 1 if not blocked else 0
+        if stable >= 2:
+            return {"status": "released", "stable_polls": stable, "blocked_files": []}
+        if time.monotonic() >= deadline:
+            raise AcceptanceError(f"卸载父子进程仍持有文件句柄：{blocked}")
+        time.sleep(poll_interval)
+
+
 def run_process(executable, arguments, environment, evidence, kind, timeout,
                 expected_exit=0, cwd=None):
     """Always execute the supplied native artifact; there is intentionally no script fallback."""
@@ -92,13 +150,21 @@ def run_process(executable, arguments, environment, evidence, kind, timeout,
     try:
         stdout, stderr = process.communicate(timeout=timeout)
     except subprocess.TimeoutExpired:
-        process.kill()
-        stdout, stderr = process.communicate()
+        cleanup = terminate_process_tree(process, environment)
+        try:
+            stdout, stderr = process.communicate(timeout=10)
+        except subprocess.TimeoutExpired:
+            process.kill()
+            stdout, stderr = process.communicate()
         record.update({
             "status": "timeout", "exit_code": process.returncode,
             "stdout": stdout[-6000:], "stderr": stderr[-6000:],
+            "tree_cleanup": cleanup,
         })
-        raise AcceptanceError(f"真实 {kind} 进程超时：{arguments}") from None
+        if kind.startswith("uninstaller-"):
+            record["handle_release"] = wait_for_uninstall_handles_released(
+                Path(executable).resolve().parent, timeout=30)
+        raise AcceptanceError(f"真实 {kind} 进程超时，已请求进程树清理：{arguments}") from None
     record.update({
         "status": "exited", "exit_code": process.returncode,
         "duration_seconds": round(time.monotonic() - started, 3),
@@ -573,9 +639,12 @@ def run_blackbox(args, evidence):
                 program, timeout=args.timeout)
             if wrong_uninstaller != uninstaller:
                 raise AcceptanceError("错误确认场景前后注册卸载器发生意外变化")
+            wrong_handle_release = wait_for_uninstall_handles_released(
+                program, timeout=min(30, args.timeout))
             evidence["scenarios"]["uninstall_wrong_confirmation"] = {
                 "status": "passed", "nonzero_exit": True, "data_retained": True,
                 "registered_uninstaller": wrong_stability,
+                "handle_release": wrong_handle_release,
             }
             run_process(
                 uninstaller,

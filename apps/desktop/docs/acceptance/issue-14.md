@@ -2,7 +2,7 @@
 
 验证日期：2026-12-29；2026-12-30 追加首次云端失败及修复。分支 `issue/14-per-user-installer`，基线 `aa224b6cd152e44923dad539a034204d0883ae83`（已集成 #2–#9/#13）。本子分支只提交本地实现，并按主代理明确要求合并 integration 修复；不推送、不关闭 Issue，也不创建正式 Release。
 
-**当前结论：`e302f87` 已完成真实 ISCC 编译并进入原生安装黑盒；fresh/data/upgrade/failed recovery/default retain 均有真实通过证据，但 wrong-delete-confirmation 因旧卸载器路径发生 WinError 2。当前修复 HEAD 尚未推送，错误确认及后续明确删除仍待云端复验。跨版本升级和标准用户 token 继续标记为未实测。**
+**当前结论：真实原生黑盒已覆盖并通过 fresh/data/upgrade/recovery/default retain/reinstall；run 52658019820 进一步证明重装注册的 unins000 稳定存在，但 wrong `/DELETEDATA=错误短语` 因 silent 自定义对话框 timeout，并留下 unins000.dat 占用。当前修复 HEAD 尚未推送，错误确认、明确删除及超时清理仍需云端复验。跨版本升级和标准用户 token 继续标记为未实测。**
 
 ## 2026-12-30 首次云端失败与修复
 
@@ -81,6 +81,26 @@ workflow 中不再存在 `ISCC /?`、帮助输出/退出码、帮助内容匹配
 4. 新增记录轨迹编排回归，覆盖逐步消失、重装后 `unins001` 重绑定及完整调用顺序。这些本地测试不冒充原生 Windows 验收，只有新 HEAD 的真实 run 能解除上述失败。
 
 本轮完整桌面套件 **207 tests，OK（15.436s）**；actionlint 1.7.7 全部 workflow 无诊断。真实证据中的 `execution_token.is_admin=true`、`standard_user_acceptance=not_run_admin_runner`，升级仍为 `same_version_overinstall`；两个边界均未宣称实测通过。
+
+## 2026-12-30 silent 错误确认阻塞与进程树清理修复
+
+原生 run [52658019820](https://github.com/wangyongjing0128/BidMonitor-AI/actions/runs/52658019820) 的证据提交为 `e2757a5bcade687307ba20df70799be73454582d`，安装器 SHA-256 为 **`82fa3f8dc897ef7a1c2f505fc74a7528648bb4357f5bb9b3d57b035888320080`**。原始失败 JSON 已保存为 `evidence/issue-14-native-52658019820.json`（仅 UTF-8/LF 规范化）。
+
+真实通过范围为 fresh、data、upgrade、failed recovery、default retain 和 reinstall；重装后注册的 `unins000.exe` 连续稳定存在，证明上一轮重绑定有效。随后 wrong `/DELETEDATA=错误短语` 没有立即非零返回，而是 timeout；父进程最终记录退出码 1，但 `unins000.dat` 仍被占用，临时目录清理以 WinError 32 覆盖原始超时。旧 run 的进程残留不被描述为已远程清理。
+
+### 产品卸载脚本修复
+
+`InitializeUninstall` 的错误短语分支原先无条件调用自定义 `MsgBox`。`/VERYSILENT`/`/SUPPRESSMSGBOXES` 不能可靠抑制这种代码自定义对话框，因此无人值守黑盒会等待人工操作。现在：
+
+- `UninstallSilent=True` 时不显示 MsgBox，直接 `InitializeUninstall=False` 并非零退出；
+- 交互模式仍显示明确中文错误；
+- 错误短语不删除数据，后续只有完整正确短语才进入删除流程；完整场景保留，没有改为 skip。
+
+### 黑盒 timeout 清理修复
+
+旧代码只 `process.kill()` 父进程。新代码在 Windows 使用 `taskkill /PID <实际PID> /T /F` 请求终止真实父子进程树，记录清理方法和退出码但省略不必要原生命令输出；随后等待主进程收尾，并对现存 `unins*.exe/.dat/.tmp` 与 `_iu*.tmp` 做有界、连续两次独占打开/立即关闭检查，证明相关句柄已释放。文件不存在视为已经清理；仍占用或无法完成清理会使验收失败，不留下“超时但成功”的记录。
+
+正常 wrong 非零退出后、正确短语删除前，也增加同一句柄释放检查，防止复制卸载子进程跨入下一场景。新增产品分支和进程编排回归；本地全套 **209 tests，OK（15.080s）**，actionlint 1.7.7 全部 workflow 无诊断。它们不替代新 HEAD 的真实原生复验。标准用户 token 与跨版本升级仍未实测。
 
 ## 验收项逐项证据
 

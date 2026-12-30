@@ -168,5 +168,15 @@ class InstallerPackageCommandTest(unittest.TestCase):
         self.assertNotIn('"status": "passed"', verified.stdout)
 
 
+    def test_wrong_delete_confirmation_never_shows_a_blocking_dialog_when_silent(self):
+        script = SCRIPT.with_name("installer.iss").read_text(encoding="utf-8")
+        branch = script.split("if RequestedConfirmation <> '彻底删除桌面数据' then", 1)[1]
+        branch = branch.split("DeleteConfirmed := True", 1)[0]
+
+        self.assertIn("if not UninstallSilent then", branch)
+        self.assertLess(branch.index("if not UninstallSilent then"), branch.index("MsgBox("))
+        self.assertIn("exit;", branch)
+
+
 if __name__ == "__main__":
     unittest.main()

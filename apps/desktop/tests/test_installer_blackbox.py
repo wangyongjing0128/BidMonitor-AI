@@ -101,6 +101,7 @@ class InstallerUninstallOrchestrationTest(unittest.TestCase):
         rebound = source.index("uninstaller, reinstall_uninstaller = wait_for_installed_uninstaller")
         wrong = source.index('"uninstaller-wrong-delete-confirmation"')
         wrong_stable = source.index("wrong_uninstaller, wrong_stability = wait_for_installed_uninstaller")
+        wrong_release = source.index("wrong_handle_release = wait_for_uninstall_handles_released")
         explicit = source.index('"uninstaller-explicit-delete"')
         deleted = source.index("delete_settlement = wait_for_uninstall_to_settle")
 
@@ -109,8 +110,44 @@ class InstallerUninstallOrchestrationTest(unittest.TestCase):
         self.assertLess(reinstall, rebound)
         self.assertLess(rebound, wrong)
         self.assertLess(wrong, wrong_stable)
-        self.assertLess(wrong_stable, explicit)
+        self.assertLess(wrong_stable, wrong_release)
+        self.assertLess(wrong_release, explicit)
         self.assertLess(explicit, deleted)
+
+    def test_timeout_kills_native_tree_and_waits_for_uninstall_handles(self):
+        class TimedOutProcess:
+            pid = 2740
+            returncode = 1
+
+            def __init__(self):
+                self.calls = 0
+
+            def kill(self):
+                self.returncode = 1
+
+            def communicate(self, timeout=None):
+                self.calls += 1
+                if self.calls == 1:
+                    raise subprocess.TimeoutExpired("unins000.exe", timeout)
+                return "", ""
+
+        process = TimedOutProcess()
+        evidence = {"processes": []}
+        with tempfile.TemporaryDirectory() as directory, \
+                patch.object(check_installer.subprocess, "Popen", return_value=process), \
+                patch.object(check_installer, "terminate_process_tree", create=True) as terminate, \
+                patch.object(
+                    check_installer, "wait_for_uninstall_handles_released", create=True) as released:
+            with self.assertRaises(check_installer.AcceptanceError):
+                check_installer.run_process(
+                    Path(directory) / "unins000.exe", ["/DELETEDATA=错误短语"], {},
+                    evidence, "uninstaller-wrong-delete-confirmation", 1,
+                    expected_exit=None,
+                )
+
+        terminate.assert_called_once()
+        released.assert_called_once()
+        self.assertEqual("timeout", evidence["processes"][0]["status"])
 
 
 if __name__ == "__main__":
