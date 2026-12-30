@@ -19,6 +19,20 @@ on:
         description: "DPI 不匹配时写入当前用户的 Windows DPI 注册表；不注销，后续仍核验真实窗口 DPI"
         type: boolean
         default: true
+  workflow_call:
+    inputs:
+      self_hosted:
+        description: "发布流程固定使用 hosted Windows；保留其他调用方的 self-hosted 选择"
+        type: boolean
+        default: false
+      scale:
+        description: "真实 GUI 缩放矩阵；发布验收使用 both"
+        type: string
+        default: "both"
+      write_dpi_registry:
+        description: "DPI 不匹配时写入当前用户注册表；仍以真实窗口 DPI 为准"
+        type: boolean
+        default: true
   push:
     paths:
       - "apps/desktop/**"
@@ -43,7 +57,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        scale: ${{ github.event_name == 'workflow_dispatch' && inputs.scale != 'both' && fromJSON(format('[{0}]', inputs.scale)) || fromJSON('[100, 150]') }}
+        scale: ${{ (inputs.scale == '100' && fromJSON('[100]')) || (inputs.scale == '150' && fromJSON('[150]')) || fromJSON('[100, 150]') }}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
@@ -73,7 +87,7 @@ jobs:
         shell: pwsh
         env:
           SCALE: ${{ matrix.scale }}
-          WRITE_DPI_REGISTRY: ${{ github.event_name != 'workflow_dispatch' || inputs.write_dpi_registry }}
+          WRITE_DPI_REGISTRY: ${{ (github.event_name != 'workflow_dispatch' && github.event_name != 'workflow_call') || inputs.write_dpi_registry }}
         run: |
           $ErrorActionPreference = "Stop"
           $scale = [int]$env:SCALE

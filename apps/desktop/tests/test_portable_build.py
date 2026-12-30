@@ -6,6 +6,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 
 SCRIPT = Path(__file__).resolve().parents[1] / "packaging" / "build_portable.py"
@@ -90,7 +91,89 @@ class PortableBuildCommandTest(unittest.TestCase):
             for module in graph
         ))
 
-    def test_public_build_command_invokes_onedir_and_packages_its_output(self):
+    def test_public_build_default_base_version_follows_the_single_version_source(self):
+        from apps.desktop.bidmonitor_desktop import version as version_module
+        from apps.desktop.packaging import build_portable
+
+        with tempfile.TemporaryDirectory() as directory, \
+                patch.object(version_module, "VERSION", "9.8.7"), \
+                patch.object(build_portable, "run") as run:
+            root = Path(directory)
+            status = build_portable.main([
+                "--output-dir", str(root / "delivery"), "--work-dir", str(root / "work"),
+                "--commit", COMMIT,
+            ])
+
+        self.assertEqual(0, status)
+        self.assertEqual(2, run.call_count)
+        package_command = run.call_args_list[1].args[0]
+        self.assertEqual("9.8.7", package_command[package_command.index("--base-version") + 1])
+
+    def test_public_build_subprocess_default_base_version_comes_from_version_py(self):
+        import zipfile
+        from apps.desktop.bidmonitor_desktop.version import VERSION
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            fake_module = root / "fake" / "PyInstaller"
+            fake_module.mkdir(parents=True)
+            (fake_module / "__init__.py").write_text("", encoding="utf-8")
+            (fake_module / "__main__.py").write_text(
+                "import sys\n"
+                "from pathlib import Path\n"
+                "args = sys.argv[1:]\n"
+                "value = lambda name: args[args.index(name) + 1]\n"
+                "target = Path(value('--distpath')) / value('--name')\n"
+                "(target / '_internal').mkdir(parents=True)\n"
+                "(target / 'BidMonitorDesktop.exe').write_bytes(b'fake exe')\n"
+                "(target / '_internal' / 'python312.dll').write_bytes(b'fake runtime')\n",
+                encoding="utf-8",
+            )
+            environment = os.environ.copy()
+            environment["PYTHONPATH"] = str(fake_module.parent)
+            environment.update({"PYTHONUTF8": "1", "PYTHONIOENCODING": "utf-8"})
+            output = root / "delivery"
+
+            completed = subprocess.run(
+                [
+                    sys.executable, "-P", str(SCRIPT),
+                    "--output-dir", output, "--work-dir", root / "work",
+                    "--commit", COMMIT, "--source-date-epoch", "1767000000",
+                ],
+                capture_output=True, text=True, encoding="utf-8", timeout=20, env=environment,
+            )
+
+            self.assertEqual(0, completed.returncode, completed.stderr)
+            archive = output / f"BidMonitorDesktop-{VERSION}-dev.{COMMIT[:12]}-windows-x64.zip"
+            self.assertTrue(archive.is_file())
+            with zipfile.ZipFile(archive) as package:
+                info = json.loads(package.read("BidMonitorDesktop/BUILD-INFO.json"))
+            self.assertEqual(VERSION, info["base_version"])
+            self.assertEqual(f"{VERSION}-dev", info["version"])
+            self.assertEqual("development", info["release_channel"])
+            self.assertIsNone(info["release_tag"])
+            self.assertFalse(info["formal_release"])
+
+    def test_public_build_rejects_invalid_release_tag_or_base_version_before_pyinstaller(self):
+        from apps.desktop.packaging import build_portable
+
+        for extra in (
+                ["--release-tag", "v1.7.9"],
+                ["--release-tag", "v1.8.0-rc.0"],
+                ["--base-version", "1.7.9", "--release-tag", "v1.8.0"],
+                ["--base-version", "not-a-version"]):
+            with self.subTest(extra=extra), \
+                    tempfile.TemporaryDirectory() as directory, \
+                    patch.object(build_portable, "run") as run:
+                root = Path(directory)
+                status = build_portable.main([
+                    "--output-dir", str(root / "delivery"), "--work-dir", str(root / "work"),
+                    "--commit", COMMIT, *extra,
+                ])
+                self.assertEqual(1, status)
+                run.assert_not_called()
+
+    def test_public_build_command_invokes_onedir_and_packages_confirmed_stable_output(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             fake_module = root / "fake" / "PyInstaller"
@@ -120,7 +203,7 @@ class PortableBuildCommandTest(unittest.TestCase):
                     sys.executable, "-P", str(SCRIPT),
                     "--output-dir", output, "--work-dir", root / "work",
                     "--commit", COMMIT, "--run-id", "12345", "--run-attempt", "1",
-                    "--source-date-epoch", "1767000000",
+                    "--source-date-epoch", "1767000000", "--release-tag", "v1.8.0",
                 ],
                 capture_output=True, text=True, encoding="utf-8", timeout=20, env=environment,
             )
@@ -136,7 +219,7 @@ class PortableBuildCommandTest(unittest.TestCase):
             self.assertRegex(requirements, r"(?m)^pystray(?:>=|==)")
             self.assertEqual(SCRIPT.with_name("portable_entry.py"), Path(arguments[-1]))
             archive = output / (
-                "BidMonitorDesktop-1.8.0-dev.0123456789ab-windows-x64.zip"
+                "BidMonitorDesktop-1.8.0.0123456789ab-windows-x64.zip"
             )
             self.assertTrue(archive.is_file())
             self.assertTrue(Path(str(archive) + ".sha256").is_file())

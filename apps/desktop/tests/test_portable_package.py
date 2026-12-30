@@ -1,6 +1,4 @@
-import contextlib
 import hashlib
-import io
 import json
 import os
 import subprocess
@@ -9,7 +7,6 @@ import tempfile
 import unittest
 import zipfile
 from pathlib import Path
-from unittest.mock import patch
 
 
 SCRIPT = Path(__file__).resolve().parents[1] / "packaging" / "portable_package.py"
@@ -158,19 +155,13 @@ class PortablePackageCommandTest(unittest.TestCase):
 
 
     def test_public_build_command_distinguishes_release_candidate_from_development(self):
-        from apps.desktop.packaging import portable_package
-        from apps.desktop.bidmonitor_desktop import version as version_module
+        completed = self.command(
+            "build", "--onedir", self.onedir, "--output-dir", self.output,
+            "--commit", COMMIT, "--source-date-epoch", "1767000000",
+            "--release-tag", "v1.8.0-rc.2",
+        )
 
-        with patch.object(version_module, "RELEASE_CHANNEL", "release-candidate"), \
-                patch.object(version_module, "RELEASE_CANDIDATE", 2), \
-                contextlib.redirect_stdout(io.StringIO()), \
-                contextlib.redirect_stderr(io.StringIO()):
-            status = portable_package.main([
-                "build", "--onedir", str(self.onedir), "--output-dir", str(self.output),
-                "--commit", COMMIT, "--source-date-epoch", "1767000000",
-            ])
-
-        self.assertEqual(0, status)
+        self.assertEqual(0, completed.returncode, completed.stderr)
         archive = self.output / (
             "BidMonitorDesktop-1.8.0-rc.2.0123456789ab-windows-x64.zip"
         )
@@ -182,6 +173,60 @@ class PortablePackageCommandTest(unittest.TestCase):
         self.assertEqual(2, info["release_candidate"])
         self.assertNotIn("development", info["milestone"])
 
+
+    def test_public_build_command_binds_rc_and_stable_packages_to_release_tags(self):
+        cases = (
+            ("v1.8.0-rc.3", "1.8.0-rc.3", "release-candidate", 3, False),
+            ("v1.8.0", "1.8.0", "stable", None, True),
+        )
+        for tag, version, channel, candidate, formal in cases:
+            with self.subTest(tag=tag):
+                output = self.root / ("delivery-" + tag)
+                completed = self.command(
+                    "build", "--onedir", self.onedir, "--output-dir", output,
+                    "--commit", COMMIT, "--source-date-epoch", "1767000000",
+                    "--release-tag", tag,
+                )
+                self.assertEqual(0, completed.returncode, completed.stderr)
+                archive = output / (
+                    f"BidMonitorDesktop-{version}.{COMMIT[:12]}-windows-x64.zip"
+                )
+                with zipfile.ZipFile(archive) as package:
+                    info = json.loads(package.read("BidMonitorDesktop/BUILD-INFO.json"))
+                manifest = json.loads(Path(str(archive) + ".manifest.json").read_text(encoding="utf-8"))
+                for observed in (info, manifest):
+                    self.assertEqual(version, observed["version"])
+                    self.assertEqual(channel, observed["release_channel"])
+                    self.assertEqual(candidate, observed["release_candidate"])
+                    self.assertEqual(tag, observed["release_tag"])
+                    self.assertEqual(formal, observed["formal_release"])
+                verified = self.command("verify", "--archive", archive)
+                self.assertEqual(0, verified.returncode, verified.stderr)
+
+
+    def test_verify_rejects_manifest_release_tag_or_formal_flag_tampering(self):
+        built = self.command(
+            "build", "--onedir", self.onedir, "--output-dir", self.output,
+            "--commit", COMMIT, "--source-date-epoch", "1767000000",
+            "--release-tag", "v1.8.0-rc.3",
+        )
+        self.assertEqual(0, built.returncode, built.stderr)
+        archive = self.output / f"BidMonitorDesktop-1.8.0-rc.3.{COMMIT[:12]}-windows-x64.zip"
+        manifest_path = Path(str(archive) + ".manifest.json")
+        original = manifest_path.read_text(encoding="utf-8")
+        for change in (
+                {"release_tag": "v1.8.0-rc.4"},
+                {"release_tag": "v1.8.0"},
+                {"formal_release": True},
+                {"release_channel": "development", "release_candidate": None}):
+            with self.subTest(change=change):
+                manifest = json.loads(original)
+                manifest.update(change)
+                manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+                verified = self.command("verify", "--archive", archive)
+                self.assertNotEqual(0, verified.returncode)
+                self.assertNotIn('"status": "passed"', verified.stdout)
+        manifest_path.write_text(original, encoding="utf-8")
 
     def test_public_build_command_accepts_controlled_previous_base_version(self):
         completed = self.command(

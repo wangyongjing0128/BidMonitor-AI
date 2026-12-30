@@ -1,0 +1,199 @@
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import unittest
+import hashlib
+import stat
+from pathlib import Path
+
+
+ROOT = Path(__file__).resolve().parents[3]
+SCRIPT = ROOT / "apps" / "desktop" / "packaging" / "release.py"
+COMMIT = "0123456789abcdef0123456789abcdef01234567"
+
+
+class ReleasePlanCommandTest(unittest.TestCase):
+    def command(self, *arguments):
+        environment = os.environ.copy()
+        environment.update({"PYTHONUTF8": "1", "PYTHONIOENCODING": "utf-8"})
+        return subprocess.run(
+            [sys.executable, "-P", str(SCRIPT), *map(str, arguments)],
+            capture_output=True, text=True, encoding="utf-8", timeout=20,
+            env=environment,
+        )
+
+    def test_plan_distinguishes_matching_rc_and_stable_release_tags(self):
+        candidate = self.command("plan", "--tag", "v1.8.0-rc.2", "--commit", COMMIT)
+        self.assertEqual(0, candidate.returncode, candidate.stderr)
+        candidate_plan = json.loads(candidate.stdout)
+        self.assertEqual("1.8.0-rc.2", candidate_plan["version"])
+        self.assertEqual("release-candidate", candidate_plan["release_channel"])
+        self.assertEqual(2, candidate_plan["release_candidate"])
+        self.assertTrue(candidate_plan["prerelease"])
+        self.assertFalse(candidate_plan["formal_release"])
+        self.assertEqual(COMMIT, candidate_plan["commit"])
+
+        stable = self.command("plan", "--tag", "v1.8.0", "--commit", COMMIT)
+        self.assertEqual(0, stable.returncode, stable.stderr)
+        stable_plan = json.loads(stable.stdout)
+        self.assertEqual("1.8.0", stable_plan["version"])
+        self.assertEqual("stable", stable_plan["release_channel"])
+        self.assertIsNone(stable_plan["release_candidate"])
+        self.assertFalse(stable_plan["prerelease"])
+        self.assertTrue(stable_plan["formal_release"])
+
+    def test_plan_rejects_unrelated_malformed_and_non_release_tags(self):
+        for tag in ("v1.7.9", "v1.8.1", "v1.8.0-rc.0", "v1.8.0-dev", "release-1.8.0"):
+            with self.subTest(tag=tag):
+                completed = self.command("plan", "--tag", tag, "--commit", COMMIT)
+                self.assertNotEqual(0, completed.returncode)
+                self.assertNotIn('"status": "passed"', completed.stdout)
+                self.assertIn("发布标签", completed.stderr)
+
+    def test_identity_for_tag_reads_version_py_dynamically(self):
+        from unittest.mock import patch
+        from apps.desktop.bidmonitor_desktop import version as version_module
+        from apps.desktop.packaging.release_identity import ReleaseTagError, identity_for_tag
+
+        with patch.object(version_module, "VERSION", "9.8.7"):
+            stable = identity_for_tag("v9.8.7", COMMIT)
+            self.assertEqual("9.8.7", stable["version"])
+            self.assertEqual("stable", stable["release_channel"])
+            candidate = identity_for_tag("v9.8.7-rc.4", COMMIT)
+            self.assertEqual("9.8.7-rc.4", candidate["version"])
+            with self.assertRaises(ReleaseTagError):
+                identity_for_tag("v1.8.0", COMMIT)
+
+
+class ReleaseDeliveryCommandTest(unittest.TestCase):
+    def setUp(self):
+        self.temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temporary.cleanup)
+        self.root = Path(self.temporary.name)
+
+    def command(self, script, *arguments):
+        environment = os.environ.copy()
+        environment.update({"PYTHONUTF8": "1", "PYTHONIOENCODING": "utf-8"})
+        return subprocess.run(
+            [sys.executable, "-P", str(script), *map(str, arguments)],
+            capture_output=True, text=True, encoding="utf-8", timeout=20,
+            env=environment,
+        )
+
+    def build_packages(self, root, tag, commit=COMMIT):
+        onedir = root / "onedir" / "BidMonitorDesktop"
+        (onedir / "_internal").mkdir(parents=True)
+        (onedir / "BidMonitorDesktop.exe").write_bytes(b"synthetic executable; not native acceptance")
+        (onedir / "_internal" / "python312.dll").write_bytes(b"synthetic runtime")
+        portable_dir = root / "portable"
+        built = self.command(
+            ROOT / "apps/desktop/packaging/portable_package.py", "build",
+            "--onedir", onedir, "--output-dir", portable_dir, "--commit", commit,
+            "--source-date-epoch", "1767000000", "--release-tag", tag,
+        )
+        self.assertEqual(0, built.returncode, built.stderr)
+
+        fake_python = root / "fake_iscc.py"
+        fake_python.write_text(
+            "import sys\nfrom pathlib import Path\n"
+            "defines = dict(arg[2:].split('=', 1) for arg in sys.argv[1:] if arg.startswith('/D'))\n"
+            "output = Path(defines['OutputDir']) / (defines['OutputBaseFilename'] + '.exe')\n"
+            "output.parent.mkdir(parents=True, exist_ok=True)\n"
+            "output.write_bytes(b'fake compiler output; not installer acceptance')\n",
+            encoding="utf-8",
+        )
+        if os.name == "nt":
+            iscc = root / "fake-iscc.cmd"
+            iscc.write_text(f'@"{sys.executable}" -P "%~dp0fake_iscc.py" %*\n', encoding="utf-8")
+        else:
+            iscc = root / "fake-iscc"
+            iscc.write_text(
+                "#!" + sys.executable + " -P\n"
+                + 'import runpy; runpy.run_path("' + str(fake_python) + '", run_name="__main__")\n',
+                encoding="utf-8",
+            )
+            iscc.chmod(iscc.stat().st_mode | stat.S_IXUSR)
+        installer_dir = root / "installer"
+        installed = self.command(
+            ROOT / "apps/desktop/packaging/installer_package.py", "build",
+            "--onedir", onedir, "--output-dir", installer_dir, "--iscc", iscc,
+            "--commit", commit, "--release-tag", tag,
+        )
+        self.assertEqual(0, installed.returncode, installed.stderr)
+        return portable_dir, installer_dir
+
+    def test_finalize_and_verify_create_a_complete_hashed_rc_and_stable_delivery(self):
+        for tag, version, channel, formal in (
+                ("v1.8.0-rc.1", "1.8.0-rc.1", "release-candidate", False),
+                ("v1.8.0", "1.8.0", "stable", True)):
+            with self.subTest(tag=tag):
+                case = self.root / tag
+                case.mkdir()
+                portable, installer = self.build_packages(case, tag)
+                delivery = case / "delivery"
+                finalized = self.command(
+                    SCRIPT, "finalize", "--tag", tag, "--commit", COMMIT,
+                    "--portable-dir", portable, "--installer-dir", installer,
+                    "--output-dir", delivery,
+                )
+                self.assertEqual(0, finalized.returncode, finalized.stderr)
+                manifest = json.loads((delivery / "RELEASE-MANIFEST.json").read_text(encoding="utf-8"))
+                self.assertEqual(tag, manifest["release_tag"])
+                self.assertEqual(version, manifest["version"])
+                self.assertEqual(channel, manifest["release_channel"])
+                self.assertEqual(formal, manifest["formal_release"])
+                self.assertEqual(not formal, manifest["prerelease"])
+                self.assertEqual(COMMIT, manifest["commit"])
+                for name in (
+                        "USER-GUIDE.zh-CN.md", "RELEASE-NOTES.md", "SMARTSCREEN.md", "LICENSE.txt"):
+                    self.assertTrue((delivery / name).is_file(), name)
+                    self.assertIn(name, manifest["assets"])
+                archives = list(delivery.glob("*.zip"))
+                installers = list(delivery.glob("*.exe"))
+                self.assertEqual(1, len(archives))
+                self.assertEqual(1, len(installers))
+                checksums = (delivery / "SHA256SUMS.txt").read_text(encoding="ascii").splitlines()
+                observed = {}
+                for line in checksums:
+                    digest, name = line.split(" *", 1)
+                    observed[name] = digest
+                expected_names = {path.name for path in delivery.iterdir()} - {"SHA256SUMS.txt"}
+                self.assertEqual(expected_names, set(observed))
+                for name, digest in observed.items():
+                    self.assertEqual(hashlib.sha256((delivery / name).read_bytes()).hexdigest(), digest)
+                verified = self.command(
+                    SCRIPT, "verify", "--delivery-dir", delivery,
+                    "--tag", tag, "--commit", COMMIT,
+                )
+                self.assertEqual(0, verified.returncode, verified.stderr)
+                self.assertIn('"status": "passed"', verified.stdout)
+
+    def test_verify_rejects_tampering_and_finalize_rejects_another_tags_packages(self):
+        case = self.root / "tamper"
+        case.mkdir()
+        portable, installer = self.build_packages(case, "v1.8.0-rc.1")
+        rejected = self.command(
+            SCRIPT, "finalize", "--tag", "v1.8.0", "--commit", COMMIT,
+            "--portable-dir", portable, "--installer-dir", installer,
+            "--output-dir", case / "wrong-delivery",
+        )
+        self.assertNotEqual(0, rejected.returncode)
+        self.assertFalse((case / "wrong-delivery").exists())
+
+        delivery = case / "delivery"
+        finalized = self.command(
+            SCRIPT, "finalize", "--tag", "v1.8.0-rc.1", "--commit", COMMIT,
+            "--portable-dir", portable, "--installer-dir", installer,
+            "--output-dir", delivery,
+        )
+        self.assertEqual(0, finalized.returncode, finalized.stderr)
+        (delivery / "USER-GUIDE.zh-CN.md").write_text("tampered\n", encoding="utf-8")
+        verified = self.command(SCRIPT, "verify", "--delivery-dir", delivery)
+        self.assertNotEqual(0, verified.returncode)
+        self.assertNotIn('"status": "passed"', verified.stdout)
+
+
+if __name__ == "__main__":
+    unittest.main()

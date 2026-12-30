@@ -1,4 +1,4 @@
-"""从真实 PyInstaller onedir 创建或核验最小 Windows 开发里程碑 ZIP。"""
+"""从真实 PyInstaller onedir 创建或核验最小 Windows 便携 ZIP（开发、RC 或正式）。"""
 import argparse
 import hashlib
 import json
@@ -14,7 +14,11 @@ ROOT = Path(__file__).resolve().parents[3]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from apps.desktop.bidmonitor_desktop.version import VERSION as BASE_VERSION, BuildVersion
+from apps.desktop.bidmonitor_desktop import version as version_module
+from apps.desktop.bidmonitor_desktop.version import BuildVersion
+from apps.desktop.packaging.release_identity import (
+    ReleaseTagError, identity_for_tag, validate_release_tag_for_build,
+)
 
 
 PRODUCT = "BidMonitorDesktop"
@@ -25,10 +29,9 @@ def milestone_for(build):
         return f"{build.base_version}-development-milestone"
     if build.release_channel == "release-candidate":
         return f"{build.base_version}-rc.{build.candidate}-candidate"
-    return f"{build.base_version}-unsigned-development-package"
+    return f"{build.base_version}-release"
 
 
-MILESTONE = milestone_for(BuildVersion())
 LICENSE_FILE = Path(__file__).with_name("LICENSE.txt")
 
 
@@ -120,7 +123,18 @@ def reject_excluded_content(onedir, files):
 def build_archive(args):
     onedir = args.onedir.resolve()
     commit = validate_commit(args.commit)
-    build_version = BuildVersion(commit=commit, base_version=args.base_version)
+    base_version = version_module.VERSION if args.base_version is None else args.base_version
+    if args.release_tag is None:
+        build_version = BuildVersion(commit=commit, base_version=base_version)
+        release_tag = None
+        formal_release = False
+    else:
+        identity = identity_for_tag(args.release_tag, commit)
+        build_version = identity["build"]
+        if base_version != build_version.base_version:
+            raise CommandError("--base-version 必须与发布标签的基础版本一致")
+        release_tag = identity["tag"]
+        formal_release = identity["formal_release"]
     milestone = milestone_for(build_version)
     output = args.output_dir.resolve()
     output.mkdir(parents=True, exist_ok=True)
@@ -133,7 +147,8 @@ def build_archive(args):
         "milestone": milestone,
         "release_channel": build_version.release_channel,
         "release_candidate": build_version.candidate,
-        "formal_release": False,
+        "release_tag": release_tag,
+        "formal_release": formal_release,
         "commit": commit,
         "github_run_id": str(args.run_id),
         "github_run_attempt": str(args.run_attempt),
@@ -178,13 +193,14 @@ def build_archive(args):
         "commit": commit,
         "release_channel": build_version.release_channel,
         "release_candidate": build_version.candidate,
+        "release_tag": release_tag,
         "milestone": milestone,
-        "formal_release": False,
+        "formal_release": formal_release,
         "file_count": len(entries),
         "total_uncompressed_bytes": sum(entry["size_bytes"] for entry in entries),
         "included": [
             "PyInstaller onedir 主程序与 _internal 运行依赖",
-            "BUILD-INFO.json 开发里程碑、提交和 Actions run 标识",
+            "BUILD-INFO.json 发布通道、标签、提交和 Actions run 标识",
             "应用 MIT LICENSE.txt",
         ],
         "excluded": [
@@ -217,8 +233,6 @@ def verify_archive(args):
     manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
     if manifest.get("archive") != archive.name or manifest.get("archive_sha256") != actual:
         raise CommandError("清单未对应当前 ZIP 或其 SHA-256")
-    if manifest.get("formal_release") is not False:
-        raise CommandError("产物缺少明确的开发里程碑标识")
     manifest_commit = validate_commit(manifest.get("commit", ""))
     manifest_version = BuildVersion(
         commit=manifest_commit,
@@ -226,6 +240,14 @@ def verify_archive(args):
         candidate=manifest.get("release_candidate"),
         base_version=manifest.get("base_version"),
     )
+    expected_formal = manifest_version.release_channel == "stable"
+    if manifest.get("formal_release") is not expected_formal:
+        raise CommandError("产物 formal_release 与发布通道不一致")
+    release_tag = manifest.get("release_tag")
+    try:
+        validate_release_tag_for_build(release_tag, manifest_version)
+    except ReleaseTagError as error:
+        raise CommandError(str(error)) from None
     milestone = milestone_for(manifest_version)
     if manifest.get("milestone") != milestone:
         raise CommandError("产物缺少与唯一版本来源一致的里程碑标识")
@@ -264,13 +286,14 @@ def verify_archive(args):
             base_version=build_info.get("base_version"),
         )
         if (build_info.get("milestone") != milestone or
-                build_info.get("formal_release") is not False):
-            raise CommandError("包内 BUILD-INFO.json 不是开发里程碑产物")
+                build_info.get("formal_release") is not expected_formal):
+            raise CommandError("包内 BUILD-INFO.json 的发布通道或正式标识不一致")
         if (build_commit != manifest_commit or
                 build_info.get("version") != expected_build.display_version or
                 build_info.get("base_version") != expected_build.base_version or
-                build_info.get("release_channel") != expected_build.release_channel):
-            raise CommandError("包内构建版本或完整提交与清单不一致")
+                build_info.get("release_channel") != expected_build.release_channel or
+                build_info.get("release_tag") != release_tag):
+            raise CommandError("包内构建版本、发布标签或完整提交与清单不一致")
     if manifest.get("file_count") != len(manifest["files"]):
         raise CommandError("清单 file_count 不正确")
     if manifest.get("total_uncompressed_bytes") != sum(
@@ -295,8 +318,12 @@ def parser():
     build.add_argument("--output-dir", type=Path, required=True)
     build.add_argument("--commit", required=True)
     build.add_argument(
-        "--base-version", default=BASE_VERSION,
+        "--base-version", default=None,
         help="受控原生验收构建输入；默认取 version.py VERSION，仅允许数字 x.y.z",
+    )
+    build.add_argument(
+        "--release-tag",
+        help="经确认的 v1.8.0 或 v1.8.0-rc.N；省略时只构建开发通道",
     )
     build.add_argument("--run-id", default="local")
     build.add_argument("--run-attempt", default="1")

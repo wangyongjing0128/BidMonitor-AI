@@ -14,7 +14,9 @@ PACKAGING = Path(__file__).resolve().parent
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from apps.desktop.bidmonitor_desktop.version import VERSION, BuildVersion
+from apps.desktop.bidmonitor_desktop import version as version_module
+from apps.desktop.bidmonitor_desktop.version import BuildVersion
+from apps.desktop.packaging.release_identity import ReleaseTagError, validate_release_tag_for_build
 from apps.desktop.packaging.portable_package import (
     PRODUCT, collect_files, json_bytes, reject_excluded_content, sha256_file,
     validate_commit,
@@ -49,24 +51,33 @@ def find_iscc(explicit=None):
     raise CommandError("未找到 Inno Setup 6 ISCC；请安装后重试或用 --iscc 指定公开编译器")
 
 
-def read_build_version(onedir, commit, base_version):
+def read_build_version(onedir, commit, base_version, release_tag=None):
     build_info_path = onedir / "BUILD-INFO.json"
     try:
         info = json.loads(build_info_path.read_text(encoding="utf-8"))
-        if not isinstance(info, dict) or info.get("formal_release") is not False:
-            raise ValueError("不是明确的非正式构建")
+        if not isinstance(info, dict):
+            raise ValueError("BUILD-INFO.json 必须是对象")
         build = BuildVersion(
             commit=info.get("commit", ""),
             channel=info.get("release_channel"),
             candidate=info.get("release_candidate"),
-            base_version=info.get("base_version", VERSION),
+            base_version=info.get("base_version", version_module.VERSION),
         )
     except (OSError, ValueError, TypeError) as error:
         raise CommandError(f"onedir 缺少可信 BUILD-INFO.json：{error}") from None
-    if (build.commit != commit or build.base_version != base_version
+    expected_formal = build.release_channel == "stable"
+    if info.get("formal_release") is not expected_formal:
+        raise CommandError("onedir formal_release 与发布通道不一致")
+    try:
+        validate_release_tag_for_build(release_tag, build)
+        validate_release_tag_for_build(info.get("release_tag"), build)
+    except ReleaseTagError as error:
+        raise CommandError(f"onedir 发布标签不一致：{error}") from None
+    if (release_tag != info.get("release_tag")
+            or build.commit != commit or build.base_version != base_version
             or info.get("version") != build.display_version
             or info.get("base_version") != build.base_version):
-        raise CommandError("onedir 版本身份、完整提交与安装器命令不一致")
+        raise CommandError("onedir 版本身份、发布标签、完整提交与安装器命令不一致")
     return build
 
 
@@ -79,7 +90,8 @@ def build_installer(args):
     onedir = args.onedir.resolve()
     files = collect_files(onedir)
     reject_excluded_content(onedir, files)
-    build = read_build_version(onedir, commit, args.base_version)
+    base_version = version_module.VERSION if args.base_version is None else args.base_version
+    build = read_build_version(onedir, commit, base_version, args.release_tag)
     if not SCRIPT.is_file() or not MARKER.is_file():
         raise CommandError("缺少 Inno Setup 脚本或安装模式标记")
     iscc = find_iscc(args.iscc)
@@ -129,10 +141,11 @@ def build_installer(args):
         "base_version": build.base_version,
         "release_channel": build.release_channel,
         "release_candidate": build.candidate,
+        "release_tag": args.release_tag,
         "commit": commit,
         "github_run_id": str(args.run_id),
         "github_run_attempt": str(args.run_attempt),
-        "formal_release": False,
+        "formal_release": build.release_channel == "stable",
         "packaging": "inno-setup-pyinstaller-onedir",
         "install_scope": "current-user",
         "requires_administrator": False,
@@ -145,7 +158,7 @@ def build_installer(args):
         "total_onedir_bytes": sum(entry["size_bytes"] for entry in entries),
         "included": [
             "安装所需的 PyInstaller onedir 主程序、_internal 运行文件和安装标记",
-            "应用 MIT LICENSE.txt 与非正式版本身份；不包含秘密配置",
+            "应用 MIT LICENSE.txt 与同源版本身份；不包含秘密配置",
         ],
         "excluded": [
             "源码仓库、测试、测试文档、构建缓存、用户数据、日志、数据库与凭据",
@@ -186,12 +199,18 @@ def verify_installer(args):
         candidate=manifest.get("release_candidate"),
         base_version=manifest.get("base_version"),
     )
+    expected_formal = build.release_channel == "stable"
+    release_tag = manifest.get("release_tag")
+    try:
+        validate_release_tag_for_build(release_tag, build)
+    except ReleaseTagError as error:
+        raise CommandError(str(error)) from None
     if (installer.name != installer_name(build) or manifest.get("installer") != installer.name
             or manifest.get("installer_sha256") != actual
             or manifest.get("installer_size_bytes") != installer.stat().st_size
             or manifest.get("version") != build.display_version
             or manifest.get("base_version") != build.base_version
-            or manifest.get("formal_release") is not False
+            or manifest.get("formal_release") is not expected_formal
             or manifest.get("packaging") != "inno-setup-pyinstaller-onedir"
             or manifest.get("install_scope") != "current-user"
             or manifest.get("requires_administrator") is not False
@@ -226,7 +245,9 @@ def parser():
     build.add_argument("--output-dir", type=Path, required=True)
     build.add_argument("--iscc")
     build.add_argument("--commit", required=True)
-    build.add_argument("--base-version", default=VERSION)
+    build.add_argument("--base-version", default=None,
+                       help="默认取 version.py 的 VERSION；必须与 onedir 基础版本一致")
+    build.add_argument("--release-tag", help="必须与 onedir 中经确认的发布标签一致")
     build.add_argument("--run-id", default="local")
     build.add_argument("--run-attempt", default="1")
     build.add_argument(

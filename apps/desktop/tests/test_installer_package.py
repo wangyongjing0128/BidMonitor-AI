@@ -178,6 +178,118 @@ class InstallerPackageCommandTest(unittest.TestCase):
         self.assertIn("exit;", branch)
 
 
+    def test_public_build_and_verify_bind_a_stable_installer_to_the_release_tag(self):
+        info_path = self.onedir / "BUILD-INFO.json"
+        info = json.loads(info_path.read_text(encoding="utf-8"))
+        info.update({
+            "version": "1.8.0", "release_channel": "stable",
+            "release_tag": "v1.8.0", "formal_release": True,
+        })
+        info_path.write_text(json.dumps(info), encoding="utf-8")
+
+        completed = self.command(
+            "build", "--onedir", self.onedir, "--output-dir", self.output,
+            "--iscc", self.iscc, "--commit", COMMIT, "--release-tag", "v1.8.0",
+        )
+
+        self.assertEqual(0, completed.returncode, completed.stderr)
+        installer = self.output / (
+            "BidMonitorDesktop-Setup-1.8.0.0123456789ab-windows-x64.exe"
+        )
+        manifest = json.loads(Path(str(installer) + ".manifest.json").read_text(encoding="utf-8"))
+        self.assertEqual("1.8.0", manifest["version"])
+        self.assertEqual("stable", manifest["release_channel"])
+        self.assertEqual("v1.8.0", manifest["release_tag"])
+        self.assertTrue(manifest["formal_release"])
+        arguments = json.loads(self.record.read_text(encoding="utf-8"))
+        self.assertIn("/DDisplayVersion=1.8.0", arguments)
+        self.assertIn("/DReleaseChannel=stable", arguments)
+        verified = self.command("verify", "--installer", installer)
+        self.assertEqual(0, verified.returncode, verified.stderr)
+
+
+    def test_public_build_and_verify_bind_an_rc_installer_to_its_release_tag(self):
+        info_path = self.onedir / "BUILD-INFO.json"
+        info = json.loads(info_path.read_text(encoding="utf-8"))
+        info.update({
+            "version": "1.8.0-rc.2", "release_channel": "release-candidate",
+            "release_candidate": 2, "release_tag": "v1.8.0-rc.2", "formal_release": False,
+        })
+        info_path.write_text(json.dumps(info), encoding="utf-8")
+
+        completed = self.command(
+            "build", "--onedir", self.onedir, "--output-dir", self.output,
+            "--iscc", self.iscc, "--commit", COMMIT, "--release-tag", "v1.8.0-rc.2",
+        )
+
+        self.assertEqual(0, completed.returncode, completed.stderr)
+        installer = self.output / (
+            "BidMonitorDesktop-Setup-1.8.0-rc.2.0123456789ab-windows-x64.exe"
+        )
+        manifest = json.loads(Path(str(installer) + ".manifest.json").read_text(encoding="utf-8"))
+        self.assertEqual("1.8.0-rc.2", manifest["version"])
+        self.assertEqual("release-candidate", manifest["release_channel"])
+        self.assertEqual(2, manifest["release_candidate"])
+        self.assertEqual("v1.8.0-rc.2", manifest["release_tag"])
+        self.assertFalse(manifest["formal_release"])
+        arguments = json.loads(self.record.read_text(encoding="utf-8"))
+        self.assertIn("/DDisplayVersion=1.8.0-rc.2", arguments)
+        self.assertIn("/DReleaseChannel=release-candidate", arguments)
+        self.assertIn("/DReleaseCandidate=2", arguments)
+        verified = self.command("verify", "--installer", installer)
+        self.assertEqual(0, verified.returncode, verified.stderr)
+
+    def test_verify_rejects_installer_manifest_release_tag_or_formal_flag_tampering(self):
+        info_path = self.onedir / "BUILD-INFO.json"
+        info = json.loads(info_path.read_text(encoding="utf-8"))
+        info.update({
+            "version": "1.8.0", "release_channel": "stable",
+            "release_tag": "v1.8.0", "formal_release": True,
+        })
+        info_path.write_text(json.dumps(info), encoding="utf-8")
+        built = self.command(
+            "build", "--onedir", self.onedir, "--output-dir", self.output,
+            "--iscc", self.iscc, "--commit", COMMIT, "--release-tag", "v1.8.0",
+        )
+        self.assertEqual(0, built.returncode, built.stderr)
+        installer = self.output / f"BidMonitorDesktop-Setup-1.8.0.{COMMIT[:12]}-windows-x64.exe"
+        manifest_path = Path(str(installer) + ".manifest.json")
+        original = manifest_path.read_text(encoding="utf-8")
+        for change in (
+                {"release_tag": "v1.8.0-rc.1"},
+                {"release_tag": None},
+                {"formal_release": False},
+                {"release_channel": "development", "release_candidate": None}):
+            with self.subTest(change=change):
+                manifest = json.loads(original)
+                manifest.update(change)
+                manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+                verified = self.command("verify", "--installer", installer)
+                self.assertNotEqual(0, verified.returncode)
+                self.assertNotIn('"status": "passed"', verified.stdout)
+        manifest_path.write_text(original, encoding="utf-8")
+
+    def test_build_rejects_installer_tag_mismatch_with_onedir_before_compiler(self):
+        info_path = self.onedir / "BUILD-INFO.json"
+        info = json.loads(info_path.read_text(encoding="utf-8"))
+        info.update({
+            "version": "1.8.0-rc.2", "release_channel": "release-candidate",
+            "release_candidate": 2, "release_tag": "v1.8.0-rc.2", "formal_release": False,
+        })
+        info_path.write_text(json.dumps(info), encoding="utf-8")
+
+        for extra in ((), ("--release-tag", "v1.8.0"), ("--release-tag", "v1.8.0-rc.3")):
+            with self.subTest(extra=extra):
+                if self.record.exists():
+                    self.record.unlink()
+                completed = self.command(
+                    "build", "--onedir", self.onedir, "--output-dir", self.output,
+                    "--iscc", self.iscc, "--commit", COMMIT, *extra,
+                )
+                self.assertNotEqual(0, completed.returncode)
+                self.assertFalse(self.record.exists())
+
+
     def test_public_build_command_packages_controlled_previous_version(self):
         info_path = self.onedir / "BUILD-INFO.json"
         info = json.loads(info_path.read_text(encoding="utf-8"))

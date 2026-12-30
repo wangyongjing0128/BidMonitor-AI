@@ -1,0 +1,197 @@
+{
+  "schema_version": 1,
+  "issue": 3,
+  "mode": "controlled",
+  "scope": "packaged-cli-core-flow",
+  "status": "passed",
+  "started_at": "2026-12-30T03:44:29.368892+00:00",
+  "package_verification": "passed",
+  "windows_gui_acceptance": "passed",
+  "full_issue_3_acceptance": "not_passed_live_pending",
+  "external_network": "not_used",
+  "live_public_source": "not_requested",
+  "application_processes": [
+    {
+      "pid": 6456,
+      "arguments": [
+        "--tray-dependencies"
+      ],
+      "started_at": "2026-12-30T03:44:30.380582+00:00",
+      "executable_kind": "packaged-windows-exe",
+      "exit_code": 0,
+      "duration_seconds": 0.328,
+      "stdout": "{\"pystray\": true, \"pillow\": true, \"importable\": true}\n",
+      "stderr": "",
+      "status": "exited"
+    },
+    {
+      "pid": 2128,
+      "arguments": [],
+      "phase": "initial",
+      "started_at": "2026-12-30T03:44:30.687231+00:00",
+      "executable_kind": "packaged-windows-exe",
+      "status": "exited",
+      "window_title": "招标信息监控系统 · 1.8.0-dev · 开发构建 · 8f21a834211a62ed5a778b08e4d1afdc81b2ecdf",
+      "expected_window_title": "招标信息监控系统 · 1.8.0-dev · 开发构建 · 8f21a834211a62ed5a778b08e4d1afdc81b2ecdf",
+      "window_started": true,
+      "exit_code": 0,
+      "output": "",
+      "wm_close_sent": true
+    },
+    {
+      "pid": 4548,
+      "arguments": [
+        "--config",
+        "D:\\a\\BidMonitor-AI\\BidMonitor-AI\\dist\\issue-3\\evidence\\controlled\\portable-acceptance-5k12kzxe\\private-data\\user_config.json",
+        "--add-source",
+        "确定性本机 HTTP 来源",
+        "http://127.0.0.1:55186/notices"
+      ],
+      "started_at": "2026-12-30T03:44:31.812234+00:00",
+      "executable_kind": "packaged-windows-exe",
+      "exit_code": 0,
+      "duration_seconds": 0.25,
+      "stdout": "已登记来源：确定性本机 HTTP 来源 | http://127.0.0.1:55186/notices\n",
+      "stderr": "",
+      "status": "exited"
+    },
+    {
+      "pid": 7708,
+      "arguments": [
+        "--config",
+        "D:\\a\\BidMonitor-AI\\BidMonitor-AI\\dist\\issue-3\\evidence\\controlled\\portable-acceptance-5k12kzxe\\private-data\\user_config.json",
+        "--crawl-once"
+      ],
+      "started_at": "2026-12-30T03:44:32.062400+00:00",
+      "executable_kind": "packaged-windows-exe",
+      "exit_code": 0,
+      "duration_seconds": 1.015,
+      "stdout": "本次新增 1 条；本次初始化采集器 1 个\n已登记来源 1 个（有效 1 个）；已验证来源 1 个。登记不代表实际可用或完整覆盖。\n来源状态：确定性本机 HTTP 来源 | 最近采集成功；最近验证：2026-12-30T03:44:33.043872+00:00。不代表以后持续可用或完整覆盖\n",
+      "stderr": "2026-12-30 03:44:32,286 - root - INFO - [DEBUG] Selenium模式: 禁用\n2026-12-30 03:44:32,288 - root - INFO - [OK] Loaded custom crawler: 确定性本机 HTTP 来源\n2026-12-30 03:44:32,288 - root - INFO - ========================================\n2026-12-30 03:44:32,288 - root - INFO - Start crawling at 2026-12-30 03:44:32\n2026-12-30 03:44:32,288 - root - INFO - Crawling: 确定性本机 HTTP 来源...\n2026-12-30 03:44:32,288 - crawler.确定性本机 HTTP 来源 - INFO - [确定性本机 HTTP 来源] Starting crawl, 1 page(s)\n2026-12-30 03:44:33,039 - crawler.确定性本机 HTTP 来源 - INFO - [确定性本机 HTTP 来源] Got 2 items from http://127.0.0.1:55186/notices\n2026-12-30 03:44:33,039 - crawler.确定性本机 HTTP 来源 - INFO - [确定性本机 HTTP 来源] Crawl done, got 2 items total\n2026-12-30 03:44:33,041 - root - INFO - [OK] 确定性本机 HTTP 来源: Found 2 items, 1 new matches\n2026-12-30 03:44:33,043 - root - INFO - ========================================\n2026-12-30 03:44:33,043 - root - INFO - ✅ 已关闭共享浏览器，释放内存\n",
+      "status": "exited"
+    },
+    {
+      "pid": 3268,
+      "arguments": [
+        "--config",
+        "D:\\a\\BidMonitor-AI\\BidMonitor-AI\\dist\\issue-3\\evidence\\controlled\\portable-acceptance-5k12kzxe\\private-data\\user_config.json",
+        "--history"
+      ],
+      "started_at": "2026-12-30T03:44:33.076380+00:00",
+      "executable_kind": "packaged-windows-exe",
+      "exit_code": 0,
+      "duration_seconds": 0.235,
+      "stdout": "历史结果共 1 条\n无人机巡检服务采购公告 | 未知日期 | 确定性本机 HTTP 来源 | 无 AI 判定 | 无 AI 理由 | 待通知 | http://127.0.0.1:55186/notice/1\n",
+      "stderr": "",
+      "status": "exited"
+    },
+    {
+      "pid": 3492,
+      "arguments": [],
+      "phase": "restart",
+      "started_at": "2026-12-30T03:44:33.322074+00:00",
+      "executable_kind": "packaged-windows-exe",
+      "status": "exited",
+      "window_title": "招标信息监控系统 · 1.8.0-dev · 开发构建 · 8f21a834211a62ed5a778b08e4d1afdc81b2ecdf",
+      "expected_window_title": "招标信息监控系统 · 1.8.0-dev · 开发构建 · 8f21a834211a62ed5a778b08e4d1afdc81b2ecdf",
+      "window_started": true,
+      "exit_code": 0,
+      "output": "",
+      "wm_close_sent": true
+    },
+    {
+      "pid": 3940,
+      "arguments": [
+        "--config",
+        "D:\\a\\BidMonitor-AI\\BidMonitor-AI\\dist\\issue-3\\evidence\\controlled\\portable-acceptance-5k12kzxe\\private-data\\user_config.json",
+        "--history"
+      ],
+      "started_at": "2026-12-30T03:44:34.412946+00:00",
+      "executable_kind": "packaged-windows-exe",
+      "exit_code": 0,
+      "duration_seconds": 0.25,
+      "stdout": "历史结果共 1 条\n无人机巡检服务采购公告 | 未知日期 | 确定性本机 HTTP 来源 | 无 AI 判定 | 无 AI 理由 | 待通知 | http://127.0.0.1:55186/notice/1\n",
+      "stderr": "",
+      "status": "exited"
+    }
+  ],
+  "source": {
+    "name": "确定性本机 HTTP 来源",
+    "url": "http://127.0.0.1:55186/notices"
+  },
+  "source_kind": "controlled_local",
+  "executable_sha256": "49db22ac8e044ca25c108ca735ef61b2204fcbf7151bb80c2d3c54d4160c7cc4",
+  "executable_source": "extracted-from-verified-zip",
+  "package_version_identity": {
+    "version": "1.8.0-dev",
+    "base_version": "1.8.0",
+    "release_channel": "development",
+    "commit": "8f21a834211a62ed5a778b08e4d1afdc81b2ecdf",
+    "expected_window_title": "招标信息监控系统 · 1.8.0-dev · 开发构建 · 8f21a834211a62ed5a778b08e4d1afdc81b2ecdf"
+  },
+  "environment_allowlist": [
+    "APPDATA",
+    "BIDMONITOR_DESKTOP_HOME",
+    "COMSPEC",
+    "HOME",
+    "LOCALAPPDATA",
+    "NO_PROXY",
+    "NUMBER_OF_PROCESSORS",
+    "OS",
+    "PATH",
+    "PATHEXT",
+    "PROCESSOR_ARCHITECTURE",
+    "PROCESSOR_IDENTIFIER",
+    "PYTHONDONTWRITEBYTECODE",
+    "PYTHONIOENCODING",
+    "PYTHONUTF8",
+    "SYSTEMDRIVE",
+    "SYSTEMROOT",
+    "TEMP",
+    "TMP",
+    "USERPROFILE",
+    "WINDIR"
+  ],
+  "isolation_strategy": "allowlisted_environment_and_absolute_isolated_paths",
+  "tray_dependencies": {
+    "pystray": true,
+    "pillow": true,
+    "importable": true
+  },
+  "resolved_home": "D:\\a\\BidMonitor-AI\\BidMonitor-AI\\dist\\issue-3\\evidence\\controlled\\portable-acceptance-5k12kzxe\\private-data",
+  "resolved_config": "D:\\a\\BidMonitor-AI\\BidMonitor-AI\\dist\\issue-3\\evidence\\controlled\\portable-acceptance-5k12kzxe\\private-data\\user_config.json",
+  "gui_checkpoints": [
+    {
+      "phase": "initial",
+      "window_visible": true,
+      "wm_close": true,
+      "exit_code": 0
+    },
+    {
+      "phase": "restart",
+      "window_visible": true,
+      "wm_close": true,
+      "exit_code": 0
+    }
+  ],
+  "crawl": {
+    "new_count": 1,
+    "total_crawlers": 1
+  },
+  "history_restart": {
+    "total": 1,
+    "titles": [
+      "无人机巡检服务采购公告"
+    ]
+  },
+  "history_after_gui_restart": {
+    "total": 1,
+    "titles": [
+      "无人机巡检服务采购公告"
+    ]
+  },
+  "controlled_source_requests": [
+    "/notices"
+  ],
+  "completed_at": "2026-12-30T03:44:34.799465+00:00"
+}

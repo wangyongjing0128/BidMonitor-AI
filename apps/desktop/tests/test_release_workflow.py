@@ -1,0 +1,121 @@
+import unittest
+from pathlib import Path
+
+import yaml
+
+
+ROOT = Path(__file__).resolve().parents[3]
+WORKFLOW = ROOT / ".github" / "workflows" / "desktop-windows-release.yml"
+UI_WORKFLOW = ROOT / ".github" / "workflows" / "desktop-windows-ui.yml"
+
+
+class DesktopReleaseWorkflowTest(unittest.TestCase):
+    def setUp(self):
+        self.text = WORKFLOW.read_text(encoding="utf-8")
+        self.workflow = yaml.safe_load(self.text)
+        self.triggers = self.workflow.get("on", self.workflow.get(True))
+
+    def test_only_explicit_rc_and_stable_tags_trigger_the_release_pipeline(self):
+        self.assertEqual(["push"], list(self.triggers))
+        self.assertEqual({"v1.8.0", "v1.8.0-rc.*"}, set(self.triggers["push"]["tags"]))
+        self.assertNotIn("branches", self.triggers["push"])
+        self.assertNotIn("pull_request", self.triggers)
+        self.assertNotIn("workflow_dispatch", self.triggers)
+        for other in ROOT.joinpath(".github/workflows").glob("desktop-windows-*.yml"):
+            if other == WORKFLOW:
+                continue
+            self.assertNotIn("gh release create", other.read_text(encoding="utf-8").lower())
+
+    def test_build_records_the_real_os_and_requires_native_package_acceptance(self):
+        build = self.workflow["jobs"]["build"]
+        self.assertEqual("windows-latest", build["runs-on"])
+        self.assertEqual("read", build["permissions"]["contents"])
+        steps = build["steps"]
+        commands = "\n".join(str(step.get("run", "")) for step in steps)
+        for contract in (
+                "Get-CimInstance Win32_OperatingSystem", "build-environment.json",
+                "release.py plan", "--release-tag $env:GITHUB_REF_NAME",
+                "python -m unittest discover -s apps/desktop/tests -v",
+                "build_portable.py", "installer_package.py build", "check_portable.py",
+                "check_installer.py", "--previous-version 1.7.9-dev",
+                "release.py finalize", "release.py verify", "SHA256SUMS.txt",
+        ):
+            self.assertIn(contract, commands)
+        for step in steps:
+            if any(token in str(step.get("run", "")) for token in (
+                    "release.py plan", "unittest discover", "build_portable.py",
+                    "installer_package.py build", "check_portable.py", "check_installer.py",
+                    "release.py finalize", "release.py verify",
+            )):
+                self.assertIsNot(True, step.get("continue-on-error"))
+        uploads = "\n".join(
+            str(step.get("with", {}).get("path", "")) for step in steps
+            if "upload-artifact" in str(step.get("uses", ""))
+        )
+        self.assertIn("dist/release/*", uploads)
+        self.assertIn("build-environment.json", uploads)
+        self.assertNotIn("dist/issue-14/previous-delivery", uploads)
+
+    def test_release_waits_for_real_ui_and_reverifies_the_exact_delivery_before_create(self):
+        ui = self.workflow["jobs"]["ui"]
+        self.assertEqual("./.github/workflows/desktop-windows-ui.yml", ui["uses"])
+        self.assertEqual("both", ui["with"]["scale"])
+        self.assertFalse(ui["with"]["self_hosted"])
+        publish = self.workflow["jobs"]["publish"]
+        self.assertEqual({"build", "ui"}, set(publish["needs"]))
+        self.assertEqual("write", publish["permissions"]["contents"])
+        self.assertEqual("read", publish["permissions"]["actions"])
+        self.assertNotIn("always()", str(publish.get("if", "")))
+        self.assertIn("github.ref_type == 'tag'", publish["if"])
+        commands = "\n".join(str(step.get("run", "")) for step in publish["steps"])
+        self.assertIn("gh run download", commands)
+        self.assertLess(commands.index("release.py verify"), commands.index("gh release create"))
+        self.assertIn("$GITHUB_SHA", commands)
+        self.assertIn("$GITHUB_REF_NAME", commands)
+        self.assertIn("--prerelease", commands)
+        self.assertIn("--notes-file", commands)
+        self.assertIn("--verify-tag", commands)
+        for step in publish["steps"]:
+            self.assertIsNone(step.get("continue-on-error"))
+
+    def test_windows_release_steps_declare_explicit_powershell_shell(self):
+        build = self.workflow["jobs"]["build"]
+        for step in build["steps"]:
+            if any(token in str(step.get("run", "")) for token in (
+                    "release.py plan", "unittest discover", "build_portable.py",
+                    "installer_package.py build", "check_portable.py", "check_installer.py",
+                    "release.py finalize",
+            )):
+                self.assertEqual("pwsh", step.get("shell"), step.get("name"))
+
+    def test_reusable_ui_workflow_honours_scale_and_dpi_inputs_for_workflow_call(self):
+        ui_workflow = yaml.safe_load(UI_WORKFLOW.read_text(encoding="utf-8"))
+        inputs = ui_workflow.get("on", ui_workflow.get(True))["workflow_call"]["inputs"]
+        self.assertEqual("both", inputs["scale"]["default"])
+        self.assertTrue(inputs["write_dpi_registry"]["default"])
+        gui = ui_workflow["jobs"]["gui-smoke"]
+        matrix_scale = gui["strategy"]["matrix"]["scale"]
+        self.assertIn("inputs.scale == '100'", matrix_scale)
+        self.assertIn("inputs.scale == '150'", matrix_scale)
+        self.assertNotIn("github.event_name == 'workflow_dispatch' && inputs.scale", matrix_scale)
+        dpi_step = next(
+            step for step in gui["steps"]
+            if "WRITE_DPI_REGISTRY" in str(step.get("env", {}))
+        )
+        dpi_expression = str(dpi_step["env"]["WRITE_DPI_REGISTRY"])
+        self.assertIn("workflow_call", dpi_expression)
+        self.assertIn("inputs.write_dpi_registry", dpi_expression)
+
+        ui_text = UI_WORKFLOW.read_text(encoding="utf-8")
+        ui_workflow = yaml.safe_load(ui_text)
+        ui_triggers = ui_workflow.get("on", ui_workflow.get(True))
+        self.assertIn("workflow_call", ui_triggers)
+        self.assertEqual("both", ui_triggers["workflow_call"]["inputs"]["scale"]["default"])
+        gui = ui_workflow["jobs"]["gui-smoke"]
+        self.assertIn("[100, 150]", gui["strategy"]["matrix"]["scale"])
+        smoke = "\n".join(str(step.get("run", "")) for step in gui["steps"])
+        self.assertNotIn("--functional-only", smoke)
+
+
+if __name__ == "__main__":
+    unittest.main()

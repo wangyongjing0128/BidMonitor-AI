@@ -100,6 +100,8 @@ python -m apps.desktop.bidmonitor_desktop.main --history
 
 ### Windows 每用户安装、手动更新与卸载
 
+完整发布资料：[中文用户手册](apps/desktop/docs/release/USER-GUIDE.zh-CN.md)（安装/便携/来源/AI/通知/凭据/备份/升级/卸载/故障排查）、[1.8.0 更新说明](apps/desktop/docs/release/RELEASE-NOTES.md)、[SmartScreen 与 SHA-256 说明](apps/desktop/docs/release/SMARTSCREEN.md)及 [MIT License](LICENSE)。
+
 Windows 安装器使用 Inno Setup 和同一 PyInstaller `onedir` 运行文件，默认安装到当前用户 `%LOCALAPPDATA%\Programs\BidMonitor\Desktop`，不要求管理员权限。普通配置、数据库和默认日志始终使用 `%LOCALAPPDATA%\BidMonitor\Desktop`；显式 `BIDMONITOR_DESKTOP_HOME` 仍优先。安装包只含运行所需 onedir、安装标记、版本身份和 MIT 许可证，不含源码仓库、测试文档、开发缓存、用户数据或秘密配置。
 
 从「检查更新」主动查询发布方 Fork 后，有合规安装器资产的 Release 会显示“下载并校验安装器”。用户先确认下载并选择目录，应用核对 Release 资产的大小和 SHA-256；随后还需独立点击“确认运行安装器”。启动前再次核验文件，安装器以正常交互方式运行，不静默安装。没有可校验资产时仍可确认后打开 Release 页面手动下载。
@@ -115,7 +117,7 @@ Windows 安装器使用 Inno Setup 和同一 PyInstaller `onedir` 运行文件�
 
 每个安装器旁边提供 `.sha256` 和逐项 `.manifest.json`。当前允许不购买商业签名证书；Windows SmartScreen 可能因此显示未知发布者，应先核对发布方提供的 SHA-256，而不是信任自签名证书。构建器保留可选 `--sign-tool <Inno 已配置工具名>`，供未来使用合法签名凭据，默认不读取证书或秘密。
 
-版本只由 `apps/desktop/bidmonitor_desktop/version.py` 派生：开发构建为 `1.8.0-dev`，Release Candidate 通过同一文件的 `RELEASE_CHANNEL="release-candidate"` 与 `RELEASE_CANDIDATE=N` 派生为 `1.8.0-rc.N`，正式版为 `1.8.0`。窗口/关于、便携包、安装器和未来 Release 必须使用这一身份，不能分别手改显示版本。
+基础版本只由 `apps/desktop/bidmonitor_desktop/version.py` 的 `VERSION` 派生：日常开发构建为 `1.8.0-dev` 且没有发布标签；经确认的 `v1.8.0-rc.N` 标签由公开 `--release-tag` 输入派生 `1.8.0-rc.N`，`v1.8.0` 派生正式 `1.8.0`。窗口/关于、便携包、安装器、汇总清单和 Release 必须交叉核验这一身份，不能分别手改显示版本；普通分支 push 不创建 Release。
 AI 启用后，关键词命中的公告按“AI 相关公告 / 已筛除公告 / 待复核公告”完整保存在本机。「历史结果」可按 AI 判定筛选，查看原始理由、复核轮次、下次复核时间及人工纠正理由，并导出相同信息。AI 相关公告进入正常结果和通知流程；已筛除公告默认不通知，可选中后纠正为相关，纠正仍遵循当前通知开关和既有逐目标账本，已提交/已送达不会重复发送。待复核不是不相关：自动复核最多三轮、相邻轮次间隔 60 秒，预算耗尽后停在本机等待用户显式重试；每次显式重试只执行一轮，页面提供“停止复核”。AI 未启用时历史标为“无 AI 判定”，不伪造三态，关键词展示和通知行为不变。
 
 GUI 的纠正和重试与以下 CLI 一样，全部通过 `DesktopApplication`：
