@@ -85,23 +85,17 @@ class InstallerWorkflowTest(unittest.TestCase):
         self.assertIn("dist/issue-14/evidence/inno-compiler.json", uploads)
 
 
-    def test_iscc_help_probe_checks_content_not_blind_exit_code_and_preserves_real_gates(self):
+    def test_compiler_metadata_probe_has_no_help_command_and_preserves_real_gates(self):
         workflow = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))
         steps = workflow["jobs"]["installer"]["steps"]
-        resolve = next(step for step in steps if step.get("id") == "inno_setup")
-        command = resolve["run"]
+        command = next(step for step in steps if step.get("id") == "inno_setup")["run"]
 
-        self.assertIn("$helpExitCode = $LASTEXITCODE", command)
-        self.assertIn("$helpText = $help | Out-String", command)
-        self.assertIn('(?i)Inno Setup', command)
-        self.assertIn('(?i)(usage|命令行|options)', command)
-        self.assertIn("if (-not $helpContentValid)", command)
-        self.assertIn("help_exit_code = $helpExitCode", command)
-        self.assertIn("help_content_validated = $helpContentValid", command)
-        self.assertIn("raw output omitted", command)
-        self.assertNotIn("help_first_line", command)
-        self.assertNotIn("$help | Select-Object -First 8 | Write-Host", command)
-        self.assertNotIn('throw "Selected ISCC.exe did not accept the public help command', command)
+        self.assertIn("Test-Path -LiteralPath", command)
+        self.assertIn("VersionInfo.FileVersion", command)
+        for forbidden in (
+                "/?", "$help", "$helpExitCode", "PSNativeCommandUseErrorActionPreference",
+                "help_exit_code", "help_content_validated", "help_output_summary"):
+            self.assertNotIn(forbidden, command)
 
         for step_id in ("installer_build", "installer_acceptance"):
             step = next(item for item in steps if item.get("id") == step_id)
@@ -113,7 +107,7 @@ class InstallerWorkflowTest(unittest.TestCase):
             item for item in steps if item.get("id") == "installer_acceptance")["run"])
 
 
-    def test_program_files_precedes_path_shim_and_help_probe_disables_native_stop(self):
+    def test_program_files_precedes_path_shim_without_a_native_help_probe(self):
         workflow = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))
         steps = workflow["jobs"]["installer"]["steps"]
         command = next(step for step in steps if step.get("id") == "inno_setup")["run"]
@@ -121,14 +115,7 @@ class InstallerWorkflowTest(unittest.TestCase):
         program_files = command.index('Join-Path ${env:ProgramFiles(x86)} "Inno Setup 6\\ISCC.exe"')
         path_shim = command.index("Get-Command ISCC.exe")
         self.assertLess(program_files, path_shim)
-
-        preference = "$PSNativeCommandUseErrorActionPreference = $false"
-        self.assertIn(preference, command)
-        preference_index = command.index(preference)
-        self.assertLess(preference_index, command.index("$help = @(& $compiler /? 2>&1)"))
-        self.assertLess(command.index("$help = @(& $compiler /? 2>&1)"), command.index("$helpExitCode = $LASTEXITCODE"))
-        self.assertIn("$previousNativePreference = $PSNativeCommandUseErrorActionPreference", command)
-        self.assertIn("$PSNativeCommandUseErrorActionPreference = $previousNativePreference", command)
+        self.assertNotIn("/?", command)
 
 
 if __name__ == "__main__":

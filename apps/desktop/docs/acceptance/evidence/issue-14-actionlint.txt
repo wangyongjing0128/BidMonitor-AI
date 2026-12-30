@@ -28,3 +28,12 @@ Exit status: 0
 Diagnostics: none
 Tests: 4 workflow tests OK (0.041s); 9 related tests OK (1.389s).
 Boundary: real compilation and native black-box acceptance remain mandatory and were not run locally.
+
+2026-12-30 fourth-round fix after installer run 52654696817 (cloud 85b9217):
+Removed ISCC /? and every help-output/exit-code/content/pwsh-preference probe entirely.
+Retained standard-path priority, actual file existence, FileVersion metadata and fixed fallback only when absent.
+Command: /tmp/opencode/actionlint-1.7.7 .github/workflows/*.yml
+Exit status: 0
+Diagnostics: none
+Tests: 9 related tests OK (1.086s), including 4 workflow tests.
+Gate: actual ISCC compilation proves compiler usability; native black-box acceptance remains mandatory.

@@ -2,7 +2,7 @@
 
 验证日期：2026-12-29；2026-12-30 追加首次云端失败及修复。分支 `issue/14-per-user-installer`，基线 `aa224b6cd152e44923dad539a034204d0883ae83`（已集成 #2–#9/#13）。本子分支只提交本地实现，并按主代理明确要求合并 integration 修复；不推送、不关闭 Issue，也不创建正式 Release。
 
-**当前结论：安装器、升级准备、手动下载/校验/启动、卸载数据规则及独立 Windows 黑盒入口已经实现；确定性测试通过不等于真实 Windows 验收。`081753b` 首轮 installer/UI/portable 失败；`f528497` 第二轮 portable/UI/Workbench 成功而 installer 准备失败；`dc3b4d1` 第三轮 installer 仍在 pwsh 帮助探测阶段失败。当前修复 HEAD 尚未推送，真实 ISCC 编译和原生安装黑盒仍未进入。**
+**当前结论：安装器、升级准备、手动下载/校验/启动、卸载数据规则及独立 Windows 黑盒入口已经实现；确定性测试通过不等于真实 Windows 验收。`081753b` 首轮 installer/UI/portable 失败；`f528497` 第二轮 portable/UI/Workbench 成功而 installer 准备失败；`dc3b4d1` 第三轮与 `85b9217` 第四轮 installer 均在非规格帮助探测阶段失败。当前修复 HEAD 尚未推送，真实 ISCC 编译和原生安装黑盒仍未进入。**
 
 ## 2026-12-30 首次云端失败与修复
 
@@ -46,6 +46,21 @@
 2. 帮助探测前保存 `$PSNativeCommandUseErrorActionPreference`，在 `try` 中显式设为 `$false`，然后执行 `/?` 并捕获 `$LASTEXITCODE`；`finally` 恢复原偏好。输出仍须通过产品、usage/options 和 ISCC 内容验证，原始输出继续省略。
 
 真实编译与原生黑盒没有条件跳过或 `continue-on-error`。新增 workflow 回归固定候选优先级及“偏好设置 → 执行 → 捕获 → 恢复”的顺序。本轮 workflow 专项 **4 tests，OK（0.041s）**；连同公开安装包命令和黑盒防模拟共 **9 tests，OK（1.389s）**。actionlint 1.7.7 全部 workflow 无诊断。本地没有 pwsh/真实 ISCC，第三轮失败仍需新精确 HEAD 复验。
+
+## 2026-12-30 第四轮后完全移除非规格帮助探针
+
+第四轮云端提交 `85b9217` 的 installer run [52654696817](https://github.com/wangyongjing0128/BidMonitor-AI/actions/runs/52654696817) **仍在准备阶段失败且未进入自定义 throw，未编译安装器**。继续修复 `/?` 的 pwsh 行为超出了本票实际交付需要，因此本轮完全删除该探针，而不是再增加一层规避。
+
+当前准备步骤只保留规格需要的职责：
+
+- 标准 Program Files Inno 6 路径优先于 Chocolatey PATH shim；
+- 对候选执行真实文件存在检查并解析绝对路径；
+- 只有缺失时才安装固定 6.4.3；
+- 读取并记录所选文件的 FileVersion、来源和路径。
+
+workflow 中不再存在 `ISCC /?`、帮助输出/退出码、帮助内容匹配或 `$PSNativeCommandUseErrorActionPreference` 处理，也不再生成任何 help 证据字段。编译器是否真正可用完全由后续 `installer_package.py build` 的真实 ISCC 编译证明；该步骤失败必须使 run 失败，随后原生安装/升级/卸载黑盒仍不可跳过或忽略失败。
+
+更新后的 workflow 回归明确禁止所有帮助探针痕迹，并继续断言两个真实门禁无条件执行。本轮相关测试 **9 tests，OK（1.086s）**，其中 workflow 专项 4 项；actionlint 1.7.7 对全部 workflow 无诊断。第四轮失败仍需在新精确 HEAD 上复验，本地没有运行真实 ISCC 或安装器。
 
 ## 验收项逐项证据
 
