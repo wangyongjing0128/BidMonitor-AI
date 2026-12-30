@@ -290,6 +290,15 @@ class InstallerPackageCommandTest(unittest.TestCase):
                 self.assertFalse(self.record.exists())
 
 
+    def test_verify_installer_paths_public_function_verifies_without_argparse_namespace(self):
+        from apps.desktop.packaging.installer_package import verify_installer_paths
+
+        built = self.build()
+        self.assertEqual(0, built.returncode, built.stderr)
+        installer = self.output / f"BidMonitorDesktop-Setup-1.8.0-dev.{COMMIT[:12]}-windows-x64.exe"
+        result = verify_installer_paths(installer)
+        self.assertEqual("passed", result["status"])
+
     def test_public_build_command_packages_controlled_previous_version(self):
         info_path = self.onedir / "BUILD-INFO.json"
         info = json.loads(info_path.read_text(encoding="utf-8"))

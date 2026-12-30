@@ -13,7 +13,7 @@ ROOT = Path(__file__).resolve().parents[3]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from apps.desktop.packaging.release_identity import ReleaseTagError, identity_for_tag, public_plan
+from apps.desktop.packaging.release_identity import identity_for_tag, public_plan
 from apps.desktop.packaging import installer_package, portable_package
 
 
@@ -85,12 +85,12 @@ def finalize_delivery(tag, commit, portable_dir, installer_dir, output_dir):
     installer_manifest_path = Path(str(installer) + ".manifest.json")
 
     # Complete both package verifications before creating any publishable directory.
-    portable_package.verify_archive(argparse.Namespace(
-        archive=archive, checksum=Path(str(archive) + ".sha256"), manifest=archive_manifest_path,
-    ))
-    installer_package.verify_installer(argparse.Namespace(
-        installer=installer, checksum=Path(str(installer) + ".sha256"), manifest=installer_manifest_path,
-    ))
+    portable_package.verify_archive_paths(
+        archive, checksum=Path(str(archive) + ".sha256"), manifest=archive_manifest_path,
+    )
+    installer_package.verify_installer_paths(
+        installer, checksum=Path(str(installer) + ".sha256"), manifest=installer_manifest_path,
+    )
     _verify_package_identity(_read_json(archive_manifest_path), identity, "便携包")
     _verify_package_identity(_read_json(installer_manifest_path), identity, "安装器")
     for name, source in DOCUMENTS.items():
@@ -188,14 +188,14 @@ def verify_delivery(delivery, expected_tag=None, expected_commit=None):
                 raise ReleaseCommandError(f"产物缺少旁置 {suffix}：{package}")
     archive = delivery / archives[0]
     installer = delivery / installers[0]
-    portable_package.verify_archive(argparse.Namespace(
-        archive=archive, checksum=Path(str(archive) + ".sha256"),
+    portable_package.verify_archive_paths(
+        archive, checksum=Path(str(archive) + ".sha256"),
         manifest=Path(str(archive) + ".manifest.json"),
-    ))
-    installer_package.verify_installer(argparse.Namespace(
-        installer=installer, checksum=Path(str(installer) + ".sha256"),
+    )
+    installer_package.verify_installer_paths(
+        installer, checksum=Path(str(installer) + ".sha256"),
         manifest=Path(str(installer) + ".manifest.json"),
-    ))
+    )
     _verify_package_identity(
         _read_json(Path(str(archive) + ".manifest.json")), identity, "便携包",
     )
@@ -260,9 +260,9 @@ def main(argv=None):
             result = verify_delivery(args.delivery_dir, args.tag, args.commit)
         print(json.dumps(result, ensure_ascii=False, indent=2))
         return 0
-    except (ReleaseTagError, ReleaseCommandError, portable_package.CommandError,
-            installer_package.CommandError, OSError, ValueError, TypeError,
-            KeyError, zipfile.BadZipFile) as error:
+    except (ReleaseCommandError, portable_package.CommandError,
+            installer_package.CommandError, OSError, ValueError,
+            zipfile.BadZipFile) as error:
         print(f"错误：{error}", file=sys.stderr)
         return 1
 

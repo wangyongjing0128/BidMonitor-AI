@@ -24,11 +24,14 @@ $path = ".\BidMonitorDesktop-Setup-1.8.0.<提交前12位>-windows-x64.exe"
 ```powershell
 $lines = Get-Content -LiteralPath ".\SHA256SUMS.txt" -Encoding ascii
 foreach ($line in $lines) {
-  if ($line -notmatch '^([0-9a-f]{64}) \*(.+)$') { throw "SHA256SUMS.txt 格式无效" }
-  $expected = $Matches[1]
-  $name = $Matches[2]
-  $actual = (Get-FileHash -Algorithm SHA256 -LiteralPath (Join-Path $PWD $name)).Hash.ToLowerInvariant()
-  if ($actual -ne $expected) { throw "哈希不匹配：$name" }
+  if ($line -match '^([0-9a-f]{64}) \*(.+)$') {
+    $expected = $Matches[1]
+    $name = $Matches[2]
+    $actual = (Get-FileHash -Algorithm SHA256 -LiteralPath (Join-Path $PWD $name)).Hash.ToLowerInvariant()
+    if ($actual -ne $expected) { throw "哈希不匹配：$name" }
+  } else {
+    throw "SHA256SUMS.txt 格式无效"
+  }
 }
 "全部列出的文件 SHA-256 一致"
 ```

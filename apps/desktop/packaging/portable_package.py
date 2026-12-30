@@ -125,7 +125,8 @@ def build_archive(args):
     commit = validate_commit(args.commit)
     base_version = version_module.VERSION if args.base_version is None else args.base_version
     if args.release_tag is None:
-        build_version = BuildVersion(commit=commit, base_version=base_version)
+        build_version = BuildVersion(
+            commit=commit, channel="development", base_version=base_version)
         release_tag = None
         formal_release = False
     else:
@@ -223,14 +224,32 @@ def read_expected_checksum(archive, checksum):
 
 
 def verify_archive(args):
-    archive = args.archive.resolve()
-    checksum = args.checksum or Path(str(archive) + ".sha256")
-    manifest_path = args.manifest or Path(str(archive) + ".manifest.json")
+    return verify_archive_paths(args.archive, args.checksum, args.manifest)
+
+
+def verify_archive_paths(archive, checksum=None, manifest=None):
+    archive = Path(archive).resolve()
+    checksum = Path(checksum) if checksum else Path(str(archive) + ".sha256")
+    manifest_path = Path(manifest) if manifest else Path(str(archive) + ".manifest.json")
     expected = read_expected_checksum(archive, checksum)
     actual = sha256_file(archive)
     if actual != expected:
         raise CommandError(f"ZIP SHA-256 不匹配：期望 {expected}，实际 {actual}")
     manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    if not isinstance(manifest, dict):
+        raise CommandError("便携包清单必须是 JSON 对象")
+    files = manifest.get("files")
+    if not isinstance(files, list) or manifest.get("file_count") != len(files):
+        raise CommandError("清单 files 列表或 file_count 无效")
+    seen_paths = set()
+    for entry in files:
+        if (not isinstance(entry, dict) or set(entry) != {"path", "size_bytes", "sha256"}
+                or not isinstance(entry["path"], str) or entry["path"] in seen_paths
+                or type(entry["size_bytes"]) is not int or entry["size_bytes"] < 0
+                or not isinstance(entry["sha256"], str)
+                or not re.fullmatch(r"[0-9a-f]{64}", entry["sha256"])):
+            raise CommandError("清单 files 包含无效或重复条目")
+        seen_paths.add(entry["path"])
     if manifest.get("archive") != archive.name or manifest.get("archive_sha256") != actual:
         raise CommandError("清单未对应当前 ZIP 或其 SHA-256")
     manifest_commit = validate_commit(manifest.get("commit", ""))
@@ -265,7 +284,7 @@ def verify_archive(args):
         if damaged:
             raise CommandError(f"ZIP CRC 校验失败：{damaged}")
         names = package.namelist()
-        expected_entries = {entry["path"]: entry for entry in manifest["files"]}
+        expected_entries = {entry["path"]: entry for entry in files}
         if len(names) != len(set(names)) or set(names) != set(expected_entries):
             raise CommandError("ZIP 文件集合与清单不一致")
         for name in names:
@@ -278,6 +297,8 @@ def verify_archive(args):
             if entry["sha256"] != sha256_bytes(content) or entry["size_bytes"] != len(content):
                 raise CommandError(f"ZIP 内容与逐项清单不一致：{name}")
         build_info = json.loads(package.read(f"{PRODUCT}/BUILD-INFO.json"))
+        if not isinstance(build_info, dict):
+            raise CommandError("包内 BUILD-INFO.json 必须是 JSON 对象")
         build_commit = validate_commit(build_info.get("commit", ""))
         expected_build = BuildVersion(
             commit=build_commit,
@@ -294,10 +315,8 @@ def verify_archive(args):
                 build_info.get("release_channel") != expected_build.release_channel or
                 build_info.get("release_tag") != release_tag):
             raise CommandError("包内构建版本、发布标签或完整提交与清单不一致")
-    if manifest.get("file_count") != len(manifest["files"]):
-        raise CommandError("清单 file_count 不正确")
     if manifest.get("total_uncompressed_bytes") != sum(
-            entry["size_bytes"] for entry in manifest["files"]):
+            entry["size_bytes"] for entry in files):
         raise CommandError("清单总体积不正确")
     if manifest.get("archive_size_bytes") != archive.stat().st_size:
         raise CommandError("清单 ZIP 体积不正确")
@@ -305,7 +324,7 @@ def verify_archive(args):
         "status": "passed",
         "archive": str(archive),
         "sha256": actual,
-        "file_count": len(manifest["files"]),
+        "file_count": len(files),
         "total_uncompressed_bytes": manifest["total_uncompressed_bytes"],
     }
 
@@ -344,7 +363,7 @@ def main(argv=None):
             result = {"status": "passed", "archive": str(result)}
         print(json.dumps(result, ensure_ascii=False, indent=2))
         return 0
-    except (CommandError, OSError, ValueError, KeyError, zipfile.BadZipFile) as error:
+    except (CommandError, OSError, ValueError, KeyError, TypeError, zipfile.BadZipFile) as error:
         print(f"错误：{error}", file=sys.stderr)
         return 1
 

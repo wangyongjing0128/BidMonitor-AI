@@ -146,6 +146,7 @@ class ReleaseDeliveryCommandTest(unittest.TestCase):
                 self.assertEqual(formal, manifest["formal_release"])
                 self.assertEqual(not formal, manifest["prerelease"])
                 self.assertEqual(COMMIT, manifest["commit"])
+                self.assertEqual(10, len(manifest["assets"]))
                 for name in (
                         "USER-GUIDE.zh-CN.md", "RELEASE-NOTES.md", "SMARTSCREEN.md", "LICENSE.txt"):
                     self.assertTrue((delivery / name).is_file(), name)
@@ -169,6 +170,7 @@ class ReleaseDeliveryCommandTest(unittest.TestCase):
                 )
                 self.assertEqual(0, verified.returncode, verified.stderr)
                 self.assertIn('"status": "passed"', verified.stdout)
+                self.assertEqual(10, json.loads(verified.stdout)["asset_count"])
 
     def test_verify_rejects_tampering_and_finalize_rejects_another_tags_packages(self):
         case = self.root / "tamper"
@@ -193,6 +195,51 @@ class ReleaseDeliveryCommandTest(unittest.TestCase):
         verified = self.command(SCRIPT, "verify", "--delivery-dir", delivery)
         self.assertNotEqual(0, verified.returncode)
         self.assertNotIn('"status": "passed"', verified.stdout)
+    def test_verify_rejects_self_consistently_rehashed_malformed_package_manifest_cleanly(self):
+        case = self.root / "rehashed-tamper"
+        case.mkdir()
+        portable, installer = self.build_packages(case, "v1.8.0-rc.1")
+        delivery = case / "delivery"
+        finalized = self.command(
+            SCRIPT, "finalize", "--tag", "v1.8.0-rc.1", "--commit", COMMIT,
+            "--portable-dir", portable, "--installer-dir", installer,
+            "--output-dir", delivery,
+        )
+        self.assertEqual(0, finalized.returncode, finalized.stderr)
+
+        archive = next(delivery.glob("*.zip"))
+        sidecar = Path(str(archive) + ".manifest.json")
+        manifest = json.loads(sidecar.read_text(encoding="utf-8"))
+        manifest["files"] = [{"no_path": True}]
+        sidecar.write_bytes(
+            json.dumps(manifest, ensure_ascii=False, indent=2, sort_keys=True).encode("utf-8") + b"\n")
+        Path(str(archive) + ".sha256").write_text(
+            f"{hashlib.sha256(archive.read_bytes()).hexdigest()} *{archive.name}\n", encoding="ascii")
+        # Rehash every sidecar/aggregate entry so rejection must come from manifest schema, not hash mismatch.
+        sidecar_bytes = sidecar.read_bytes()
+        (delivery / (archive.name + ".sha256")).write_text(
+            f"{hashlib.sha256(archive.read_bytes()).hexdigest()} *{archive.name}\n", encoding="ascii")
+        summary_path = delivery / "RELEASE-MANIFEST.json"
+        summary = json.loads(summary_path.read_text(encoding="utf-8"))
+        for name in summary["assets"]:
+            target = delivery / name
+            summary["assets"][name] = {
+                "size_bytes": target.stat().st_size,
+                "sha256": hashlib.sha256(target.read_bytes()).hexdigest(),
+            }
+        summary_path.write_bytes(
+            json.dumps(summary, ensure_ascii=False, indent=2, sort_keys=True).encode("utf-8") + b"\n")
+        checksum_lines = []
+        for path in sorted(delivery.iterdir(), key=lambda p: p.name):
+            if path.is_file() and path.name != "SHA256SUMS.txt":
+                checksum_lines.append(f"{hashlib.sha256(path.read_bytes()).hexdigest()} *{path.name}\n")
+        (delivery / "SHA256SUMS.txt").write_text("".join(checksum_lines), encoding="ascii")
+
+        verified = self.command(SCRIPT, "verify", "--delivery-dir", delivery)
+        self.assertNotEqual(0, verified.returncode)
+        self.assertNotIn('"status": "passed"', verified.stdout)
+        self.assertIn("错误：", verified.stderr)
+        self.assertNotIn("Traceback", verified.stderr)
 
 
 if __name__ == "__main__":

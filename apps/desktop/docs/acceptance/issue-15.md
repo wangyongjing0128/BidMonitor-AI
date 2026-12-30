@@ -2,15 +2,15 @@
 
 记录日期：2026-12-30。分支 `issue/15-release`，本票起始提交（也是本票审查基准）`61463564bbd648846e1a16d4eb75d9bb811389c3`。前一实现者因 Kimi 订阅中断后，由接替实现者（OpenCode Go 的 Kimi K3.2 Flash，`opencode-go/kimi-k3.2-flash`）在不 reset、不 clean、不丢弃任何已有未提交/未跟踪发布文件的前提下逐一检查并继续。本票只做本地提交（发布工程、中文文档、证据汇总与离线证据测试）；没有推送、合并、打标签、创建 PR、创建 Release 或关闭 Issue。
 
-**当前不是正式 1.8.0 验收通过结论。** #17、#18 是 #15 的原生打开阻塞；真实 Windows 10/11 x64 验收未运行；本票最终提交的 Actions 未运行；发布前 `upstream/main` 检查由主代理执行。本文件把这些状态与既有 Windows Server 2025 开发证据严格分开。
+**当前不是正式 1.8.0 验收通过结论。** #17、#18 是 #15 的原生打开阻塞；真实 Windows 10/11 x64 验收未运行；本票最新本地提交本身未推送、其精确提交 Actions 未运行；已于 2026-12-30 做过一次只读 `upstream/main` 预检（当时待合并上游提交为 0），打标签前仍须由主代理在最终候选提交上复核。本文件把这些状态与既有 Windows Server 2025 开发证据严格分开。
 
 ## 验收项状态
 
 | # | Issue #15 验收项 | 当前真实状态 |
 | --- | --- | --- |
-| 1 | 所有阻塞完成，目标提交相关 Actions 全部成功 | **阻塞。** #17「GUI 配置与恢复回归」和 #18「运行、证据与升级边界」均 OPEN；本票最终提交的云端检查未运行。不得沿用旧树成功状态替代目标提交。 |
+| 1 | 所有阻塞完成，目标提交相关 Actions 全部成功 | **阻塞。** #17「GUI 配置与恢复回归」和 #18「运行、证据与升级边界」均 OPEN；本票最新本地提交本身未推送、精确提交的云端检查未运行（主会话曾对审查前中间树推送过 `a443d815` 并跑过一轮成功检查，见下文，不覆盖后续审查修复提交）。不得沿用旧树或旧中间树成功状态替代最终目标提交。 |
 | 2 | 完整中文文档 | **完成。** `docs/release/USER-GUIDE.zh-CN.md` 覆盖安装、便携、来源限制、AI 外发、通知证据、凭据、备份恢复、升级、卸载和故障排查；README 已链接。 |
-| 3 | RC 包含 ZIP、安装器、SHA-256、更新说明、MIT、SmartScreen | **发布流程和公开核验命令完成；真实 RC 未构建/发布。** `release.py finalize` 只在两个包分别通过后生成完整目录；RC 标签触发的工作流负责真实 Windows 构建。 |
+| 3 | RC 包含 ZIP、安装器、SHA-256、更新说明、MIT、SmartScreen | **发布流程和公开核验命令完成；真实 RC 未构建/发布。** `release.py finalize` 只在两个包分别通过后生成 12 文件目录（10 项资产 + 汇总清单 + `SHA256SUMS.txt`）；RC 标签触发的工作流负责真实 Windows 构建、受控与实时公开来源验收。 |
 | 4 | Windows 10/11 x64 与 100%/150% 核心验收 | **阻塞。** 现有两档真实结果全部来自 Microsoft Windows Server 2025，不能冒充 Windows 10/11。需要在可用 Windows 10/11 x64 环境补验并保存实际 OS、DPI、JSON/PNG。 |
 | 5 | 通知声明与证据一致，未验证/模拟禁用或标明 | **完成且保持保守。** 已验证渠道无；邮件、PushPlus、阿里云短信、阿里云语音未验证；腾讯云短信、企业微信禁用。本票未访问真实第三方账号。 |
 | 6 | 发布前检查 upstream/main，小步合并并完整验证 | **已执行只读预检，当前无待合并上游更新；正式打标签前仍须在最终候选提交上复核。** 2026-12-30 通过 `git ls-remote upstream refs/heads/main` 与 GitHub API `repos/zhiqianzheng/BidMonitor-AI/commits/main` 双重核对：`upstream/main` 为 `23a8df9e49b09906ead35d4dfdf31853913b3108`（committer date `2026-12-07T13:43:43Z`），已是 `6146356` 的祖先，`23a8df9..HEAD` 领先 118 个提交，待合并上游更新为 0。未执行 fetch/merge/push；打标签前的复核义务与结果一并记录，上游变化不得自动发布。 |
@@ -26,24 +26,30 @@
 - `build_portable.py` 在启动 PyInstaller 之前预检 `--commit`、基础版本格式和 `--release-tag` 合法性及与基础版本的一致性；非法输入直接返回退出码 1，不进入 PyInstaller 构建。
 - `release_identity.identity_for_tag` 每次调用动态读取 `version.py VERSION`：只接受当前基础版本的 `v<VERSION>` 或 `v<VERSION>-rc.N`（N 为正整数），拒绝 RC.0、开发标签和其他版本标签。
 - 便携 ZIP 的文件名、`BUILD-INFO.json`、逐项 manifest、标签、完整提交、通道、RC 序号和 `formal_release` 交叉核验。只有 stable 的 `formal_release=true`；开发及 RC 都不是正式版。
-- `installer_package.py` 对真实 Inno 安装器执行相同契约；开发安装器不得绑定发布标签，RC/正式安装器必须与 onedir 标签完全一致。三者共享 `release_identity.validate_release_tag_for_build` 做标签与 `BuildVersion` 的一致性校验，公开 `verify` 对 `release_tag`/`formal_release`/`release_channel` 篡改有专门拒绝测试。
-- `release.py finalize` 先验证两个包，再生成最小完整发布目录：ZIP、EXE、各自 `.sha256`/`.manifest.json`、中文手册、更新说明、SmartScreen 说明、MIT、汇总 `RELEASE-MANIFEST.json` 和 `SHA256SUMS.txt`。
+- `installer_package.py` 对真实 Inno 安装器执行相同契约；开发安装器不得绑定发布标签，RC/正式安装器必须与 onedir 标签完全一致。`portable_package.py` 与 `installer_package.py` 共享 `release_identity.validate_release_tag_for_build` 做标签与 `BuildVersion` 的一致性校验（`build_portable.py` 在 PyInstaller 前用 `identity_for_tag` 做预检），公开 `verify` 对 `release_tag`/`formal_release`/`release_channel` 篡改有专门拒绝测试。
+- 无 `--release-tag` 的便携构建显式强制 `channel="development"`（`BuildVersion(..., channel="development", ...)`），即使有人误改 `version.py` 的 `RELEASE_CHANNEL` 也不会产出「无标签 RC」。
+- `portable_package.verify_archive_paths` 与 `installer_package.verify_installer_paths` 提供直接接收路径参数的公开核验函数，`verify_archive`/`verify_installer` 只是 argparse 转发；`release.py` 调用这两个公开路径函数，不再伪造 `argparse.Namespace` 拼接内部参数对象。`verify_archive` 在索引前严格校验 `manifest`/`BUILD-INFO.json` 为对象、`files` 每项键集合/大小/64 位十六进制 sha256/无重复路径，非法清单抛 `CommandError` 而非未捕获的 `TypeError`/`KeyError` traceback（有专门回归测试）。`release.py` CLI 边界相应收窄异常捕获为 `CommandError`/`ReleaseCommandError`/`OSError`/`ValueError`（含 `ReleaseTagError` 与 `JSONDecodeError`）/`BadZipFile`，不掩盖意外编程错误的 traceback。
+- `release.py finalize` 先验证两个包，再生成最小完整发布目录：ZIP、EXE、各自 `.sha256`/`.manifest.json`、中文手册、更新说明、SmartScreen 说明、MIT、汇总 `RELEASE-MANIFEST.json`（含 **10 项资产**哈希/大小）和 `SHA256SUMS.txt`（覆盖 **11 个文件**）。
 - `release.py verify` 拒绝错标签/提交、缺失或额外资产、路径越界、符号链接、包内容漂移、文档篡改、清单不一致和汇总哈希遗漏。普通用户核验不需要真实第三方服务。
 
 ### GitHub Actions 门禁
 
 `.github/workflows/desktop-windows-release.yml`：
 
-1. 只由 `v1.8.0-rc.*` 和 `v1.8.0` 标签 push 触发；没有分支、PR 或手动发布触发器。
+1. 只由 `v1.8.0-rc.*` 和 `v1.8.0` 标签 push 触发；没有分支、PR 或手动发布触发器。标签过滤器是 GitHub YAML 静态模式，无法读 Python；为防止未来 `version.py` 升级漏改过滤器导致静默不触发，`test_only_explicit_rc_and_stable_tags_trigger_the_release_pipeline` 额外断言 `f"v{VERSION}"` 与 `f"v{VERSION}-rc.*"` 都在过滤器列表中。
 2. Windows build 记录 `Win32_OperatingSystem`、架构和实际 runner image，明确禁止从 `windows-latest` 推断 Windows 10/11。
-3. 运行完整桌面测试，真实构建标签对应的 PyInstaller onedir ZIP 和 Inno 安装器。
+3. 运行完整桌面测试，真实构建标签对应的 PyInstaller onedir ZIP 和 Inno 安装器。pip 依赖安装方式（`requirements.txt` + `pyinstaller==6.16.0`）与既有桌面 portable/installer 工作流一致，传递依赖未做全量哈希锁定，因此跨天重复构建字节级一致性不作承诺，以每次 Release 的 `SHA256SUMS.txt` 与清单交叉核验为准（已在 `RELEASE-NOTES.md` 说明）。
 4. 构建受控真实 `1.7.9-dev` 旧安装器，只用于跨版本验收，不上传为 Release 资产。
-5. 必须通过打包 exe 的受控采集/GUI 重启、原生安装/升级/失败恢复/卸载、跨版本和一次性非管理员用户黑盒。
-6. 汇总并再次验证发布目录及所有 SHA-256；上传完整 delivery 与单独验收证据。
-7. 调用现有 `desktop-windows-ui.yml` 的可复用 `workflow_call`，真实 100%/150% UI 是 Release 的必要依赖。已修复 `desktop-windows-ui.yml`：`inputs.scale`（`100`/`150`/`both`）和 `inputs.write_dpi_registry` 对 `workflow_call` 调用真实生效，不再只看 `github.event_name == 'workflow_dispatch'`；push/PR 默认仍为 `[100, 150]` 和允许写 DPI 注册表。
+5. 必须通过打包 exe 的受控采集/GUI 重启、原生安装/升级/失败恢复/卸载、跨版本和一次性非管理员用户黑盒。**另新增强制实时公开来源步骤 `live_acceptance`**：对同一标签便携 exe 调用 `check_portable.py --mode live --source-url "https://www.dsf.gov.mo/zh-hans/about/tenderInfo" --keyword "开标" --require-windows-gui`（补齐 #1 发布黑盒验收「选择当时可访问的稳定公开来源做一次受控真实采集…实时来源失败不能被伪造成自动化测试通过」）。该步骤无 `if` 跳过条件、无 `continue-on-error`；实时来源失败会直接使 build job 失败并阻断 `publish`，同时 `live-public-source.json` 通过 `always()` 证据上传保留失败现场。
+6. 汇总并再次验证发布目录及所有 SHA-256（PowerShell 循环改为 `if ($line -match ...)` 分支内读 `$Matches`、`else { throw }`，保证 `$Matches` 由 `-match` 可靠填充）；上传完整 delivery（精确 `dist/release/*`）与单独验收证据。证据上传**不再使用宽泛 `*.log` 通配**，只列 6 个已知 Inno 日志文件名加 `standard-user-install.log`（已核查 `standard_user_acceptance.ps1`：一次性口令用完立即将 `$plainPassword` 置空、`$state` 无口令字段、`standard-user-install.log` 只是 Inno 安装日志、`check_installer.py` 固定将 `orchestrator_output` 记为 `omitted_to_protect_credentials_and_environment`）以及 `controlled/*.json` 和 `live/live-public-source.json`。
+7. 调用现有 `desktop-windows-ui.yml` 的可复用 `workflow_call`，真实 100%/150% UI 是 Release 的必要依赖。`desktop-windows-ui.yml` 行为：
+   - `matrix.scale`：`inputs.scale == '100'` 跑 `[100]`、`== '150'` 跑 `[150]`，其余（`both`、`push`/`PR` 下的空值或意外字符串）安全回退 `[100, 150]`（fail-safe 方向，手工 dispatch 的 choice 本身已限制 `both/100/150`）。
+   - `WRITE_DPI_REGISTRY` 直接为 `${{ inputs.write_dpi_registry }}`，PowerShell 条件改为 `$env:WRITE_DPI_REGISTRY -ne "false"`：在 `workflow_dispatch` 和 `workflow_call` 中显式布尔 `false` 渲染为字符串 `'false'` 从而跳过注册表写入（即使 `workflow_call` 调用方是标签 `push`，也不再被 `github.event_name` 短路忽略）；而 `push`/`pull_request` 事件无输入时该环境变量为 `''`（空串），`'' -ne 'false'` 为真，保持原有默认写注册表行为。可复用工作流内 `github` 上下文关联调用方，故这一设计刻意不依赖 `github.event_name`。
+   - 测试同时锁定 `runs-on` 消费 `inputs.self_hosted`（`self_hosted: false` 时跑 `windows-latest`），以及 `actions/checkout` 不覆写 `ref`（标签 push 调用默认检出调用方的精确 `github.sha`，即被推送标签提交）。
 8. Ubuntu publish job 仅在 build 与 UI 成功后运行，下载同一 run artifact，按精确标签和 SHA 再次复核，然后才 `gh release create --verify-tag`。RC 添加 `--prerelease`，正式版添加 `--latest`。Windows 构建步骤显式声明 `shell: pwsh`。
 9. 其他桌面工作流没有 `gh release create`；普通 push 仍只上传开发 artifacts。`issue/15-release` 已加入既有 portable/installer 检查分支。
 10. **标签工作流的 OS 边界**：该工作流的 Windows build 与复用 UI 都跑在 `windows-latest`（当前为 Windows Server 2025）上。标签 run 全绿并自动创建 Release 只证明标签提交在 Server 2025 门禁通过，**不能替代**真实 Windows 10/11 x64 验收；Windows 10/11 证据必须在打标签前具备并写入验收记录。RC 使用 `--prerelease`，不进入应用更新检查查询的 GitHub `/releases/latest`。
+11. **发布确认门与 GitHub Environment（如实说明，不做虚假 YAML 审批门）**：#1 Implementation Decisions 第 24 条规定「正式 Release 只由经过确认的发布标签触发」，因此按规格「经用户确认后的发布标签 push」本身就是确认信号；工作流保持仅标签触发、不添加 `workflow_dispatch` 后门。Spec 审查提出给 `publish` 加 `environment` 审批的建议后，我们查询了 `GET /repos/wangyongjing0128/BidMonitor-AI/environments`，结果为 `{"total_count":0,"environments":[]}`——**仓库当前未配置 GitHub Environment**。在 GitHub 中，YAML 单独写 `environment: release` 若遇到不存在的同名环境只会自动创建一个**没有 required reviewers 保护规则**的环境，并不构成任何人工审批门，反而会让静态阅读者误以为已有保护规则。因此本工作流不添加名义 `environment:` 字段并在 YAML 注释中说明原因；真正的用户明确确认与 Windows 10/11 验收检查放在**打标签/推标签之前**由主代理取得并记录（见文末清单）。任何具备仓库标签 push 权限的凭据都能触发该发布，属于仓库权限治理边界；如用户希望 GitHub 端再强制 required reviewers，需要仓库所有者在 GitHub 仓库设置中实际创建并保护 Environment 后再在 YAML 引用（属仓库设置变更，本票未执行也不代做）。
 
 这只是可执行发布门禁，不表示它在当前未推送提交上已经运行成功。
 
@@ -58,9 +64,9 @@
 2. **Release 交付目录**（`release.py finalize` 输出并原样上传为 GitHub Release 资产，共 **12 个普通文件**，`verify` 拒绝任何额外/缺失文件、子目录或符号链接）：
    - 便携 ZIP + `.zip.sha256` + `.zip.manifest.json`：运行包本身、其 SHA-256 和逐项文件哈希/大小清单。
    - 安装器 EXE + `.exe.sha256` + `.exe.manifest.json`：当前用户安装器本身、其 SHA-256 和逐项文件哈希/大小清单。
-   - `USER-GUIDE.zh-CN.md`（中文安装/使用/生命周期手册）、`RELEASE-NOTES.md`（更新说明与边界）、`SMARTSCREEN.md`（未签名与哈希核验指引）、`LICENSE.txt`（MIT 许可证）：属于 #15 验收标准和用户故事 58/66 明确要求的用户阅读与法律文件，共 **24,423 字节**（约 23.85 KiB），不安装进程序目录。
-   - `RELEASE-MANIFEST.json`（汇总标签、提交、通道、`prerelease`/`formal_release` 和 11 项资产的大小/SHA-256）与 `SHA256SUMS.txt`（除自身外其余 11 个文件的哈希清单）：供发布前后机器与人工交叉核验。
-   - 明确排除：跨版本验收用的 `1.7.9-dev` 旧安装器（只放临时目录，不进 `dist/release`）、所有验收证据 JSON/PNG/日志、`.artifacts/`、测试与缓存。合成夹具干跑（非真实 Windows 包，仅验证 12 文件布局与公开命令）目录总体积为 RC 33,163 字节、正式 33,014 字节；真实 Release 总体积 = 真实两包及其清单大小 + 上述清单/哈希文件大小，由标签 run 实测产生。
+   - `USER-GUIDE.zh-CN.md`（中文安装/使用/生命周期手册）、`RELEASE-NOTES.md`（更新说明与边界）、`SMARTSCREEN.md`（未签名与哈希核验指引）、`LICENSE.txt`（MIT 许可证）：属于 #15 验收标准和用户故事 58/66 明确要求的用户阅读与法律文件，共 **25,598 字节**（约 25.00 KiB；逐项 `14,365 + 7,355 + 2,798 + 1,080`，由离线测试 `test_minimal_deployment_doc_byte_total_matches_real_files` 校验文档数字与实际文件总字节数一致），不安装进程序目录。
+   - `RELEASE-MANIFEST.json`（汇总标签、提交、通道、`prerelease`/`formal_release` 和 **10 项资产**的大小/SHA-256）与 `SHA256SUMS.txt`（除自身外其余 11 个文件的哈希清单，即 10 项资产 + `RELEASE-MANIFEST.json`）：供发布前后机器与人工交叉核验。
+   - 明确排除：跨版本验收用的 `1.7.9-dev` 旧安装器（只放临时目录，不进 `dist/release`）、所有验收证据 JSON/PNG/日志、`.artifacts/`、测试与缓存。合成夹具干跑（非真实 Windows 包，仅验证 12 文件布局与公开命令）目录总体积为 RC 34,338 字节、正式 34,189 字节（均含 12 个文件、`RELEASE-MANIFEST.json` 内 10 项资产）；真实 Release 总体积 = 真实两包及其清单大小 + 上述清单/哈希文件大小，由标签 run 实测产生。
 
 这只是可执行发布门禁，不表示它在当前未推送提交上已经运行成功。
 
@@ -72,8 +78,8 @@
 
 | 范围 | 精确 Run / Job / Artifact | 实际结果与范围 |
 | --- | --- | --- |
-| Windows UI | Run [52673170748](https://github.com/wangyongjing0128/BidMonitor-AI/actions/runs/52673170748)（`push`，`head_sha=8f21a834`）；100% job `163009092406` / artifact `18209460404`，150% job `163009092781` / artifact `18207639295` | **Run success。** 两档 `status=passed`，各 24 个操作和 24 张 PNG（24 个截图哈希与 artifact 内 PNG 逐一核对一致）；100% 实测 96 DPI，150% 实测 144 DPI（DisplayConfig `verified=true`），JSON 内嵌版本提交均为 `8f21a834211a62ed5a778b08e4d1afdc81b2ecdf`；AI 三态、理由、纠正、重试、更新、来源和历史均执行。 |
-| 托盘/关闭/自启动 | 同一 UI run（`52673170748`）的 lifecycle 证据 | 两档 `status=passed`；真实 `pystray` `SystemTray` 后端（`real_backend=true`）可用分支和 HKCU `Run\BidMonitor` 读回/清理（`autostart_final_absent=true`）通过；托盘菜单通过 `SystemTray.show()/quit()` 公共回调而非模拟鼠标点击 OS 托盘；托盘消失/不可用分支明确记录 `deterministic runtime loss only` / `deterministic failure only` Adapter。 |
+| Windows UI | Run [52673170748](https://github.com/wangyongjing0128/BidMonitor-AI/actions/runs/52673170748)（`push`，`head_sha=8f21a834`）；100% job `163009092406` / artifact `18209460404`，150% job `163009092781` / artifact `18207639295` | **Run success。** 两档 `status=passed`，各 24 个操作和 24 个截图记录（24 个文件、**22 个唯一内容哈希**，截图哈希与 artifact 内 PNG 逐一核对一致；重复对的成因见后文如实说明）；100% 实测 96 DPI，150% 实测 144 DPI（DisplayConfig `verified=true`），JSON 内嵌版本提交均为 `8f21a834211a62ed5a778b08e4d1afdc81b2ecdf`；AI 三态、理由、纠正、重试、更新、来源和历史均执行。 |
+| 托盘/关闭/自启动 | 同一 UI run（`52673170748`）的 lifecycle 证据 | 两档 `status=passed`；真实 `pystray` `SystemTray` 后端（`real_backend=true`）可用分支和 HKCU `Run\BidMonitor` 读回/清理（`autostart_final_absent=true`）通过；托盘菜单通过 `SystemTray.show()/quit()` 公共回调而非模拟鼠标点击 OS 托盘；托盘消失/不可用分支明确记录 `deterministic runtime loss only` / `deterministic failure only` Adapter（各 5 个截图文件，100% 档 **3 个唯一内容哈希**、150% 档 **4 个唯一内容哈希**，细节与像素限制见下文）。 |
 | 便携包 | Run [52673170758](https://github.com/wangyongjing0128/BidMonitor-AI/actions/runs/52673170758)；job `163009092068`；包 artifact `18208304341`，controlled 证据 artifact `18207539468` | **Run success。** 真实打包 exe、托盘依赖、受控来源、入库、初启/重启 GUI（窗口标题核对含 `8f21a834`）和历史保留通过，内嵌提交 `8f21a834`。本 run `live_public_source=not_requested`，不能冒充本次实时公开来源。 |
 | 原生安装器 | Run [52673170797](https://github.com/wangyongjing0128/BidMonitor-AI/actions/runs/52673170797)；job `163009092408`；包 artifact `18208477328`，证据 artifact `18208403624` | **Run success，`full_issue_14_acceptance=passed`。** 真实 ISCC/Inno 与应用；fresh/data、同版本覆盖、失败恢复、默认卸载保留、重装、错误短语拒绝、明确删除、跨版本和标准用户 10 个场景全部 `passed`，内嵌提交 `8f21a834`。 |
 | 跨版本 | 上述 native 证据的 `cross_version_upgrade` | 真实 `1.7.9-dev → 1.8.0-dev`，旧/新 exe `--build-info` 证明版本变化；自动备份创建且验证有效（`backup_created=true`、`backup_verified=true`），历史保留，卸载清理 `status=settled`。不是同版本覆盖替代。 |
@@ -82,6 +88,8 @@
 | Workbench | Run [52673170760](https://github.com/wangyongjing0128/BidMonitor-AI/actions/runs/52673170760) | **Run success**，job 日志 Set up 段为 `ubuntu-24.04`；只证明工作台自身，不替代桌面验收。 |
 
 PR #16 对 `8f21a834` 另有 PR 事件触发的 run `52673181404` 等 portable、installer、UI 100%/150% 和 Workbench 成功检查；PR 事件 checkout 的是合并提交 `0d62681dbdc020aededc0ba9a72d60ef2d952250`（tree 同为 `e2e401e...`），与 push run `52673170748` 是不同的运行实例，不能混写 ID。历史失败、修复和各票边界仍保留在 `issue-2.md` 至 `issue-14.md`，没有改写为当时通过。
+
+**补充：主会话曾对审查前中间树推送 `a443d815` 并触发一轮成功检查（非本票子代理推送）**：2026-12-30T16:03:47Z，远端 `issue/15-release` 出现外部（主会话侧）提交 `a443d815f2ac7aea099dee35368665140e5755bd`（父提交 `8f21a834`，单次提交汇总了本票审查前工作树）。本机核对 `git rev-parse 10d5617^{tree}`（审查前本地 HEAD）与 API 返回的 `a443d815` tree 均为 `2a2b2840b5b052fd550b4c3a23fa48f5e2976c5a`，即与该中间审查快照内容逐字节相同。该提交触发的 `push` 事件检查全部 `completed`/`success`：UI run `52787298198`（jobs `163391193002` 100% / `163391193563` 150%，均跑 `Ran 295 tests ... OK (skipped=7)` 及真实 100%/150% GUI/生命周期冒烟）、portable run `52787298209`（job `163391193496`，`295 tests OK (skipped=7)` + 真实 onedir 构建与打包验收）、installer run `52787298206`（job `163391192969`，`295 tests OK (skipped=7)` + 真实 Inno 安装/升级/卸载黑盒）、Workbench run `52787298220`（job `163391193100`，`ubuntu-24.04` 上 `215 tests OK`）。通过 `gh api .../actions/jobs/163391193002/logs` 核对 OS 仍为 **`Microsoft Windows Server 2025` / `windows-2025-vs2026`**。边界：这只能证明**审查前中间树 `2a2b284...`** 在 Windows Server 2025 开发通道门禁通过，**不覆盖**本轮响应独立审查新增/修改的文件，也不构成 Windows 10/11 或 RC/正式验收。远端 `issue/15-release` 指针与该中间提交挂钩，与本票本地 4+1 提交历史链不同但树内容有阶段性对应；主代理后续整合推送前须先核对本地与远端分支差异（不得盲目 force push），并按规则取得用户确认。
 
 ### 证据来源链路与错位修正（证据真实性审计）
 
@@ -114,6 +122,19 @@ Image: windows-2025-vs2026
 
 接替者已实际打开并查看当前入库的 `issue-15-close-100-52673170748.png` 与 `issue-15-close-150-52673170748.png`（SHA-256 与 run `52673170748` 内 `02-close-choice-tray-remember.png` 一致）：两档均可清楚读到「后台到托盘」「停止并退出」「取消」和「记住本次关闭选择」，文字完整无截断。这支持 #13 关闭选择对话框在 Server 2025 当前开发基线上可读，但不外推到 Windows 10/11 或尚未构建的 RC/正式包。
 
+### 截图唯一哈希与生命周期 PNG 像素边界（Spec 审查 A2 复核后的如实披露）
+
+独立 Spec 审查发现入库的 `issue-15-lifecycle-100-52673170748.json` 中 04/05 两个截图条目 sha256 相同。接替者下载核对了对应 artifact 内全部 PNG 字节、读取了生成脚本代码并实际打开图像查看，结论如下（不修改、不重算、不美化任何原始产物）：
+
+1. **GUI smoke 的 24 个文件 = 22 个唯一内容哈希**（100% 与 150% 两档相同）：两对重复分别是 `08-ai-criteria-visible.png` 与 `12-ai-enabled-after-confirmation.png`、`11-ai-enable-disclosure.png` 与 `20-ai-enable-disclosure.png`。核对 `windows_gui_smoke.py:566` 与 `:619`，前者两次调用 `self.capture(..., self.view.ai_prompt_text)` 抓的是**同一个 Label 控件**的屏幕矩形且该标签文本未变，故像素字节相同属预期；`11`/`20` 两次都走 `self.capture("ai-enable-disclosure", dialog)`（`windows_gui_smoke.py:638`）抓同一个「AI 数据外发与费用确认」对话框，像素相同亦属预期。
+2. **生命周期关闭对话框 `02` 与 `03` 字节相同**（100% 均 sha256 `a539dd37b6d8c679581c763edd527a90dc174c07791703323f7d84c8f3f4ee7d`，150% 均 `0572ffe2135f9dc227464bb1380e822390c743bc5288dd88dd7003bc6de265c3`）：`windows_lifecycle_smoke.py` 的 `close_with_choice` 在弹出同一个「关闭窗口」对话框后、分别点击「后台到托盘」或「停止并退出」按钮**之前**抓屏；同一对话框本身同时展示三个按钮和复选框，所以两次抓屏天然相同。入库的 close PNG 真实呈现该共享对话框（非两个不同界面）。
+3. **生命周期托盘异常分支 `04`/`05` 的 PNG 不能作为「肉眼看到两条不同错误提示」的像素证据**：
+   - 100% 档 `04-tray-disappeared-window-restored.png` 与 `05-tray-unavailable-visible-error.png` **字节相同**（各 44,256 字节，sha256 均为 `e12468e8d15c3358325f68be7b140c708c57a0263e06ed1f5afe4026716e76e6`），因此 100% lifecycle 的 5 个 PNG 文件只有 **3 个唯一内容哈希**。150% 档 `04`/`05` sha256 不同（`903dda20c156c4f5e5ba8b48fe7360012bd1e3088a9d8342cfceb598164d1a19` 与 `cf8504f2e8eb9813c1e59e2cbe40c88943deac9c1883c82a75bc0ebf9ca8f89f`），故 150% 有 **4 个唯一内容哈希**（其第 2 对相同来自上述 `02`/`03`）。
+   - 实际打开 100% `04`、100% `05` 和 150% `05` 查看：三张 PNG 画面都是**主窗口顶部视图**（「搜索配置」「网站源配置」等区域），画面里**没有显示那两条托盘错误状态文字**。原因在脚本抓取机制：`reveal` 只做 `canvas.yview_moveto(...)` 与 `root.update_idletasks()` 后即调用 `ImageGrab.grab(bbox=view.root 屏幕矩形)`，没有完整事件/重绘同步，抓到的屏幕像素仍停留在窗口顶部初始帧；而 `controls` 几何探针记录的是当时 Tk 控件坐标状态。
+   - 因此这两条托盘异常分支（本身也明确是确定性失败 Adapter 场景）已验证的依据是脚本在真实 Tk 上的断言通过（窗口状态非 `withdrawn`、监控 `lifecycle_status()["busy"]` 为真、`messagebox.showerror` 提示非空、`label_containing`/`visible_text` 匹配）以及 JSON `controls` 中记录的两条**不同**真实控件文本（「系统托盘后端已停止，窗口已恢复；不再显示为后台运行。」与「系统托盘启动失败：确定性托盘不可用；窗口仍保持打开，监控未转入后台。」，记录时 `fully_visible_in_viewport=true`），而**不是** 04/05 PNG 里可直接读到的错误文字。所有原始 PNG 仍在 run `52673170748` 的 artifact `18209460404`/`18207639295` 中可凭 sha256 核对（本票未额外复制这 4 张大图进仓库以免把不能区分错误文字的图当成视觉证据，只入库哈希与 `path_in_artifact`）。
+   - 若用户要求正式验收中「错误提示文字必须在 PNG 截图里肉眼可读」，需由主代理在后续验收中修正抓屏前重绘/滚动稳定逻辑（或人工在真实 Windows 上截图读图）后重跑验收；这属于后续验收执行事项，本票不修改既有 smoke 脚本去伪造当前基线的历史截图。
+4. **JSON 内 `issue` 字段含义说明**：入库证据 JSON 内出现的 `"issue": 11`（GUI smoke）、`"issue": 13`（lifecycle）、`"issue": 7`（凭据）和 `"issue": 3`（便携）是各既有验收脚本写入的**脚本来源规格编号**（分别来自 #11/#13/#7/#3 脚本），文件名前缀 `issue-15-` 表示「汇总给 #15 审查的证据副本」，实际采集 run/artifact/内嵌提交以 `evidence_source_paths` 与内嵌 `8f21a834` 为准。
+
 ## 公开来源证据汇总
 
 | 时间 / 证据 | 实际结果 | 明确限制 |
@@ -136,14 +157,17 @@ Image: windows-2025-vs2026
 
 ## 本票验证与未运行边界
 
-- TDD 原始 red/green 日志位于本地 `.artifacts/issue15/tdd/`（被 `.git/info/exclude` 排除，不进入提交或发布包；前一实现者日志全部保留未删）。公开测试覆盖标签、版本源动态派生、PyInstaller 前预检、包身份、RC/正式安装器、完整发布目录、中文文档、工作流门禁与入库证据索引一致性。
-- 接替者先红后绿：新增测试先跑出 `resume-red.log`（7 failures + 1 error，证明 import 时版本快照、`workflow_call` 忽略输入、缺显式 `pwsh` 等真实失败）与 `evidence-index-red.log`（旧证据索引哈希与修正后来源文件不一致而失败），实现后转绿（`resume-green.log`、`evidence-index-green.log`）。前一实现者桌面全套在其环境下曾为 285 tests OK；接替者修改后最终桌面全套（`xvfb-run -a /root/workspace/BidMonitor-AI/.worktrees/issue-17/.venv/bin/python -W error::ResourceWarning -m unittest discover -s apps/desktop/tests -v`）实测为 **293 tests，OK**（提交前最后一次完整运行 **295 tests，OK（35.552s）**；本地日志 `.artifacts/issue15/final-desktop-resume4.log` 不提交，命令与测试代码全部在提交内可复现。Linux Xvfb 桌面测试只证明确定性业务/夹具行为，不是 Windows 原生验收）。
-- 根目录工作台套件（`.artifacts/issue15/root-venv/bin/python -m unittest discover -s tests -q`）由接替者两次实测通过：**215 tests，OK（194.456s）** 与 **215 tests，OK（184.825s）**；只有既有 StarletteDeprecationWarning。根目录 `tests/` 不引用 `apps.desktop.packaging` 或桌面 workflow。前一实现者曾因系统环境缺依赖出现导入错误未计为通过，该边界继续如实保留。
-- 官方 actionlint **1.7.7**：发行 tar.gz 的 SHA-256（`023070a287cd8cccd71515fedc843f1985bf96c436b7effaecce67290e7e0757`）经本地保存的官方 `checksums.txt`（其 SHA-256 `ac22e6577b8d133c7cd779682e65712ef722e719a297633699a4da05e9f351e0` 与既有校验文件一致）核对匹配，二进制 SHA-256 为 `9f7dedb4e23f89f2922073d1a6720405b7b520d4f5832ebb96f0d55a2958886c`。用它检查仓库全部 **5 个** workflow 文件（含新增 `desktop-windows-release.yml` 和修改后的 `desktop-windows-ui.yml`），**退出码 0、无诊断**（`.artifacts/issue15/actionlint-resume.log` 为空）。
+- TDD 原始 red/green 日志位于本地未提交的 `.artifacts/issue15/`（被 `.git/info/exclude` 排除，不进入提交或发布包；前一实现者日志全部保留未删）。第三方复核无需这些本地文件即可自行运行下方公开命令复现；本地日志 SHA-256 另列作旁证而非替代命令。公开测试覆盖标签、版本源动态派生、PyInstaller 前预检、包身份、RC/正式安装器、完整发布目录、中文文档、工作流门禁、生命周期截图唯一哈希披露说明与入库证据索引一致性。
+- 接替者先红后绿（两轮均保留本地红绿日志）：
+  - 第一轮（版本源/基础派生/`workflow_call`）：red `resume-red.log`（7 failures + 1 error，sha256 `038082f6381553cba9665f22fd16156308cec13286e622f49ddf029ea5136888`）与 `evidence-index-red.log`（证据索引旧哈希不一致失败）→ green `resume-green.log`。
+  - 第二轮（响应两轴独立审查：强制 dev 无标签通道、`verify_*_paths` 公开接口、畸形 `files` 清单拒绝、标签实时来源步骤、DPI `-ne "false"`、`-match` 分支、资产数/截图唯一哈希文档）：red `review-fix-red2.log`（**7 failures + 3 errors** 针对真实实现缺口；另有首轮一次测试文件自身 `patch` 导入/`addCleanup` 顺序笔误在 `review-fix-red.log` 中已修正后重跑红测确认，不把测试笔误算作产品红测）→ green `review-fix-green.log`（目标 42 tests OK，sha256 `eb32645d114d36e1b606609685b941ccec039de4f28df36b2f858eae09405927`），red2 sha256 `9d44b17d32a6f7f44f84e9faf1032f2f1fb5c983a0641ef959e1cd1cb1b0c901`。
+- 桌面全套可复现命令（在任何装有 `requirements.txt` 的隔离 Python 3.12 环境 `python` 下运行）：`xvfb-run -a python -W error::ResourceWarning -m unittest discover -s apps/desktop/tests -v`。审查前中间提交曾为 293/295 tests OK；本轮审查修复后在**本工作树自有隔离环境**（`.artifacts/issue15/desktop-venv`，不借用其它 worktree 环境）连续两次完整实测 **305 tests，OK**：`31.806s`（日志 sha256 `a0c836fad7f6059b552ca53761f8fece0c2c5f0a46651300ffb8db83c90546ee`）与文档收尾前最后一次 `27.830s`（日志 sha256 `5a8a764b057d82e6191719add25e413ed563bbdbaf4aa29e040c6e15b0e87c46`；该次运行后仅修改本文档记录文字并复跑文档/工作流测试确认通过，Python 代码、测试代码与工作流未再变动）。期间曾因兄弟会话并行重建 `issue-17` 工作树的 venv 导致借用该环境的命令返回 `127 not found`，该次命令不算测试通过也不算断言失败，改用本工作树自有 venv 重跑得到上述结果。Linux Xvfb 桌面测试只证明确定性业务/夹具行为，不是 Windows 原生验收。
+- 根目录工作台套件可复现命令（在装有 `deploy/test-requirements.lock --require-hashes` 依赖的环境执行 `python -m unittest discover -s tests -q`）由接替者在本工作树自有 `root-venv` 三次实测通过：**215 tests，OK（194.456s）**、**215 tests，OK（184.825s）**，以及审查修复后最后一次 **215 tests，OK（184.367s）**（该次日志 sha256 `6f3d5a1c2e719cf136185f99759d17b1ec4064a76abc64dd8c411c77eaee2e9a`）；只有既有 StarletteDeprecationWarning。根目录 `tests/` 不引用 `apps.desktop.packaging` 或桌面 workflow。前一实现者曾因系统环境缺依赖出现导入错误未计为通过，该边界继续如实保留。
+- 官方 actionlint **1.7.7**：发行 tar.gz 的 SHA-256（`023070a287cd8cccd71515fedc843f1985bf96c436b7effaecce67290e7e0757`）经本地保存的官方 `checksums.txt`（其 SHA-256 `ac22e6577b8d133c7cd779682e65712ef722e719a297633699a4da05e9f351e0` 与既有校验文件一致）核对匹配，二进制 SHA-256 为 `9f7dedb4e23f89f2922073d1a6720405b7b520d4f5832ebb96f0d55a2958886c`。用它检查仓库全部 **5 个** workflow 文件（含本轮加入 `live_acceptance` 后的 `desktop-windows-release.yml` 和修改后的 `desktop-windows-ui.yml`），**退出码 0、输出 0 字节**（空输出日志 sha256 即空串标准哈希 `e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855`）。Python `compileall` 与 `git diff --check` 均通过。
 - 入库证据复核：12 个文件 SHA-256 与索引一致，且全部与 API `digest` 匹配的 artifact zip 成员字节一致；4 个 Windows job 原始日志均确认 `Windows Server 2025`。
 - 本地合成 onedir/ISCC 夹具只测试公开命令，不冒充真实 Windows exe、Inno 编译或安装验收；真实原生证据只来自上述 Actions。
 - 当前执行环境经核对为 **Ubuntu 24.04.5 LTS / x86_64 / Python 3.12.3**；`which pwsh`、`which ISCC` 均无结果，本环境没有真实 Windows、pwsh、ISCC，也没有购买证书或访问任何真实第三方通知/AI 付费账号。
-- 本票最终提交的 GitHub Actions：**未运行（未推送）**。本票新提交的所有 `.py` 测试只在本地 Linux/Xvfb 跑过，尚未在 Windows runner 执行。
+- 本票最新本地提交（含上述审查修复的最终提交）自身的 GitHub Actions：**未运行（本子代理未推送）**。主会话曾推送审查前中间树 `a443d815` 取得一轮 Server 2025 全绿（见上文），不覆盖本票最新本地提交；本票新修改的 `.py` 测试在本地 Linux/Xvfb 跑过 305 tests OK，Windows runner 上的最新树结果须待主代理在取得用户确认并推送精确提交后核验（`a443d815` 上轮云端 295 测试在 Windows 上为 `OK (skipped=7)`，其中跳过项属于 Windows 平台条件跳过，不得把 skipped 算作新执行）。
 - 真实 RC/正式 ZIP、安装器、哈希：**尚未生成**。`SHA256SUMS.txt` 由标签 run 对真实资产生成，不能预填旧开发哈希。
 - GitHub Release 与 `v1.8.0*` 标签：**未创建**。
 - Windows 10/11 x64：**未运行，正式验收阻塞**。
@@ -152,9 +176,10 @@ Image: windows-2025-vs2026
 
 ## 主代理后续发布命令建议（条件满足前不要执行）
 
-1. 先完成并集成 #17、#18（当前均 OPEN），把 `issue/15-release` 合入集成线后，在最终候选提交上重新检查 `upstream/main`（如有新提交，小步合并且完整重跑桌面验证）；推送集成提交后确认精确提交的 portable、installer、UI 100%/150%、Workbench 及本票涉及的其他相关 Actions 全部 `completed/success`，未运行/排队/失败项如实标注。按项目规则，推送/PR/打标签/Release/关闭 Issue 均须先取得用户明确确认。
-2. 在真实 Windows 10/11 x64 分别设置 100% 和 150%，记录 `Get-CimInstance Win32_OperatingSystem` 的 Caption/Version/OSArchitecture（确认 Caption 是 Windows 10 或 Windows 11 而非 Server）及 runner 镜像/实机信息，并复播核心 GUI、便携包与安装/升级/卸载流程；人工读取 PNG，不能只记录脚本绿色。在具备真实 Windows 10/11 证据前，不得勾选 #15 第 4 项，也不得把标签工作流的 Server 2025 绿色当作替代。
-3. 复核 `RELEASE-NOTES.md` 与验收记录反映新精确提交，取得用户对推送 RC 标签的明确确认后再创建 RC 标签。以下命令仅为获用户确认后的主代理示例（本票未执行）：
+1. **先核对并收敛分支历史**：本地分支 `issue/15-release` 是基于 `6146356` 的多提交历史，而远端 `origin/issue/15-release` 指向主会话推送的中间树单次提交 `a443d815`（父 `8f21a834`）。两者历史分叉、不可直接快进。主代理须先核对远端 `a443d815` 与最终集成树的差异，经用户确认后用正常合并/集成方式把 #15 文件带入 `integration/desktop-1.8.0`（或处理远端同名分支），不要未经确认 force push 或覆盖远端提交。
+2. 先完成并集成 #17、#18（当前均 OPEN），在最终候选提交上重新只读/必要时合并检查 `upstream/main`（如有新提交，小步合并且完整重跑桌面验证）；取得用户确认推送集成提交后，确认**精确目标提交 SHA**上的 portable、installer、UI 100%/150%、Workbench 及相关 Actions 全部 `completed/success`（不能只用 tree 相同的其他提交 SHA 替代字面精确提交门禁，若主代理认为 tree 等价可用须显式说明二者关系），未运行/排队/失败/skipped 项如实区分。推送/PR/打标签/Release/关闭 Issue 均须先取得用户明确确认。
+3. 在真实 Windows 10/11 x64 分别设置 100% 和 150%，记录 `Get-CimInstance Win32_OperatingSystem` 的 Caption/Version/OSArchitecture（确认 Caption 是 Windows 10 或 Windows 11 而非 Server）及实机/runner 信息，并复播核心 GUI、便携包与安装/升级/卸载流程；人工读取 PNG，不能只记录脚本绿色。注意上文 A2 复核发现：`windows_lifecycle_smoke.py` 在 `reveal` 后未做完整重绘同步就抓屏，导致 `04`/`05` 像素停留在窗口顶部而非错误文案——在真实 Windows 10/11 验收时如需以截图证明两条错误提示肉眼可见，请人工在状态提示可见时截图读图（或另开缺陷修正脚本抓屏时序后重跑），不要把旧 `04`/`05` PNG 当作视觉差异证据。在具备真实 Windows 10/11 证据前，不得勾选 #15 第 4 项，也不得把标签工作流的 Server 2025 绿色当作替代。
+4. 复核 `RELEASE-NOTES.md` 与验收记录反映最终精确提交及最新证据状态，确认 `version.py` 的 `VERSION` 与工作流标签过滤器一致（已有测试把关），取得用户对推送 RC 标签的明确确认后再创建 RC 标签。标签 run 会额外执行强制 `--mode live` 公开来源实时采集（默认澳门财政局列表页、关键词「开标」），若该实时网站临时不可访问，标签 run 会按规则失败且不创建 Release（这符合「实时来源失败不能伪装通过」，此时应排查来源/网络并在获确认后重跑，不得删除 live 门禁来硬发）。以下命令仅为获用户确认后的主代理示例（本票未执行）：
 
 ```powershell
 $commit = "<已完成上述验收的完整提交>"
@@ -166,4 +191,4 @@ gh run watch <run-id> --repo wangyongjing0128/BidMonitor-AI --exit-status
 gh release view v1.8.0-rc.1 --repo wangyongjing0128/BidMonitor-AI
 ```
 
-4. RC 工作流内的 `ui` job 跑在 `windows-latest`（当前 Server 2025），因此 RC Release 生成后仍必须在可用 **真实 Windows 10/11 x64** 环境对 RC 产物核验并留下证据。只有全部正式验收（含 Windows 10/11 x64 100%/150%、#17/#18 关闭、精确提交云端检查全绿、最终提交 `upstream/main` 复核、必要证据更新后的完整验证、两轴独立审查无未解决阻断项、用户明确确认）满足后，才可对精确提交创建并推送 `v1.8.0`，随后同样 `gh run watch` 精确 run 并用 `release.py verify` / `SHA256SUMS.txt` 核验 Release 资产；不能用重复推送普通分支代替标签，也不能重打已有标签绕过审计。
+5. RC 工作流内的 `build` 与 `ui` job 跑在 `windows-latest`（当前 Server 2025），且标签 push 后若 build+UI 全绿会自动创建带 `--prerelease` 的 GitHub Release（无 YAML 假 environment 门，仓库也未配 required reviewers）——因此**只有在标签 push 前已经取得真实 Windows 10/11 证据和用户明确确认时**，才应推送 `v1.8.0-rc.1`（或在正式版前充分评估 RC 先在 Server 2025 出 prerelease、再在真实 Windows 10/11 补验 RC 产物的顺序是否符合用户对 #15 的字面要求；若要求正式验收必须在任何 RC 标签前完成，须先完成第 2、3 步再打 RC 标签）。只有全部正式验收（含 Windows 10/11 x64 100%/150%、#17/#18 关闭、精确提交云端检查全绿、最终提交 `upstream/main` 复核、必要证据更新后的完整验证、两轴独立审查无未解决阻断项、用户明确确认）满足后，才可对精确提交创建并推送 `v1.8.0`，随后同样 `gh run watch` 精确 run 并用 `release.py verify` / `SHA256SUMS.txt` 核验 Release 资产；不能用重复推送普通分支代替标签，也不能重打已有标签绕过审计。

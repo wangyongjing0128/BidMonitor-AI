@@ -26,7 +26,7 @@ on:
         type: boolean
         default: false
       scale:
-        description: "真实 GUI 缩放矩阵；发布验收使用 both"
+        description: "真实 GUI 缩放矩阵（both/100/150；其他值安全回退两档）；发布验收使用 both"
         type: string
         default: "both"
       write_dpi_registry:
@@ -87,7 +87,7 @@ jobs:
         shell: pwsh
         env:
           SCALE: ${{ matrix.scale }}
-          WRITE_DPI_REGISTRY: ${{ (github.event_name != 'workflow_dispatch' && github.event_name != 'workflow_call') || inputs.write_dpi_registry }}
+          WRITE_DPI_REGISTRY: ${{ inputs.write_dpi_registry }}
         run: |
           $ErrorActionPreference = "Stop"
           $scale = [int]$env:SCALE
@@ -102,7 +102,7 @@ jobs:
           "@
           $currentDpi = [int][DesktopDpiProbe]::GetDpiForSystem()
           Write-Host "Before registry request: system DPI=$currentDpi, target=$expectedDpi ($scale%)"
-          if ($currentDpi -ne $expectedDpi -and $env:WRITE_DPI_REGISTRY -eq "true") {
+          if ($currentDpi -ne $expectedDpi -and $env:WRITE_DPI_REGISTRY -ne "false") {
             $desktop = "HKCU:\Control Panel\Desktop"
             try {
               New-Item -Path $desktop -Force | Out-Null

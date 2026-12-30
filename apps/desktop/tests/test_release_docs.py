@@ -38,8 +38,9 @@ class ReleaseDocumentationTest(unittest.TestCase):
         smartscreen = self.read("SMARTSCREEN.md")
         for contract in (
                 "未知发布者", "未购买商业代码签名证书", "Get-FileHash", "SHA256SUMS.txt",
-                "不要运行", "自签名证书"):
+                "不要运行", "自签名证书", "if ($line -match"):
             self.assertIn(contract, smartscreen)
+        self.assertNotIn("-notmatch", smartscreen)
         mit = (ROOT / "LICENSE").read_text(encoding="utf-8")
         packaged = (ROOT / "apps" / "desktop" / "packaging" / "LICENSE.txt").read_text(encoding="utf-8")
         self.assertEqual(mit, packaged)
@@ -99,11 +100,49 @@ class ReleaseDocumentationTest(unittest.TestCase):
             [c["channel"] for c in catalog["channels"] if c["release_state"] == "disabled"],
             state["disabled"],
         )
-        self.assertFalse(index["remaining_blockers"]["rc_or_stable_release_created"])
-        self.assertEqual(
-            0, index["upstream_main_precheck"]["new_upstream_commits_to_merge"],
-            "upstream/main 预检记录须反映当时真实未合并提交数",
-        )
+        # 发布/上游状态是点时间记录，不作永久布尔值断言；只断言类型和逻辑一致性。
+        blockers = index["remaining_blockers"]
+        self.assertIs(type(blockers["rc_or_stable_release_created"]), bool)
+        self.assertIsInstance(blockers["open_issues"], list)
+        precheck = index["upstream_main_precheck"]
+        self.assertRegex(precheck["upstream_main_sha"], r"^[0-9a-f]{40}$")
+        self.assertIs(type(precheck["already_ancestor_of_issue15_start_head"]), bool)
+        if precheck["already_ancestor_of_issue15_start_head"]:
+            self.assertEqual(0, precheck["new_upstream_commits_to_merge"])
+
+    def test_issue15_acceptance_doc_states_asset_count_and_screenshot_uniqueness_honestly(self):
+        acceptance = (ROOT / "apps/desktop/docs/acceptance/issue-15.md").read_text(encoding="utf-8")
+        self.assertIn("10 项资产", acceptance)
+        self.assertNotIn("11 项资产", acceptance)
+        for contract in (
+                "22 个唯一内容哈希", "3 个唯一内容哈希", "4 个唯一内容哈希",
+                "04-tray-disappeared-window-restored.png", "字节相同", "GitHub Environment"):
+            self.assertIn(contract, acceptance)
+
+    def test_minimal_deployment_doc_byte_total_matches_real_files(self):
+        doc_files = [
+            RELEASE_DOCS / "USER-GUIDE.zh-CN.md",
+            RELEASE_DOCS / "RELEASE-NOTES.md",
+            RELEASE_DOCS / "SMARTSCREEN.md",
+            ROOT / "LICENSE",
+        ]
+        total = sum(path.stat().st_size for path in doc_files)
+        acceptance = (ROOT / "apps/desktop/docs/acceptance/issue-15.md").read_text(encoding="utf-8")
+        self.assertIn(f"{total:,} 字节", acceptance)
+
+    def test_user_guide_cli_flags_exist_in_desktop_cli_parser(self):
+        import re
+
+        guide = self.read("USER-GUIDE.zh-CN.md")
+        main_source = (ROOT / "apps/desktop/bidmonitor_desktop/main.py").read_text(encoding="utf-8")
+        exe_blocks = [
+            block for block in re.findall(r"```powershell\n(.*?)```", guide, flags=re.S)
+            if "BidMonitorDesktop.exe" in block or "$exe" in block
+        ]
+        self.assertTrue(exe_blocks)
+        for block in exe_blocks:
+            for flag in set(re.findall(r"--[a-z][a-z0-9-]*", block)):
+                self.assertIn(f'"{flag}"', main_source, flag)
 
 
 if __name__ == "__main__":

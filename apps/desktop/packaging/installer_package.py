@@ -180,9 +180,13 @@ def read_expected_checksum(installer, checksum):
 
 
 def verify_installer(args):
-    installer = args.installer.resolve()
-    checksum = args.checksum or Path(str(installer) + ".sha256")
-    manifest_path = args.manifest or Path(str(installer) + ".manifest.json")
+    return verify_installer_paths(args.installer, args.checksum, args.manifest)
+
+
+def verify_installer_paths(installer, checksum=None, manifest=None):
+    installer = Path(installer).resolve()
+    checksum = Path(checksum) if checksum else Path(str(installer) + ".sha256")
+    manifest_path = Path(manifest) if manifest else Path(str(installer) + ".manifest.json")
     expected = read_expected_checksum(installer, checksum)
     actual = sha256_file(installer)
     if actual != expected:

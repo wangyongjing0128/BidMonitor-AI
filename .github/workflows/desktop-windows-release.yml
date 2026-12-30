@@ -159,6 +159,20 @@ jobs:
             --evidence-dir dist/release-evidence/controlled `
             --mode controlled --require-windows-gui
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Run required live public HTTPS source acceptance on the tagged portable exe
+        id: live_acceptance
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $archive = @(Get-ChildItem -LiteralPath "dist/release-input/portable" -Filter "*.zip" -File)
+          if ($archive.Count -ne 1) { throw "Expected exactly one tagged portable ZIP for live acceptance" }
+          python apps/desktop/packaging/check_portable.py `
+            --archive $archive[0].FullName --checksum "$($archive[0].FullName).sha256" `
+            --manifest "$($archive[0].FullName).manifest.json" `
+            --evidence-dir dist/release-evidence/live `
+            --mode live --source-url "https://www.dsf.gov.mo/zh-hans/about/tenderInfo" `
+            --keyword "开标" --require-windows-gui
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Run native tagged install, cross-version upgrade, standard-user and uninstall acceptance
         id: installer_acceptance
         shell: pwsh
@@ -186,9 +200,14 @@ jobs:
             --delivery-dir dist/release --tag $env:GITHUB_REF_NAME --commit $env:GITHUB_SHA
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           foreach ($line in (Get-Content -LiteralPath "dist/release/SHA256SUMS.txt" -Encoding ascii)) {
-            if ($line -notmatch '^([0-9a-f]{64}) \*(.+)$') { throw "Invalid SHA256SUMS.txt line" }
-            $actual = (Get-FileHash -Algorithm SHA256 -LiteralPath (Join-Path "dist/release" $Matches[2])).Hash.ToLowerInvariant()
-            if ($actual -ne $Matches[1]) { throw "SHA-256 mismatch: $($Matches[2])" }
+            if ($line -match '^([0-9a-f]{64}) \*(.+)$') {
+              $expected = $Matches[1]
+              $name = $Matches[2]
+              $actual = (Get-FileHash -Algorithm SHA256 -LiteralPath (Join-Path "dist/release" $name)).Hash.ToLowerInvariant()
+              if ($actual -ne $expected) { throw "SHA-256 mismatch: $name" }
+            } else {
+              throw "Invalid SHA256SUMS.txt line"
+            }
           }
       - name: Upload the complete verified delivery without previous-version or runtime data
         if: success()
@@ -210,8 +229,15 @@ jobs:
             dist/release-evidence/inno-compiler.json
             dist/release-evidence/installer-blackbox.json
             dist/release-evidence/standard-user.json
-            dist/release-evidence/*.log
+            dist/release-evidence/01-fresh-install.log
+            dist/release-evidence/02-upgrade.log
+            dist/release-evidence/03-failed-upgrade.log
+            dist/release-evidence/04-reinstall.log
+            dist/release-evidence/05-old-version-install.log
+            dist/release-evidence/06-cross-version-upgrade.log
+            dist/release-evidence/standard-user-install.log
             dist/release-evidence/controlled/*.json
+            dist/release-evidence/live/live-public-source.json
 
   ui:
     name: "Windows UI · real 100% and 150% before Release"
@@ -224,6 +250,10 @@ jobs:
       scale: both
       write_dpi_registry: true
 
+  # Per desktop spec ID24, a confirmed release tag push is the explicit release trigger.
+  # Do not declare a bare `environment:` name here: repository environments have no required
+  # reviewers configured, so a YAML-only environment reference would create false gate claims.
+  # Main agent must obtain explicit user confirmation and Windows 10/11 evidence BEFORE tag push.
   publish:
     name: "Create the confirmed GitHub Release only after build and UI succeed"
     if: github.event_name == 'push' && github.ref_type == 'tag'

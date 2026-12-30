@@ -6,6 +6,7 @@ import sys
 import tempfile
 import unittest
 import zipfile
+from unittest.mock import patch
 from pathlib import Path
 
 
@@ -227,6 +228,69 @@ class PortablePackageCommandTest(unittest.TestCase):
                 self.assertNotEqual(0, verified.returncode)
                 self.assertNotIn('"status": "passed"', verified.stdout)
         manifest_path.write_text(original, encoding="utf-8")
+
+    def test_untagged_build_forces_development_channel_even_if_version_module_says_rc(self):
+        import argparse
+        from apps.desktop.bidmonitor_desktop import version as version_module
+        from apps.desktop.packaging import portable_package
+
+        with patch.object(version_module, "RELEASE_CHANNEL", "release-candidate"):
+            archive = portable_package.build_archive(argparse.Namespace(
+                onedir=self.onedir, output_dir=self.root / "forced-dev",
+                commit=COMMIT, base_version=None, release_tag=None,
+                run_id="local", run_attempt="1", source_date_epoch=1767000000,
+            ))
+
+        self.assertTrue(archive.is_file())
+        with zipfile.ZipFile(archive) as package:
+            info = json.loads(package.read("BidMonitorDesktop/BUILD-INFO.json"))
+        self.assertEqual("development", info["release_channel"])
+        self.assertEqual("1.8.0-dev", info["version"])
+        self.assertIsNone(info["release_tag"])
+        self.assertFalse(info["formal_release"])
+
+    def test_verify_archive_paths_public_function_verifies_without_argparse_namespace(self):
+        from apps.desktop.packaging.portable_package import verify_archive_paths
+
+        built = self.command(
+            "build", "--onedir", self.onedir, "--output-dir", self.output,
+            "--commit", COMMIT, "--source-date-epoch", "1767000000",
+            "--release-tag", "v1.8.0",
+        )
+        self.assertEqual(0, built.returncode, built.stderr)
+        archive = self.output / f"BidMonitorDesktop-1.8.0.{COMMIT[:12]}-windows-x64.zip"
+        result = verify_archive_paths(archive)
+        self.assertEqual("passed", result["status"])
+
+    def test_verify_rejects_malformed_file_entries_in_self_consistent_tamper(self):
+        built = self.command(
+            "build", "--onedir", self.onedir, "--output-dir", self.output,
+            "--commit", COMMIT, "--source-date-epoch", "1767000000",
+        )
+        self.assertEqual(0, built.returncode, built.stderr)
+        archive = next(self.output.glob("*.zip"))
+        manifest_path = Path(str(archive) + ".manifest.json")
+        checksum_path = Path(str(archive) + ".sha256")
+        original_manifest = manifest_path.read_text(encoding="utf-8")
+        original_checksum = checksum_path.read_text(encoding="ascii")
+
+        manifest = json.loads(original_manifest)
+        for bad_files in (["not-a-dict"], [{"path": "a"}], [{"path": "a", "size_bytes": 1, "sha256": "x"}]):
+            with self.subTest(files=bad_files):
+                tampered = dict(manifest, files=bad_files, file_count=len(bad_files))
+                manifest_path.write_text(json.dumps(tampered), encoding="utf-8")
+                digest = hashlib.sha256(archive.read_bytes()).hexdigest()
+                checksum_path.write_text(f"{digest} *{archive.name}\n", encoding="ascii")
+                manifest["archive_sha256"] = digest
+                manifest["files"] = bad_files
+                manifest["file_count"] = len(bad_files)
+                manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+                verified = self.command("verify", "--archive", archive)
+                self.assertNotEqual(0, verified.returncode)
+                self.assertIn("错误：", verified.stderr)
+                self.assertNotIn("Traceback", verified.stderr)
+        manifest_path.write_text(original_manifest, encoding="utf-8")
+        checksum_path.write_text(original_checksum, encoding="ascii")
 
     def test_public_build_command_accepts_controlled_previous_base_version(self):
         completed = self.command(

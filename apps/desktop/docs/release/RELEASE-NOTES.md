@@ -30,6 +30,8 @@ ZIP、安装器、`BUILD-INFO.json`、逐项清单、汇总 `RELEASE-MANIFEST.js
 - `SHA256SUMS.txt` 与汇总 `RELEASE-MANIFEST.json`；
 - `USER-GUIDE.zh-CN.md`、`SMARTSCREEN.md`、`LICENSE.txt` 和本更新说明。
 
+`RELEASE-MANIFEST.json` 的 `assets` 固定包含 **10 项资产**（两个包本身、各自 `.sha256` 与 `.manifest.json` 共 6 项，加上 4 份文档/许可证），`SHA256SUMS.txt` 则覆盖除自身外的全部 **11 个文件**（上述 10 项资产加 `RELEASE-MANIFEST.json`）。
+
 最小部署边界：便携 ZIP 与安装后的程序目录只含运行所需 `BidMonitorDesktop.exe`、`_internal\` 运行依赖、`BUILD-INFO.json` 版本身份和 `LICENSE.txt`（安装版另有安装标记 `.bidmonitor-installed`），**不包含** `.git`、CI 配置、源码仓库、测试、设计/验收文档、证据截图、用户数据库、日志、私人配置、凭据或开发缓存。Release 资产层面的中文用户手册、更新说明、SmartScreen/哈希核验说明、MIT 许可证、`RELEASE-MANIFEST.json` 与各 SHA-256 是本票和用户故事明确要求的法律/核验交付物，与程序运行目录分离，不会安装进程序运行目录。
 
 ## 验证结论与边界
@@ -40,7 +42,8 @@ ZIP、安装器、`BUILD-INFO.json`、逐项清单、汇总 `RELEASE-MANIFEST.js
 - 公开来源正结果只覆盖当时澳门财政局一个公开列表页、50 个链接和「开标」关键词 16 条入库/重启查询；未验证详情/PDF，不承诺持续可用或完整覆盖。
 - 当前**已验证渠道为无**：邮件、PushPlus、阿里云短信、阿里云语音未验证；腾讯云短信和企业微信禁用。没有访问真实第三方账号，也未购买证书。
 - RC 标签 `v1.8.0-rc.N` 创建的 GitHub Release 带 `--prerelease`，不会成为应用「检查更新」查询的 GitHub `/releases/latest`；希望试用 RC 的用户需在发布方 Fork 的 Releases 页面主动选择并核验哈希。正式 `v1.8.0` 发布为 latest 后，运行 `1.8.0-rc.N` 的用户主动检查更新可按 SemVer 看到正式版可用（`1.8.0` 高于 `1.8.0-rc.N`）。
-- RC/正式产物仍需在其精确标签提交上重新构建、验收和核验；旧开发 run 不得冒充 RC 或正式 1.8.0 结果。
+- RC/正式产物仍需在其精确标签提交上重新构建、验收和核验；旧开发 run 不得冒充 RC 或正式 1.8.0 结果。标签发布工作流会在标签提交上对同一个便携 exe 强制执行一次受控公开来源实时采集（`--mode live`，默认列表页 `https://www.dsf.gov.mo/zh-hans/about/tenderInfo`、关键词「开标」）并归档 `live-public-source.json`；实时来源失败会直接使标签 run 失败并阻止 Release 创建，不会被改写成通过。公开来源实时结果只代表当时列表请求范围，不扩展为全网覆盖承诺。
+- 构建依赖安装与既有桌面 portable/installer 工作流一致（`requirements.txt` 的版本区间约束 + 固定 `pyinstaller==6.16.0`），未对传递依赖做全量哈希锁定；因此不承诺跨日期重复构建得到逐字节相同的安装包。每次发布的精确字节一致性以该 Release 的 `SHA256SUMS.txt`、旁置 `.sha256` 和 `RELEASE-MANIFEST.json` 交叉核验为准。
 
 ## 安装、升级与卸载
 

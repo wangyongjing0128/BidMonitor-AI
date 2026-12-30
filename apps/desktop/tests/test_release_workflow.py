@@ -16,8 +16,13 @@ class DesktopReleaseWorkflowTest(unittest.TestCase):
         self.triggers = self.workflow.get("on", self.workflow.get(True))
 
     def test_only_explicit_rc_and_stable_tags_trigger_the_release_pipeline(self):
+        from apps.desktop.bidmonitor_desktop import version as version_module
+
         self.assertEqual(["push"], list(self.triggers))
         self.assertEqual({"v1.8.0", "v1.8.0-rc.*"}, set(self.triggers["push"]["tags"]))
+        self.assertIn(f"v{version_module.VERSION}", self.triggers["push"]["tags"],
+                      "version.py VERSION 变更时必须同步发布工作流标签过滤器")
+        self.assertIn(f"v{version_module.VERSION}-rc.*", self.triggers["push"]["tags"])
         self.assertNotIn("branches", self.triggers["push"])
         self.assertNotIn("pull_request", self.triggers)
         self.assertNotIn("workflow_dispatch", self.triggers)
@@ -54,7 +59,37 @@ class DesktopReleaseWorkflowTest(unittest.TestCase):
         )
         self.assertIn("dist/release/*", uploads)
         self.assertIn("build-environment.json", uploads)
-        self.assertNotIn("dist/issue-14/previous-delivery", uploads)
+        self.assertIn("live-public-source.json", uploads)
+        self.assertNotIn("release-previous", uploads)
+        self.assertNotIn("*.log", uploads)
+        self.assertIn("standard-user-install.log", uploads)
+        delivery_upload = next(
+            step for step in steps
+            if step.get("name") == "Upload the complete verified delivery without previous-version or runtime data"
+        )
+        self.assertEqual("dist/release/*", delivery_upload["with"]["path"])
+
+    def test_release_runs_required_live_public_source_acceptance_without_softening_failures(self):
+        build = self.workflow["jobs"]["build"]
+        live_steps = [
+            step for step in build["steps"]
+            if "--mode live" in str(step.get("run", ""))
+        ]
+        self.assertEqual(1, len(live_steps))
+        live = live_steps[0]
+        self.assertIsNot(True, live.get("continue-on-error"))
+        self.assertNotIn("if", live)
+        for token in ("check_portable.py", "--require-windows-gui", "--source-url", "--keyword", "--evidence-dir"):
+            self.assertIn(token, live["run"])
+
+    def test_release_sha256sum_loop_uses_match_branch_for_matches(self):
+        finalize = next(
+            step for step in self.workflow["jobs"]["build"]["steps"]
+            if step.get("id") == "finalize"
+        )
+        self.assertIn("if ($line -match ", finalize["run"])
+        self.assertNotIn("-notmatch", finalize["run"])
+        self.assertIn("else", finalize["run"])
 
     def test_release_waits_for_real_ui_and_reverifies_the_exact_delivery_before_create(self):
         ui = self.workflow["jobs"]["ui"]
@@ -78,6 +113,16 @@ class DesktopReleaseWorkflowTest(unittest.TestCase):
         for step in publish["steps"]:
             self.assertIsNone(step.get("continue-on-error"))
 
+        ui_text = UI_WORKFLOW.read_text(encoding="utf-8")
+        ui_workflow = yaml.safe_load(ui_text)
+        ui_triggers = ui_workflow.get("on", ui_workflow.get(True))
+        self.assertIn("workflow_call", ui_triggers)
+        self.assertEqual("both", ui_triggers["workflow_call"]["inputs"]["scale"]["default"])
+        gui = ui_workflow["jobs"]["gui-smoke"]
+        self.assertIn("[100, 150]", gui["strategy"]["matrix"]["scale"])
+        smoke = "\n".join(str(step.get("run", "")) for step in gui["steps"])
+        self.assertNotIn("--functional-only", smoke)
+
     def test_windows_release_steps_declare_explicit_powershell_shell(self):
         build = self.workflow["jobs"]["build"]
         for step in build["steps"]:
@@ -94,27 +139,20 @@ class DesktopReleaseWorkflowTest(unittest.TestCase):
         self.assertEqual("both", inputs["scale"]["default"])
         self.assertTrue(inputs["write_dpi_registry"]["default"])
         gui = ui_workflow["jobs"]["gui-smoke"]
+        self.assertIn("inputs.self_hosted", gui["runs-on"])
         matrix_scale = gui["strategy"]["matrix"]["scale"]
         self.assertIn("inputs.scale == '100'", matrix_scale)
         self.assertIn("inputs.scale == '150'", matrix_scale)
         self.assertNotIn("github.event_name == 'workflow_dispatch' && inputs.scale", matrix_scale)
+        checkout = next(step for step in gui["steps"] if str(step.get("uses", "")).startswith("actions/checkout@"))
+        self.assertNotIn("ref", checkout.get("with", {}))
         dpi_step = next(
             step for step in gui["steps"]
             if "WRITE_DPI_REGISTRY" in str(step.get("env", {}))
         )
-        dpi_expression = str(dpi_step["env"]["WRITE_DPI_REGISTRY"])
-        self.assertIn("workflow_call", dpi_expression)
-        self.assertIn("inputs.write_dpi_registry", dpi_expression)
-
-        ui_text = UI_WORKFLOW.read_text(encoding="utf-8")
-        ui_workflow = yaml.safe_load(ui_text)
-        ui_triggers = ui_workflow.get("on", ui_workflow.get(True))
-        self.assertIn("workflow_call", ui_triggers)
-        self.assertEqual("both", ui_triggers["workflow_call"]["inputs"]["scale"]["default"])
-        gui = ui_workflow["jobs"]["gui-smoke"]
-        self.assertIn("[100, 150]", gui["strategy"]["matrix"]["scale"])
-        smoke = "\n".join(str(step.get("run", "")) for step in gui["steps"])
-        self.assertNotIn("--functional-only", smoke)
+        self.assertEqual("${{ inputs.write_dpi_registry }}", dpi_step["env"]["WRITE_DPI_REGISTRY"])
+        self.assertIn('$env:WRITE_DPI_REGISTRY -ne "false"', dpi_step["run"])
+        self.assertNotIn('github.event_name !=', dpi_step["run"])
 
 
 if __name__ == "__main__":
