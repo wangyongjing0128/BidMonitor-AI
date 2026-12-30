@@ -1,10 +1,10 @@
 """
 GUI界面模块 V3 - 支持多邮箱配置
 """
-import os
-import json
-import threading
 import copy
+import os
+import queue
+import threading
 import tkinter as tk
 from tkinter import ttk, messagebox, scrolledtext, simpledialog, colorchooser, filedialog
 from datetime import datetime, timedelta
@@ -16,11 +16,11 @@ except ImportError:
     PIL_AVAILABLE = False
 
 from . import paths
-from .monitor_core import MonitorCore, get_all_crawlers
-from .storage.storage import BidInfo
-from .notifier.wechat import WeChatNotifier
-from .notifier.voice import VoiceNotifier
-from .utils.system import AutoStart, SystemTray, TRAY_AVAILABLE
+from .application import DesktopApplication
+from .monitor_core import get_all_crawlers
+from .updates import REPOSITORY
+from .utils.system import SystemTray
+from .redaction import SecretRedactionFilter, redact_text
 
 # 邮箱服务商配置
 EMAIL_PROVIDERS = {
@@ -31,6 +31,21 @@ EMAIL_PROVIDERS = {
     "Gmail": {"smtp_server": "smtp.gmail.com", "smtp_port": 587},
     "Outlook": {"smtp_server": "smtp.office365.com", "smtp_port": 587},
 }
+
+
+def _run_notification_test(application, channel, config, recipient=None, parent=None):
+    """GUI 只在用户看过披露并同意后，才把 consent=True 交给桌面 Module。"""
+    if recipient is None:
+        pending = application.test_notification(channel, config)
+    else:
+        pending = application.test_notification(channel, config, recipient)
+    if pending.get("status") != "consent_required":
+        return pending
+    if not messagebox.askyesno("确认真实渠道验证", pending["message"], parent=parent):
+        return None
+    if recipient is None:
+        return application.test_notification(channel, config, consent=True)
+    return application.test_notification(channel, config, recipient, consent=True)
 
 
 class ToolTip:
@@ -86,6 +101,57 @@ class ToolTip:
         self.tip_window = None
         if tw:
             tw.destroy()
+
+
+class AITransparencyDialog(tk.Toplevel):
+    """Scrollable, Chinese confirmation for the exact AI disclosure being saved."""
+
+    def __init__(self, parent, disclosure, title="AI 数据外发与费用确认",
+                 confirm_text="确认并启用 AI"):
+        super().__init__(parent)
+        self.confirmed = False
+        self.title(title)
+        self.transient(parent)
+        width = min(760, max(560, parent.winfo_screenwidth() - 40))
+        height = min(680, max(480, parent.winfo_screenheight() - 80))
+        self.geometry(f"{width}x{height}")
+        self.minsize(480, 400)
+
+        main = ttk.Frame(self, padding=15)
+        main.pack(fill=tk.BOTH, expand=True)
+        buttons = ttk.Frame(main)
+        buttons.pack(side=tk.BOTTOM, fill=tk.X, pady=(10, 0))
+        ttk.Button(buttons, text=confirm_text, command=self._confirm).pack(
+            side=tk.LEFT, padx=5)
+        ttk.Button(buttons, text="取消", command=self._cancel).pack(side=tk.LEFT, padx=5)
+
+        text_frame = ttk.Frame(main)
+        text_frame.pack(fill=tk.BOTH, expand=True)
+        scrollbar = ttk.Scrollbar(text_frame, orient=tk.VERTICAL)
+        content = tk.Text(
+            text_frame, wrap=tk.WORD, font=("Microsoft YaHei", 10),
+            yscrollcommand=scrollbar.set, padx=8, pady=8,
+        )
+        scrollbar.config(command=content.yview)
+        scrollbar.pack(side=tk.RIGHT, fill=tk.Y)
+        content.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
+        content.insert("1.0", disclosure["message"])
+        content.config(state=tk.DISABLED)
+        self.protocol("WM_DELETE_WINDOW", self._cancel)
+        self.grab_set()
+        content.focus_set()
+
+    def _confirm(self):
+        self.confirmed = True
+        self.destroy()
+
+    def _cancel(self):
+        self.confirmed = False
+        self.destroy()
+
+    def show(self):
+        self.wait_window()
+        return self.confirmed
 
 
 class EmailDialog:
@@ -255,8 +321,11 @@ class CustomSiteDialog:
 class EmailConfigDialog(tk.Toplevel):
     """邮箱配置管理对话框 - 管理多个邮箱"""
     
-    def __init__(self, parent, email_configs: List[Dict]):
+    def __init__(self, parent, email_configs: List[Dict] = None, application=None,
+                 on_tested=None):
         super().__init__(parent)
+        self.application = application
+        self.on_tested = on_tested or (lambda: None)
         self.title("📧 邮箱通知配置")
         self.geometry("550x500")
         self.resizable(False, True)
@@ -345,33 +414,33 @@ class EmailConfigDialog(tk.Toplevel):
             messagebox.showwarning("提示", "请先选择要测试的邮箱")
             return
         cfg = self.email_configs[sel[0]]
+        if self.application is None:
+            messagebox.showerror("未发送", "桌面 Module 未提供，未创建邮件请求")
+            return
         try:
-            from apps.desktop.bidmonitor_desktop.notifier.email import EmailNotifier
-            notifier = EmailNotifier(cfg)
-            from apps.desktop.bidmonitor_desktop.storage.storage import BidInfo
-            from datetime import datetime
-            test_bid = BidInfo(
-                title="测试标题 - 招标监控系统",
-                url="https://example.com/test",
-                source="测试来源",
-                publish_date=datetime.now().strftime("%Y-%m-%d"),
-                content="这是一封测试邮件，用于验证邮箱配置是否正确。"
-            )
-            if notifier.send([test_bid]):
-                messagebox.showinfo("成功", f"测试邮件已发送到 {cfg.get('receiver', '')}")
+            result = _run_notification_test(
+                self.application, "email", cfg, parent=self)
+            if result is None:
+                return
+            self.on_tested()
+            if result["ok"]:
+                messagebox.showinfo(result["status_label"], result["message"])
             else:
-                messagebox.showerror("失败", "发送失败，请检查配置")
-        except Exception as e:
-            messagebox.showerror("错误", f"发送异常: {e}")
-    
+                messagebox.showerror("失败", result["message"])
+        except Exception as error:
+            safe = redact_text(str(error), [cfg.get("password", "")])
+            messagebox.showerror("错误", f"发送异常: {safe}")
+
     def _save(self):
         self.result = self.email_configs
         self.destroy()
 
 class SMSConfigDialog(tk.Toplevel):
     """短信配置对话框 - 仅API配置，手机号在联系人中配置"""
-    def __init__(self, parent, config: Dict[str, Any]):
+    def __init__(self, parent, config: Dict[str, Any], application=None, on_tested=None):
         super().__init__(parent)
+        self.application = application
+        self.on_tested = on_tested or (lambda: None)
         self.title("📱 短信API配置")
         self.geometry("500x450")
         self.resizable(False, True)
@@ -525,15 +594,10 @@ class SMSConfigDialog(tk.Toplevel):
         self.destroy()
         
     def _test_send(self):
-        # 请求用户输入测试手机号
         test_phone = simpledialog.askstring("测试发送", "请输入接收测试短信的手机号:", parent=self)
-        
         if not test_phone:
             return
-            
         cfg = self._get_current_config()
-        
-        # 验证必填字段
         if cfg.get('provider') == 'aliyun':
             if not cfg.get('access_key_id') or not cfg.get('access_key_secret'):
                 messagebox.showerror("错误", "请填写 AccessKey ID 和 Secret")
@@ -541,29 +605,31 @@ class SMSConfigDialog(tk.Toplevel):
             if not cfg.get('sign_name') or not cfg.get('template_code'):
                 messagebox.showerror("错误", "请填写短信签名和模板CODE")
                 return
-        
+        if self.application is None:
+            messagebox.showerror("未发送", "桌面 Module 未提供，未创建短信请求")
+            return
         try:
-            from apps.desktop.bidmonitor_desktop.notifier.sms import SMSNotifier
-            import logging
-            # 启用详细日志
-            logging.basicConfig(level=logging.DEBUG)
-            
-            notifier = SMSNotifier(cfg)
-            result = notifier.send_test(test_phone)
-            if result:
-                messagebox.showinfo("成功", f"测试短信已发送到 {test_phone}\n请查收手机短信。")
+            result = _run_notification_test(
+                self.application, "sms", cfg, test_phone, parent=self)
+            if result is None:
+                return
+            self.on_tested()
+            if result["ok"]:
+                messagebox.showinfo(result["status_label"], result["message"])
             else:
-                messagebox.showerror("失败", f"发送失败，请检查控制台日志。\n可能原因:\n1. AccessKey 无权限\n2. 签名或模板未审核通过\n3. 手机号格式错误")
-        except Exception as e:
-            import traceback
-            messagebox.showerror("错误", f"发送异常:\n{e}\n\n{traceback.format_exc()}")
+                messagebox.showerror("失败", result["message"])
+        except Exception as error:
+            safe = redact_text(str(error), [str(value) for value in cfg.values()])
+            messagebox.showerror("错误", f"发送异常:\n{safe}")
 
 
 class WeChatConfigDialog(tk.Toplevel):
     """微信配置对话框"""
     
-    def __init__(self, parent, config: Dict[str, Any]):
+    def __init__(self, parent, config: Dict[str, Any], application=None, on_tested=None):
         super().__init__(parent)
+        self.application = application
+        self.on_tested = on_tested or (lambda: None)
         self.title("💬 微信通知配置")
         self.geometry("480x380")
         self.resizable(False, False)
@@ -641,26 +707,36 @@ class WeChatConfigDialog(tk.Toplevel):
         self.destroy()
     
     def _test_send(self):
+        config = {
+            'provider': self.provider_var.get(),
+            'token': self.token_var.get(),
+            'webhook_url': self.webhook_var.get(),
+        }
+        if self.application is None:
+            messagebox.showerror("未发送", "桌面 Module 未提供，未创建微信请求")
+            return
         try:
-            config = {
-                'provider': self.provider_var.get(),
-                'token': self.token_var.get(),
-                'webhook_url': self.webhook_var.get()
-            }
-            notifier = WeChatNotifier(config)
-            if notifier.send_test():
-                messagebox.showinfo("成功", "测试消息已发送！请检查微信。")
+            result = _run_notification_test(
+                self.application, "wechat", config, parent=self)
+            if result is None:
+                return
+            self.on_tested()
+            if result["ok"]:
+                messagebox.showinfo(result["status_label"], result["message"])
             else:
-                messagebox.showerror("失败", "发送失败，请检查配置。")
-        except Exception as e:
-            messagebox.showerror("错误", f"发送异常: {e}")
+                messagebox.showerror("失败", result["message"])
+        except Exception as error:
+            safe = redact_text(str(error), [self.token_var.get(), self.webhook_var.get()])
+            messagebox.showerror("错误", f"发送异常: {safe}")
 
 
 class VoiceConfigDialog(tk.Toplevel):
     """语音电话配置对话框 - 仅API配置，手机号在联系人中配置"""
     
-    def __init__(self, parent, config: Dict[str, Any]):
+    def __init__(self, parent, config: Dict[str, Any], application=None, on_tested=None):
         super().__init__(parent)
+        self.application = application
+        self.on_tested = on_tested or (lambda: None)
         self.title("📞 语音API配置")
         self.geometry("500x400")
         self.resizable(False, True)
@@ -758,21 +834,29 @@ class VoiceConfigDialog(tk.Toplevel):
         test_phone = simpledialog.askstring("测试呼叫", "请输入测试手机号:", parent=self)
         if not test_phone:
             return
+        config = {
+            'provider': 'aliyun',
+            'access_key_id': self.akid_var.get(),
+            'access_key_secret': self.aksecret_var.get(),
+            'called_show_number': self.show_number_var.get(),
+            'tts_code': self.tts_code_var.get(),
+        }
+        if self.application is None:
+            messagebox.showerror("未发送", "桌面 Module 未提供，未创建语音请求")
+            return
         try:
-            config = {
-                'provider': 'aliyun',
-                'access_key_id': self.akid_var.get(),
-                'access_key_secret': self.aksecret_var.get(),
-                'called_show_number': self.show_number_var.get(),
-                'tts_code': self.tts_code_var.get()
-            }
-            notifier = VoiceNotifier(config)
-            if notifier.send_test(test_phone):
-                messagebox.showinfo("成功", f"测试呼叫已发起！请接听 {test_phone}")
+            result = _run_notification_test(
+                self.application, "voice", config, test_phone, parent=self)
+            if result is None:
+                return
+            self.on_tested()
+            if result["ok"]:
+                messagebox.showinfo(result["status_label"], result["message"])
             else:
-                messagebox.showerror("失败", "呼叫失败，请检查配置。")
-        except Exception as e:
-            messagebox.showerror("错误", f"呼叫异常: {e}")
+                messagebox.showerror("失败", result["message"])
+        except Exception as error:
+            safe = redact_text(str(error), [self.akid_var.get(), self.aksecret_var.get()])
+            messagebox.showerror("错误", f"呼叫异常: {safe}")
 
 
 class SiteManagerDialog:
@@ -799,17 +883,18 @@ class SiteManagerDialog:
         
     def _create_widgets(self):
         notebook = ttk.Notebook(self.dialog)
-        notebook.pack(fill=tk.BOTH, expand=True, padx=10, pady=10)
+
+        # 先为底部关键操作保留空间；高 DPI 下 Notebook 只能使用剩余区域。
+        # 内置列表和自定义列表均已有滚动条，不能挤压保存/取消按钮。
+        btn_frame = ttk.Frame(self.dialog, padding="10")
+        btn_frame.pack(side=tk.BOTTOM, fill=tk.X)
+        notebook.pack(side=tk.TOP, fill=tk.BOTH, expand=True, padx=10, pady=10)
         
         # Tab 1: 内置网站
         self._create_builtin_tab(notebook)
         
         # Tab 2: 自定义网站
         self._create_custom_tab(notebook)
-        
-        # 底部按钮
-        btn_frame = ttk.Frame(self.dialog, padding="10")
-        btn_frame.pack(fill=tk.X)
         
         ttk.Button(btn_frame, text="保存并关闭", command=self._on_save).pack(side=tk.RIGHT, padx=10)
         ttk.Button(btn_frame, text="取消", command=self.dialog.destroy).pack(side=tk.RIGHT, padx=10)
@@ -1258,6 +1343,331 @@ class ThemeConfigDialog(tk.Toplevel):
         }
         self.destroy()
 
+class UpdateDownloadConfirmation(tk.Toplevel):
+    """只确认打开 Release 页面；不表示已经下载或安装。"""
+
+    def __init__(self, parent, release_url, on_confirm):
+        super().__init__(parent)
+        self.title("确认打开下载页面")
+        self.geometry("560x280")
+        self.minsize(480, 240)
+        self.resizable(True, True)
+        self.transient(parent)
+        main = ttk.Frame(self, padding=18)
+        main.pack(fill=tk.BOTH, expand=True)
+        buttons = ttk.Frame(main)
+        buttons.pack(side=tk.BOTTOM, fill=tk.X, pady=(16, 0))
+        ttk.Button(buttons, text="确认打开", command=lambda: self._confirm(on_confirm)).pack(
+            side=tk.RIGHT, padx=6)
+        ttk.Button(buttons, text="取消", command=self.destroy).pack(side=tk.RIGHT, padx=6)
+        ttk.Label(
+            main, text="是否使用系统浏览器打开发布方 Fork 的 Release 页面？",
+            font=("Microsoft YaHei", 12, "bold"), wraplength=500, justify=tk.LEFT,
+        ).pack(anchor=tk.W, fill=tk.X, pady=(0, 12))
+        ttk.Label(
+            main,
+            text="本操作只打开下载入口，不会自动下载、安装或修改本机数据。\n" + release_url,
+            wraplength=500, justify=tk.LEFT,
+        ).pack(anchor=tk.W, fill=tk.X)
+
+    def _confirm(self, callback):
+        self.destroy()
+        callback()
+
+
+class UpdateDialog(tk.Toplevel):
+    """中文手动更新窗口；结果和错误均由桌面 Module 提供。"""
+
+    def __init__(self, parent, application, on_installer_launched=None):
+        super().__init__(parent)
+        self.application = application
+        self.on_installer_launched = on_installer_launched
+        self.result = None
+        self.downloaded_installer = None
+        self._installer_downloading = False
+        self.confirmation = None
+        self.title("检查更新")
+        self.geometry("660x560")
+        self.minsize(520, 420)
+        self.resizable(True, True)
+        self.transient(parent)
+        main = ttk.Frame(self, padding=18)
+        main.pack(fill=tk.BOTH, expand=True)
+
+        # 操作区先固定在底部，说明再使用剩余空间，高缩放下按钮仍可达。
+        buttons = ttk.Frame(main)
+        buttons.pack(side=tk.BOTTOM, fill=tk.X, pady=(14, 0))
+        self.download_button = ttk.Button(
+            buttons, text="打开下载页面", command=self._ask_download_consent)
+        self.installer_button = ttk.Button(
+            buttons, text="下载并校验安装器", command=self._ask_installer_download)
+        self.run_installer_button = ttk.Button(
+            buttons, text="确认运行安装器", command=self._confirm_run_installer)
+        ttk.Button(buttons, text="关闭", command=self.destroy).pack(side=tk.RIGHT, padx=6)
+
+        self.content = ttk.Frame(main)
+        self.content.pack(side=tk.TOP, fill=tk.BOTH, expand=True)
+        self.heading = ttk.Label(
+            self.content, text="正在检查更新", font=("Microsoft YaHei", 14, "bold"),
+            wraplength=590, justify=tk.LEFT,
+        )
+        self.heading.pack(anchor=tk.W, fill=tk.X, pady=(0, 10))
+        self.version_label = ttk.Label(
+            self.content, text="", wraplength=590, justify=tk.LEFT)
+        self.version_label.pack(anchor=tk.W, fill=tk.X, pady=(0, 8))
+        self.message_label = ttk.Label(
+            self.content, text="", wraplength=590, justify=tk.LEFT)
+        self.message_label.pack(anchor=tk.W, fill=tk.X, pady=(0, 8))
+        self.source_label = ttk.Label(
+            self.content, text=f"更新来源：发布方 Fork {REPOSITORY}（不是上游仓库）",
+            wraplength=590, justify=tk.LEFT, foreground="#555555")
+        self.source_label.pack(anchor=tk.W, fill=tk.X, pady=(0, 8))
+        self.error_label = ttk.Label(
+            self.content, text="", wraplength=590, justify=tk.LEFT, foreground="#a00000")
+        self.notes_heading = ttk.Label(
+            self.content, text="更新说明", font=("Microsoft YaHei", 11, "bold"))
+        self.notes_frame = ttk.Frame(self.content)
+        self.notes_text = scrolledtext.ScrolledText(
+            self.notes_frame, wrap=tk.WORD, font=("Microsoft YaHei", 10),
+            height=12, undo=False,
+        )
+        # ScrolledText 自带唯一滚动条，避免高缩放下重复占位。
+        self.notes_text.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
+        self.show_checking()
+
+    def _version_text(self):
+        version = self.application.version_info()
+        text = f"当前版本：{version['display_version']}"
+        if version["development"]:
+            text += f"\n开发构建 · 完整提交：{version['commit'] or '未知'}"
+        return text
+
+    def show_checking(self):
+        if self.confirmation is not None and self.confirmation.winfo_exists():
+            self.confirmation.destroy()
+        self.confirmation = None
+        self.result = None
+        self.heading.configure(text="正在检查更新")
+        self.version_label.configure(text=self._version_text())
+        self.message_label.configure(text="正在主动查询发布方 Fork 的最新 Release，请稍候……")
+        self.download_button.pack_forget()
+        self.installer_button.pack_forget()
+        self.run_installer_button.pack_forget()
+        self.downloaded_installer = None
+        self._installer_downloading = False
+        self.error_label.pack_forget()
+        self.notes_heading.pack_forget()
+        self.notes_frame.pack_forget()
+
+    def present(self, result):
+        self.result = result
+        headings = {
+            "update_available": f"发现新版本：{result.get('latest_version', '')}",
+            "no_update": "没有发现新版本",
+            "network_error": "更新检查请求失败",
+            "invalid_response": "更新检查收到非法响应",
+            "check_failed": "更新检查失败",
+        }
+        self.heading.configure(text=headings.get(result["status"], "更新检查失败"))
+        self.version_label.configure(text=self._version_text())
+        self.message_label.configure(text=result["message"])
+        self.download_button.pack_forget()
+        self.installer_button.pack_forget()
+        self.run_installer_button.pack_forget()
+        self.downloaded_installer = None
+        self.error_label.pack_forget()
+        self.notes_heading.pack_forget()
+        self.notes_frame.pack_forget()
+        if result["status"] == "update_available":
+            self.download_button.pack(side=tk.LEFT, padx=6)
+            if result.get("installer_available"):
+                self.installer_button.configure(state=tk.NORMAL)
+                self.installer_button.pack(side=tk.LEFT, padx=6)
+            self.notes_heading.pack(anchor=tk.W, fill=tk.X, pady=(4, 6))
+            self.notes_frame.pack(fill=tk.BOTH, expand=True)
+            self.notes_text.configure(state=tk.NORMAL)
+            self.notes_text.delete("1.0", tk.END)
+            self.notes_text.insert("1.0", result["release_notes"])
+            self.notes_text.configure(state=tk.DISABLED)
+        elif result.get("error"):
+            self.error_label.configure(text=f"具体原因：{result['error']}")
+            self.error_label.pack(anchor=tk.W, fill=tk.X, pady=(4, 8))
+
+    def _ask_download_consent(self):
+        if not self.result or self.result["status"] != "update_available":
+            return
+        release_url = self.result["release_url"]
+        self.confirmation = UpdateDownloadConfirmation(
+            self, release_url,
+            lambda: self._open_download_after_consent(release_url))
+        self.confirmation.grab_set()
+
+    def _open_download_after_consent(self, release_url):
+        try:
+            opened = self.application.open_update_download(
+                consent=True, release_url=release_url)
+        except Exception as error:
+            opened = False
+            detail = str(error)
+        else:
+            detail = "确认可能已失效，或浏览器未接受请求；请重新检查更新后再试"
+        if opened:
+            self.message_label.configure(
+                text="已请求系统浏览器打开 Release 下载入口；未自动下载或安装。")
+        else:
+            self.error_label.configure(text=f"无法打开下载页面：{detail}")
+            self.error_label.pack(anchor=tk.W, fill=tk.X, pady=(4, 8))
+    def _ask_installer_download(self):
+        if (not self.result or self.result["status"] != "update_available"
+                or self._installer_downloading):
+            return
+        asset = self.result.get("installer") or {}
+        confirmed = messagebox.askyesno(
+            "确认下载安装器",
+            "是否从发布方 Fork 下载这个新版本安装器？\n\n"
+            f"版本：{self.result['latest_version']}\n文件：{asset.get('name', '')}\n"
+            "下载后必须核验 Release 提供的 SHA-256；本步骤不会运行安装器。",
+            parent=self,
+        )
+        if not confirmed:
+            return
+        destination = filedialog.askdirectory(
+            title="选择安装器下载目录（不会覆盖同名异哈希文件）", parent=self)
+        if not destination:
+            return
+        self._installer_downloading = True
+        self.installer_button.configure(state=tk.DISABLED)
+        self.message_label.configure(text="正在下载并核验安装器；不会自动安装……")
+        release_url = self.result["release_url"]
+
+        def worker():
+            try:
+                result = self.application.download_update_installer(
+                    destination, consent=True, release_url=release_url)
+            except Exception as error:
+                result = {
+                    "status": "download_failed",
+                    "message": "安装器下载或 SHA-256 校验失败，未运行安装器。",
+                    "error": str(error),
+                }
+            try:
+                self.after(0, lambda: self._present_installer_download(result))
+            except tk.TclError:
+                pass
+
+        threading.Thread(target=worker, daemon=True, name="confirmed-installer-download").start()
+
+    def _present_installer_download(self, result):
+        self._installer_downloading = False
+        self.installer_button.configure(state=tk.NORMAL)
+        self.message_label.configure(text=result["message"])
+        if result["status"] == "installer_ready":
+            self.downloaded_installer = result
+            self.run_installer_button.pack(side=tk.LEFT, padx=6)
+        elif result.get("error"):
+            self.error_label.configure(text=f"具体原因：{result['error']}")
+            self.error_label.pack(anchor=tk.W, fill=tk.X, pady=(4, 8))
+
+    def _confirm_run_installer(self):
+        downloaded = self.downloaded_installer
+        if not downloaded:
+            return
+        confirmed = messagebox.askyesno(
+            "单独确认运行安装器",
+            "安装器已下载并通过 SHA-256 校验。是否现在退出当前应用并以交互方式运行安装器？\n\n"
+            f"版本：{downloaded['latest_version']}\nSHA-256：{downloaded['sha256']}\n\n"
+            "升级器会先备份并验证普通配置和数据库；卸载默认保留数据。",
+            parent=self,
+        )
+        if not confirmed:
+            return
+        try:
+            launched = self.application.run_update_installer(
+                downloaded["installer_file"], consent=True,
+                release_url=downloaded["release_url"])
+        except Exception as error:
+            launched = False
+            detail = str(error)
+        else:
+            detail = "文件已变化、确认已失效或系统拒绝启动；请重新下载并校验"
+        if not launched:
+            self.error_label.configure(text=f"安装器未运行：{detail}")
+            self.error_label.pack(anchor=tk.W, fill=tk.X, pady=(4, 8))
+            return
+        callback = self.on_installer_launched
+        self.destroy()
+        if callback is not None:
+            callback()
+
+
+class CloseDialog(tk.Toplevel):
+    """监控中关闭的三选一对话框；选择只在用户点击按钮后返回。"""
+
+    def __init__(self, parent):
+        super().__init__(parent)
+        self.title("关闭窗口")
+        self.resizable(True, True)
+        self.transient(parent)
+        self.result = None
+        self.remember_var = tk.BooleanVar(value=False)
+
+        width = 520
+        available_height = max(420, parent.winfo_screenheight() - 80)
+        self.minsize(width, min(500, available_height))
+        self.geometry(f"{width}x{min(500, available_height)}")
+        body = ttk.Frame(self, padding=20)
+        body.pack(fill=tk.BOTH, expand=True)
+
+        # 先保留底部操作区，避免高缩放下最后排入的“取消”被压成一条线。
+        actions = ttk.Frame(body)
+        actions.pack(side=tk.BOTTOM, fill=tk.X)
+        ttk.Button(
+            actions, text="后台到托盘", command=lambda: self._choose("tray"),
+        ).pack(fill=tk.X, pady=4)
+        ttk.Button(
+            actions, text="停止并退出", command=lambda: self._choose("exit"),
+        ).pack(fill=tk.X, pady=4)
+        ttk.Button(actions, text="取消", command=self._cancel).pack(fill=tk.X, pady=4)
+
+        content = ttk.Frame(body)
+        content.pack(side=tk.TOP, fill=tk.BOTH, expand=True)
+        ttk.Label(
+            content,
+            text="监控正在运行。请选择转到系统托盘继续监控，或停止监控并退出。",
+            wraplength=460,
+            justify=tk.LEFT,
+        ).pack(fill=tk.X, pady=(0, 12))
+        ttk.Label(
+            content,
+            text="托盘不可用时会明确提示，窗口不会隐藏；取消则继续显示本窗口。",
+            wraplength=460,
+            justify=tk.LEFT,
+        ).pack(fill=tk.X, pady=(0, 12))
+        ttk.Checkbutton(
+            content, text="记住本次关闭选择", variable=self.remember_var,
+        ).pack(anchor=tk.W, pady=(0, 12))
+
+        # 以真实字体/换行后的请求高度为准，同时保留屏幕边界。
+        self.update_idletasks()
+        height = min(available_height, max(500, self.winfo_reqheight()))
+        self.geometry(f"{width}x{height}")
+        self.protocol("WM_DELETE_WINDOW", self._cancel)
+        self.grab_set()
+        self.focus_set()
+
+    def _choose(self, action):
+        self.result = {"action": action, "remember": self.remember_var.get()}
+        self.destroy()
+
+    def _cancel(self):
+        self.result = None
+        self.destroy()
+
+    def show(self):
+        self.wait_window()
+        return self.result
+
+
 class MonitorGUI:
     """招投标监控系统GUI - V3 多邮箱支持"""
     
@@ -1266,12 +1676,13 @@ class MonitorGUI:
     DEFAULT_MUST_CONTAIN = "无人机"
     DEFAULT_INTERVAL = 20
     
-    def __init__(self):
-        self.CONFIG_FILE = paths.config_path()
-        self.LOG_FILE = paths.runtime_home() / 'output_log.txt'
-        self.CONFIG_FILE.parent.mkdir(parents=True, exist_ok=True)
+    def __init__(self, application=None, tray_adapter=None):
+        self.application = application or DesktopApplication()
+        self.CONFIG_FILE = self.application.config_file
+        self.LOG_FILE = self.application.log_file
+        self.LOG_FILE.parent.mkdir(parents=True, exist_ok=True)
         self.root = tk.Tk()
-        self.root.title("招标信息监控系统 · 原版修复版 1.7.6")
+        self.root.title(self.application.version_info()["window_title"])
         self.root.geometry("720x920")
         self.root.resizable(True, True)
         
@@ -1301,14 +1712,13 @@ class MonitorGUI:
             'opacity': 0.9
         }
         
-        # 尝试从配置文件加载主题
-        if os.path.exists(self.CONFIG_FILE):
+        # 主题与业务配置均从桌面 Module 读取。
+        if self.CONFIG_FILE.exists():
             try:
-                with open(self.CONFIG_FILE, 'r', encoding='utf-8') as f:
-                    cfg = json.load(f)
-                    if 'theme' in cfg:
-                        self.theme_config.update(cfg['theme'])
-            except:
+                cfg = self.application.load_config()
+                if 'theme' in cfg:
+                    self.theme_config.update(cfg['theme'])
+            except Exception:
                 pass
         
         # 颜色方案 - 白色主题
@@ -1375,13 +1785,13 @@ class MonitorGUI:
         self.root.configure(bg=BG_DARK)
         
         # 状态变量
-        self.is_running = False
-        self.monitor_thread = None
-        self.stop_event = threading.Event()
+        self._stop_requested = False
+        self._closing = False
+        self._background = False
         
-        # 日志队列 (用于线程安全的日志显示)
-        import queue
+        # 日志与 UI 回调队列 (用于线程安全的显示)
         self.log_queue = queue.Queue()
+        self.ui_queue = queue.Queue()
         
         # 邮箱列表 (默认空，需用户配置)
         self.email_configs: List[Dict] = []
@@ -1413,8 +1823,8 @@ class MonitorGUI:
         }
         
         # 系统配置
+        # 自启动以 Windows 当前用户的专用值为准；配置只保留兼容快照。
         self.auto_start_enabled = False
-        self.minimize_to_tray = True
         
         # 网站配置 - 默认启用所有内置网站
         self.enabled_sites = [
@@ -1432,20 +1842,18 @@ class MonitorGUI:
         self.contacts: List[Dict] = []
 
         
-        # 通知方式开关 (全局) - 默认全部开启
-        self.notify_email = True
-        self.notify_sms = True
-        self.notify_wechat = True
-        self.notify_voice = True
-        
-        # 系统托盘
-        self.tray = None
-        if TRAY_AVAILABLE:
-            self.tray = SystemTray(
-                app_name="招标监控",
-                on_show=self._show_window,
-                on_quit=self._quit_app
-            )
+        # 新安装全局通知默认全部关闭；已保存的显式值由 _load_config 保留。
+        self.notify_email = False
+        self.notify_sms = False
+        self.notify_wechat = False
+        self.notify_voice = False
+
+        # 托盘回调切回 Tk 主线程；业务关闭/停止仍由桌面 Module 决策。
+        self.tray = tray_adapter or SystemTray(app_name="招标监控")
+        self.tray.set_callbacks(
+            on_show=lambda: self._post_to_ui(self._show_window),
+            on_quit=lambda: self._post_to_ui(self._quit_app),
+        )
         
         # 初始化日志文件
         self._init_log_file()
@@ -1458,12 +1866,25 @@ class MonitorGUI:
         
         # 加载配置
         self._load_config()
+        self._refresh_notification_channel_status()
+        self._offer_credential_migration()
+        self._offer_notification_ledger_migration()
+        self._offer_ai_review_migration()
+        self._sync_autostart_from_system()
+        self._update_close_preference()
+        self._refresh_source_status()
         
         # 设置窗口关闭事件
         self.root.protocol("WM_DELETE_WINDOW", self._on_close)
         
         # 启动时输出欢迎信息
         self.log("🚀 招投标监控系统启动成功")
+        diagnostics = self.application.data_diagnostics()
+        self.log(f"📁 数据目录：{diagnostics['data_home']}")
+        if diagnostics['legacy_home']:
+            self.log(f"旧版数据目录：{diagnostics['legacy_home']}")
+        if diagnostics['migration_required']:
+            self.log(diagnostics['message'])
         self.log(f"📧 邮箱: {len(self.email_configs)} 个已配置")
         self.log(f"📱 短信: {len(self.sms_config.get('phone_list', []))} 个号码")
         self.log(f"💬 微信: {'已配置' if self.wechat_config.get('token') else '未配置'}")
@@ -1474,6 +1895,113 @@ class MonitorGUI:
         # 启动日志队列处理器
         self._process_log_queue()
     
+    def _offer_credential_migration(self, show_status=False):
+        """Legacy plaintext is migrated only after an explicit GUI consent."""
+        try:
+            pending = self.application.migrate_legacy_credentials()
+        except Exception as error:
+            safe = self.application.redact_sensitive(str(error))
+            self.log(f"旧凭据状态检查失败：{safe}")
+            return
+        if pending["status"] != "consent_required":
+            if show_status:
+                messagebox.showinfo("秘密凭据迁移", "当前没有需要迁移的旧明文凭据。", parent=self.root)
+            return
+        consent = messagebox.askyesno(
+            "旧版秘密凭据迁移",
+            "检测到旧版普通配置中的 AI Key、邮箱授权码或通知密钥。\n\n"
+            "同意后，程序会先创建不含秘密的普通配置备份，再把秘密迁入当前 Windows 用户的凭据管理器，"
+            "验证读取后清理旧明文。迁移失败会恢复旧配置并明确提示。\n\n"
+            "是否同意现在迁移？",
+            parent=self.root,
+        )
+        if not consent:
+            self.log("旧版明文凭据尚未迁移；为避免未经同意改写，保存配置已暂停")
+            messagebox.showwarning(
+                "尚未迁移", "你尚未同意迁移。旧配置保持原样；保存新配置前需要完成迁移。",
+                parent=self.root)
+            return
+        try:
+            result = self.application.migrate_legacy_credentials(consent=True)
+        except Exception as error:
+            safe = self.application.redact_sensitive(str(error))
+            self.log(f"凭据迁移失败：{safe}")
+            messagebox.showerror("凭据迁移失败", safe, parent=self.root)
+            return
+        self.log(f"旧版秘密迁移完成；无秘密普通配置备份：{result['backup_file']}")
+        messagebox.showinfo(
+            "迁移完成", "秘密已迁入当前用户凭据存储，读取与旧配置清理均已验证。",
+            parent=self.root)
+
+    def _offer_notification_ledger_migration(self, show_status=False):
+        """Offer explicit, backed-up migration without blocking new installations."""
+        try:
+            pending = self.application.migrate_notification_ledger()
+        except Exception as error:
+            safe = self.application.redact_sensitive(str(error))
+            self.log(f"旧通知账本状态检查失败：{safe}")
+            return
+        if pending["status"] != "confirmation_required":
+            if show_status:
+                messagebox.showinfo("通知账本迁移", "当前通知账本无需迁移。", parent=self.root)
+            return
+        consent = messagebox.askyesno(
+            "旧通知账本迁移",
+            "检测到旧版布尔通知记录。迁移会先创建并验证 SQLite 备份；"
+            "历史成功最多成为已提交，不会推定为已送达。\n\n"
+            "迁移失败会恢复原数据库并保留备份。是否现在迁移？",
+            parent=self.root,
+        )
+        if not consent:
+            self.log("旧通知账本尚未迁移；原数据库保持不变，可在数据管理中稍后迁移")
+            return
+        try:
+            result = self.application.migrate_notification_ledger(confirmed=True)
+        except Exception as error:
+            safe = self.application.redact_sensitive(str(error))
+            self.log(f"通知账本迁移失败：{safe}")
+            messagebox.showerror("通知账本迁移失败", safe, parent=self.root)
+            return
+        self.log(f"通知账本迁移完成；历史成功仅记为已提交。备份：{result['backup_file']}")
+        messagebox.showinfo("通知账本迁移完成", result["message"], parent=self.root)
+
+    def _offer_ai_review_migration(self, show_status=False):
+        """Preserve legacy pending AI records only after explicit backed-up consent."""
+        try:
+            pending = self.application.migrate_ai_review_states()
+        except Exception as error:
+            safe = self.application.redact_sensitive(str(error))
+            self.log(f"旧 AI 待复核状态检查失败：{safe}")
+            return
+        if pending["status"] != "confirmation_required":
+            if show_status:
+                messagebox.showinfo(
+                    "AI 三态记录迁移", "当前公告与待复核记录无需迁移。", parent=self.root)
+            return
+        if not show_status and not pending.get("legacy_pending_count"):
+            # 普通旧公告仍按原样展示；只有确有旁表待复核时才增加启动确认。
+            return
+        consent = messagebox.askyesno(
+            "旧 AI 待复核记录迁移",
+            "检测到旧版公告模型或待复核旁表。迁移会先创建并验证 SQLite 备份，"
+            "保留已有待复核公告及原因，不调用 AI、不发送通知、不重复生成公告。\n\n"
+            "过去已被丢弃、从未入库的 AI 筛除公告无法恢复，本次迁移不会伪称找回。"
+            "是否现在迁移？",
+            parent=self.root,
+        )
+        if not consent:
+            self.log("旧 AI 待复核记录尚未迁移；原数据库保持不变，可在数据管理中稍后迁移")
+            return
+        try:
+            result = self.application.migrate_ai_review_states(confirmed=True)
+        except Exception as error:
+            safe = self.application.redact_sensitive(str(error))
+            self.log(f"AI 三态记录迁移失败：{safe}")
+            messagebox.showerror("AI 三态记录迁移失败", safe, parent=self.root)
+            return
+        self.log(f"AI 三态记录迁移完成；未重复通知。备份：{result['backup_file']}")
+        messagebox.showinfo("AI 三态记录迁移完成", result["message"], parent=self.root)
+
     def _init_log_file(self):
         try:
             with open(self.LOG_FILE, 'a', encoding='utf-8') as f:
@@ -1495,8 +2023,8 @@ class MonitorGUI:
             def emit(self, record):
                 try:
                     msg = self.format(record)
-                    # 使用 after 确保线程安全
-                    self.gui.root.after(0, lambda m=msg: self.gui.log(m))
+                    # 退出后不再触碰 Tk；其余时候由统一入口切回主线程。
+                    self.gui._post_to_ui(self.gui.log, msg)
                 except:
                     pass
         
@@ -1510,12 +2038,14 @@ class MonitorGUI:
         # 添加 GUI handler
         gui_handler = GUILogHandler(self)
         gui_handler.setFormatter(logging.Formatter('%(name)s: %(message)s'))
+        gui_handler.addFilter(SecretRedactionFilter(self.application.redact_sensitive))
         root_logger.addHandler(gui_handler)
         
         # 添加文件 handler
         try:
             file_handler = logging.FileHandler(self.LOG_FILE, encoding='utf-8')
             file_handler.setFormatter(logging.Formatter('%(asctime)s [%(levelname)s] %(name)s: %(message)s'))
+            file_handler.addFilter(SecretRedactionFilter(self.application.redact_sensitive))
             root_logger.addHandler(file_handler)
         except:
             pass
@@ -1523,13 +2053,16 @@ class MonitorGUI:
     def _configure_theme(self):
         """打开主题配置对话框"""
         dialog = ThemeConfigDialog(self.root, self.theme_config)
+        previous = copy.deepcopy(self.theme_config)
         self.root.wait_window(dialog)
         
         if dialog.result:
             self.theme_config.update(dialog.result)
             self._apply_theme()
-            # 保存配置
-            self._save_config()
+            if not self._save_config():
+                self.theme_config = previous
+                self._apply_theme()
+                return
             
     def _apply_theme(self):
         """应用当前主题配置"""
@@ -1566,7 +2099,7 @@ class MonitorGUI:
         # 处理背景图片
         if self.theme_config['mode'] == 'image' and self.theme_config['image_path'] and PIL_AVAILABLE:
             try:
-                image_path = paths.runtime_home() / self.theme_config['image_path']
+                image_path = self.application.home / self.theme_config['image_path']
                 if os.path.exists(image_path):
                     # 加载图片
                     pil_image = Image.open(image_path)
@@ -1729,6 +2262,18 @@ class MonitorGUI:
         site_frame.pack(fill=tk.X, pady=10)
         
         ttk.Button(site_frame, text="⚙️ 管理监控网站 (内置/自定义)", command=self._manage_sites, style="Action.TButton").pack(fill=tk.X)
+        self.source_summary_var = tk.StringVar(value="正在读取来源状态...")
+        self.source_detail_var = tk.StringVar(value="")
+        tk.Label(
+            site_frame, textvariable=self.source_summary_var, anchor=tk.W,
+            justify=tk.LEFT, wraplength=560, bg=self.colors['card'], fg=self.colors['text2'],
+            font=("Microsoft YaHei", 9),
+        ).pack(fill=tk.X, pady=(8, 2))
+        tk.Label(
+            site_frame, textvariable=self.source_detail_var, anchor=tk.W,
+            justify=tk.LEFT, wraplength=560, bg=self.colors['card'], fg=self.colors['text2'],
+            font=("Microsoft YaHei", 9),
+        ).pack(fill=tk.X, pady=(0, 4))
         
         # Selenium模式开关
         selenium_frame = ttk.Frame(site_frame)
@@ -1764,9 +2309,13 @@ class MonitorGUI:
                     )
                     return
 
-            status = "启用" if self.use_selenium_var.get() else "禁用"
+            desired = self.use_selenium_var.get()
+            if not self._save_config():
+                self.use_selenium_var.set(not desired)
+                self._update_selenium_status()
+                return
+            status = "启用" if desired else "禁用"
             self.log(f"✅ Selenium浏览器模式已{status}")
-            self._save_config()
             self._update_selenium_status()
         
         self.selenium_cb = ttk.Checkbutton(
@@ -1834,16 +2383,16 @@ class MonitorGUI:
         method_frame = ttk.Frame(notify_frame)
         method_frame.pack(fill=tk.X, pady=5)
         
-        self.email_enabled = tk.BooleanVar(value=True)
+        self.email_enabled = tk.BooleanVar(value=False)
         ttk.Checkbutton(method_frame, text="📧 邮箱", variable=self.email_enabled).pack(side=tk.LEFT, padx=10)
         
-        self.sms_enabled = tk.BooleanVar(value=True)
+        self.sms_enabled = tk.BooleanVar(value=False)
         ttk.Checkbutton(method_frame, text="📱 短信", variable=self.sms_enabled).pack(side=tk.LEFT, padx=10)
         
-        self.wechat_enabled = tk.BooleanVar(value=True)
+        self.wechat_enabled = tk.BooleanVar(value=False)
         ttk.Checkbutton(method_frame, text="💬 微信", variable=self.wechat_enabled).pack(side=tk.LEFT, padx=10)
         
-        self.voice_enabled = tk.BooleanVar(value=True)  # 默认启用
+        self.voice_enabled = tk.BooleanVar(value=False)  # 新安装默认关闭
         ttk.Checkbutton(method_frame, text="📞 语音", variable=self.voice_enabled).pack(side=tk.LEFT, padx=10)
         
         # 短信/语音API配置按钮
@@ -1851,21 +2400,42 @@ class MonitorGUI:
         api_frame.pack(fill=tk.X, pady=5)
         ttk.Button(api_frame, text="⚙️ 短信API配置", command=self._configure_sms).pack(side=tk.LEFT, padx=5)
         ttk.Button(api_frame, text="⚙️ 语音API配置", command=self._configure_voice).pack(side=tk.LEFT, padx=5)
+        self.notification_channel_status_var = tk.StringVar(value="正在读取渠道验证状态…")
+        ttk.Label(
+            notify_frame, textvariable=self.notification_channel_status_var,
+            wraplength=650, foreground="#666", justify=tk.LEFT,
+        ).pack(anchor=tk.W, fill=tk.X, pady=(4, 2))
         
         # === 系统设置 ===
         sys_frame = ttk.LabelFrame(main_frame, text="⚙️ 系统设置", padding="15")
         sys_frame.pack(fill=tk.X, pady=10)
         
-        # 开机自启动
+        # 开机自启动：只显示 Windows 当前用户实际状态。
         self.autostart_var = tk.BooleanVar(value=False)
-        ttk.Checkbutton(sys_frame, text="开机自动启动", variable=self.autostart_var, 
-                        command=self._toggle_autostart).pack(anchor=tk.W)
-        
-        # 最小化到托盘
-        self.tray_var = tk.BooleanVar(value=True)
-        ttk.Checkbutton(sys_frame, text="关闭时最小化到系统托盘 (后台运行)", variable=self.tray_var,
-                        command=self._toggle_tray).pack(anchor=tk.W)
-                        
+        ttk.Checkbutton(
+            sys_frame, text="开机自动启动", variable=self.autostart_var,
+            command=self._toggle_autostart,
+        ).pack(anchor=tk.W)
+        self.autostart_status_var = tk.StringVar(value="正在读取 Windows 实际状态…")
+        ttk.Label(
+            sys_frame, textvariable=self.autostart_status_var,
+            wraplength=600, foreground="#666666",
+        ).pack(anchor=tk.W, pady=(2, 8))
+
+        self.close_preference_var = tk.StringVar(value="监控中关闭窗口：每次询问")
+        ttk.Label(
+            sys_frame, textvariable=self.close_preference_var,
+            wraplength=600,
+        ).pack(anchor=tk.W)
+        ttk.Button(
+            sys_frame, text="清除关闭选择记忆", command=self._clear_close_preference,
+        ).pack(anchor=tk.W, pady=(4, 4))
+        self.lifecycle_message_var = tk.StringVar(value="")
+        ttk.Label(
+            sys_frame, textvariable=self.lifecycle_message_var,
+            wraplength=600, foreground="#b42318",
+        ).pack(anchor=tk.W, pady=(2, 4))
+
         # 主题设置
         ttk.Button(sys_frame, text="🎨 主题设置", command=self._configure_theme).pack(anchor=tk.W, pady=(5, 0))
         
@@ -1878,7 +2448,7 @@ class MonitorGUI:
         row = ttk.Frame(ai_frame)
         row.pack(fill=tk.X, pady=5)
         ttk.Label(row, text="API URL:").pack(side=tk.LEFT)
-        self.ai_url_var = tk.StringVar(value="https://api.deepseek.com")
+        self.ai_url_var = tk.StringVar(value="")
         self.ai_url_combo = ttk.Entry(row, textvariable=self.ai_url_var, width=60)
         self.ai_url_combo.pack(side=tk.LEFT, padx=5, fill=tk.X, expand=True)
         row = ttk.Frame(ai_frame)
@@ -1900,11 +2470,15 @@ class MonitorGUI:
         self.ai_models_btn.pack(side=tk.LEFT, padx=5)
         self.ai_test_btn = ttk.Button(row, text="测试可用性", command=self._test_ai_connection)
         self.ai_test_btn.pack(side=tk.LEFT, padx=5)
-        self.ai_status_var = tk.StringVar(value="填写 URL 和 Key 后获取模型，再选择模型测试。")
+        ttk.Label(ai_frame, text="AI 筛选标准（会完整外发，可编辑）：").pack(anchor=tk.W, pady=(5, 0))
+        self.ai_prompt_text = tk.Text(ai_frame, height=9, width=70, wrap=tk.WORD, undo=True)
+        self.ai_prompt_text.pack(fill=tk.BOTH, expand=True, pady=5)
+        self.ai_status_var = tk.StringVar(value="AI 默认关闭；填写完整端点、Key、模型和可见筛选标准后再启用。")
         ttk.Label(ai_frame, textvariable=self.ai_status_var, wraplength=580, foreground='#555').pack(anchor=tk.W, pady=5)
-        ttk.Label(ai_frame, text="支持兼容聊天接口：根地址、/v1 或完整端点。模型列表仅表示接口可见，调用权限需测试确认。",
+        ttk.Label(ai_frame, text="请填写完整的 /chat/completions 或 /messages 端点；不会自动拼接或回退地址。模型列表仅表示接口可见。",
                   wraplength=580, foreground='#888').pack(anchor=tk.W)
         ttk.Label(ai_frame, text="测试会发送一次简短模型请求，可能消耗少量额度。", foreground='#888').pack(anchor=tk.W)
+        ttk.Button(ai_frame, text="保存 AI 配置", command=self._save_ai_config).pack(anchor=tk.W, pady=5)
         self._ai_api_busy = False
         self.ai_url_var.trace_add('write', self._invalidate_ai_models)
         self.ai_key_var.trace_add('write', self._invalidate_ai_models)
@@ -2037,8 +2611,10 @@ class MonitorGUI:
         
         # 更新时钟
         def update_clock():
+            if self._closing:
+                return
             self.clock_var.set(datetime.now().strftime("TIME: %Y-%m-%d %H:%M:%S"))
-            self.root.after(1000, update_clock)
+            self._clock_after = self.root.after(1000, update_clock)
         update_clock()
         
         # 中间分隔符
@@ -2056,6 +2632,7 @@ class MonitorGUI:
     
     def log(self, message: str):
         """直接在主线程记录日志"""
+        message = self.application.redact_sensitive(message)
         timestamp = datetime.now().strftime("%H:%M:%S")
         log_line = f"[{timestamp}] {message}"
         try:
@@ -2096,6 +2673,7 @@ class MonitorGUI:
     
     def queue_log(self, message: str):
         """从后台线程安全地记录日志（加入队列）"""
+        message = self.application.redact_sensitive(message)
         timestamp = datetime.now().strftime("%H:%M:%S")
         log_line = f"[{timestamp}] {message}"
         self.log_queue.put(log_line)
@@ -2108,6 +2686,18 @@ class MonitorGUI:
     
     def _process_log_queue(self):
         """处理日志队列，在主线程中显示日志"""
+        if self._closing:
+            return
+        try:
+            while True:
+                callback, args = self.ui_queue.get_nowait()
+                if not self._closing:
+                    callback(*args)
+        except queue.Empty:
+            pass
+        except Exception:
+            # 单个界面回调异常不能中止日志队列或停止后续生命周期通知。
+            pass
         try:
             while True:
                 try:
@@ -2143,8 +2733,8 @@ class MonitorGUI:
                     break
         except:
             pass
-        # 每100ms检查一次队列
-        self.root.after(100, self._process_log_queue)
+        # 每100ms检查一次队列；退出时由 _quit_app 明确取消。
+        self._queue_after = self.root.after(100, self._process_log_queue)
     
     def _update_email_listbox(self):
         self.email_listbox.delete(0, tk.END)
@@ -2153,7 +2743,7 @@ class MonitorGUI:
             self.email_listbox.insert(tk.END, display)
     
     def _add_email(self):
-        dialog = EmailConfigDialog(self.root)
+        dialog = EmailConfigDialog(self.root, application=self.application)
         result = dialog.show()
         if result:
             self.email_configs.append(result)
@@ -2166,7 +2756,7 @@ class MonitorGUI:
             messagebox.showwarning("提示", "请先选择一个邮箱")
             return
         idx = selection[0]
-        dialog = EmailConfigDialog(self.root, self.email_configs[idx])
+        dialog = EmailConfigDialog(self.root, self.email_configs[idx], application=self.application)
         result = dialog.show()
         if result:
             self.email_configs[idx] = result
@@ -2190,35 +2780,85 @@ class MonitorGUI:
         if not selection:
             messagebox.showwarning("提示", "请先选择一个邮箱进行测试")
             return
-        idx = selection[0]
-        cfg = self.email_configs[idx]
-        
-        self.log(f"测试发送邮件到: {cfg['receiver']}")
-        
+        cfg = self.email_configs[selection[0]]
+        self.log("准备验证邮件渠道；完整收件信息不写入验证记录")
+        pending = self.application.test_notification("email", cfg)
+        if pending.get("status") == "consent_required":
+            if not messagebox.askyesno("确认真实渠道验证", pending["message"], parent=self.root):
+                return
+
         def test_thread():
             try:
-                from apps.desktop.bidmonitor_desktop.notifier.email import EmailNotifier
-                notifier = EmailNotifier(cfg)
-                result = notifier.send_test()
-                if result:
-                    self.root.after(0, lambda: self.log("✅ 测试邮件发送成功！"))
-                    self.root.after(0, lambda: messagebox.showinfo("成功", "测试邮件发送成功！请检查收件箱"))
+                result = self.application.test_notification("email", cfg, consent=True)
+                if result is None:
+                    return
+                self.root.after(0, self._refresh_notification_channel_status)
+                if result["ok"]:
+                    self.root.after(0, lambda: self.log(f"📨 {result['message']}"))
+                    self.root.after(0, lambda: messagebox.showinfo(
+                        result["status_label"], result["message"]))
                 else:
-                    self.root.after(0, lambda: self.log("❌ 测试邮件发送失败"))
-            except Exception as e:
-                self.root.after(0, lambda: self.log(f"❌ 发送失败: {e}"))
-        
+                    self.root.after(0, lambda: self.log(f"❌ {result['message']}"))
+            except Exception as error:
+                safe = redact_text(str(error), [cfg.get("password", "")])
+                self.root.after(0, lambda: self.log(f"❌ 发送失败: {safe}"))
+
         threading.Thread(target=test_thread, daemon=True).start()
-    
+
     def _manage_sites(self):
-        """管理网站"""
+        """管理网站；校验与落盘统一经过桌面 Module。"""
         dialog = SiteManagerDialog(self.root, self.enabled_sites, self.custom_sites)
         result = dialog.show()
         if result:
-            self.enabled_sites = result['enabled_sites']
-            self.custom_sites = result['custom_sites']
-            self._save_config()
+            try:
+                saved = self.application.save_sources(
+                    result['enabled_sites'], result['custom_sites'])
+            except (OSError, TypeError, ValueError) as error:
+                self.log(f"保存网站配置失败: {error}")
+                messagebox.showerror("来源配置未保存", str(error), parent=self.root)
+                return
+            self.enabled_sites = saved['enabled_sites']
+            self.custom_sites = saved['custom_sites']
             self.log(f"更新网站配置: 启用 {len(self.enabled_sites)} 个内置, {len(self.custom_sites)} 个自定义")
+            self._refresh_source_status()
+
+    def _refresh_source_status(self):
+        """界面只展示桌面 Module 的公开来源状态，不读取核心内部。"""
+        if not hasattr(self, 'source_summary_var'):
+            return
+        try:
+            status = self.application.source_status()
+        except Exception as error:
+            self.source_summary_var.set("来源状态读取失败")
+            self.source_detail_var.set(str(error))
+            return
+        self.source_summary_var.set(status['summary'])
+        recent = [source for source in status['sources'] if source['last_attempt_at']]
+        attention = [
+            source for source in status['sources']
+            if source['state'] in ('failed', 'partial', 'invalid')
+        ]
+        if attention:
+            # 所有失败、部分及无效登记都完整可见，不能因固定三条上限而隐藏。
+            attention_ids = {source['source_id'] for source in attention}
+            ordinary = [source for source in recent if source['source_id'] not in attention_ids]
+            displayed = attention + ordinary[:max(0, 3 - len(attention))]
+            omitted = len(status['sources']) - len(displayed)
+        else:
+            displayed = (recent or status['sources'])[:3]
+            omitted = len(recent or status['sources']) - len(displayed)
+        lines = [f"{source['name']}：{source['message']}" for source in displayed]
+        if omitted:
+            lines.append(f"其余 {omitted} 个正常或未运行来源未展开。")
+        self.source_detail_var.set(
+            "\n".join(lines) if lines else
+            "尚未配置有效来源。请在网站源管理中添加并保存自定义网站，或启用内置网站。"
+        )
+
+    def _show_run_configuration_error(self, message):
+        """GUI 与 CLI 展示同一 Module 配置错误，不用弹窗阻断自动冒烟。"""
+        self.source_detail_var.set(message)
+        self.status_var.set("配置错误：请查看网站源配置中的操作提示")
 
     def _update_contact_listbox(self):
         """更新联系人列表显示 - 使用Checkbutton"""
@@ -2268,9 +2908,15 @@ class MonitorGUI:
     def _toggle_contact_enabled(self, idx, var):
         """切换联系人启用状态"""
         if idx < len(self.contacts):
-            self.contacts[idx]['enabled'] = var.get()
-            self._save_config()
-            status = "启用" if var.get() else "禁用"
+            previous = self.contacts[idx].get('enabled', True)
+            desired = var.get()
+            self.contacts[idx]['enabled'] = desired
+            if not self._save_config():
+                self.contacts[idx]['enabled'] = previous
+                var.set(previous)
+                self._update_contact_listbox()
+                return
+            status = "启用" if desired else "禁用"
             self.log(f"联系人 {self.contacts[idx]['name']} 已{status}")
     
     def _on_contact_select(self, event=None):
@@ -2289,10 +2935,7 @@ class MonitorGUI:
         if contact.get('phone'):
             details.append(f"📱 {contact['phone']}")
         if contact.get('wechat_token'):
-            token = contact['wechat_token']
-            if len(token) > 8:
-                token = token[:4] + "****" + token[-4:]
-            details.append(f"💬 {token}")
+            details.append("💬 PushPlus Token：已配置（已遮蔽）")
         
         self.contact_detail.config(text="  |  ".join(details) if details else "暂无配置")
     
@@ -2303,7 +2946,10 @@ class MonitorGUI:
         if dialog.result:
             self.contacts.append(dialog.result)
             self._update_contact_listbox()
-            self._save_config()
+            if not self._save_config():
+                self.contacts.pop()
+                self._update_contact_listbox()
+                return
             self.log(f"添加联系人: {dialog.result['name']}")
     
     def _edit_contact(self):
@@ -2326,9 +2972,13 @@ class MonitorGUI:
         dialog = ContactConfigDialog(self.root, contact)
         self.root.wait_window(dialog)
         if dialog.result:
+            previous = copy.deepcopy(self.contacts[idx])
             self.contacts[idx] = dialog.result
             self._update_contact_listbox()
-            self._save_config()
+            if not self._save_config():
+                self.contacts[idx] = previous
+                self._update_contact_listbox()
+                return
             self.log(f"更新联系人: {dialog.result['name']}")
     
     def _delete_contact(self):
@@ -2351,7 +3001,10 @@ class MonitorGUI:
         if messagebox.askyesno("确认删除", f"确定要删除联系人 '{contact['name']}' 吗？"):
             del self.contacts[idx]
             self._update_contact_listbox()
-            self._save_config()
+            if not self._save_config():
+                self.contacts.insert(idx, contact)
+                self._update_contact_listbox()
+                return
             self.log(f"删除联系人: {contact['name']}")
     
     def _select_contact_dialog(self, title, names):
@@ -2398,60 +3051,100 @@ class MonitorGUI:
 
     def _configure_email(self):
         """打开邮箱配置对话框"""
-        dialog = EmailConfigDialog(self.root, self.email_configs)
+        previous = copy.deepcopy(self.email_configs)
+        dialog = EmailConfigDialog(
+            self.root, self.email_configs, application=self.application,
+            on_tested=self._refresh_notification_channel_status)
         self.root.wait_window(dialog)
         if dialog.result is not None:
             self.email_configs = dialog.result
-            self._save_config()
+            if not self._save_config():
+                self.email_configs = previous
+                self._update_notify_status()
+                return
             self._update_notify_status()
             self.log(f"邮箱配置已保存 ({len(self.email_configs)} 个邮箱)")
 
     def _configure_sms(self):
         """打开短信配置对话框"""
-        dialog = SMSConfigDialog(self.root, self.sms_config)
+        previous = copy.deepcopy(self.sms_config)
+        dialog = SMSConfigDialog(
+            self.root, self.sms_config, application=self.application,
+            on_tested=self._refresh_notification_channel_status)
         self.root.wait_window(dialog)
         if dialog.result:
             self.sms_config = dialog.result
-            self._save_config()
+            if not self._save_config():
+                self.sms_config = previous
+                self._update_notify_status()
+                return
             self._update_notify_status()
             self.log("短信配置已保存")
     
     def _configure_wechat(self):
         """打开微信配置对话框"""
-        dialog = WeChatConfigDialog(self.root, self.wechat_config)
+        previous = copy.deepcopy(self.wechat_config)
+        dialog = WeChatConfigDialog(
+            self.root, self.wechat_config, application=self.application,
+            on_tested=self._refresh_notification_channel_status)
         self.root.wait_window(dialog)
         if dialog.result:
             self.wechat_config = dialog.result
-            self._save_config()
+            if not self._save_config():
+                self.wechat_config = previous
+                self._update_notify_status()
+                return
             self._update_notify_status()
             self.log("微信配置已保存")
     
     def _configure_voice(self):
         """打开语音电话配置对话框"""
-        dialog = VoiceConfigDialog(self.root, self.voice_config)
+        previous = copy.deepcopy(self.voice_config)
+        dialog = VoiceConfigDialog(
+            self.root, self.voice_config, application=self.application,
+            on_tested=self._refresh_notification_channel_status)
         self.root.wait_window(dialog)
         if dialog.result:
             self.voice_config = dialog.result
-            self._save_config()
+            if not self._save_config():
+                self.voice_config = previous
+                self._update_notify_status()
+                return
             self._update_notify_status()
             self.log("语音电话配置已保存")
     
+    def _sync_autostart_from_system(self):
+        status = self.application.autostart_status()
+        if status["state_known"]:
+            self.auto_start_enabled = status["enabled"]
+            self.autostart_var.set(status["enabled"])
+        self.autostart_status_var.set(status["message"])
+        if not status["ok"]:
+            self.log(f"❌ {status['message']}")
+        return status
+
     def _toggle_autostart(self):
-        """切换开机自启动"""
-        enabled = self.autostart_var.get()
-        self.auto_start_enabled = enabled
-        if enabled:
-            if AutoStart.enable():
-                self.log("✅ 已启用开机自启动")
-            else:
-                self.log("❌ 启用开机自启动失败")
-                self.autostart_var.set(False)
+        """仅在用户点击后修改；失败按真实读回值恢复复选框并提示。"""
+        requested = self.autostart_var.get()
+        previous = self.auto_start_enabled
+        try:
+            result = self.application.set_autostart(requested, user_initiated=True)
+        except Exception as error:
+            result = {
+                "ok": False, "state_known": False, "enabled": None,
+                "message": f"Windows 自启动操作异常，复选框已恢复；请检查实际状态：{error}",
+            }
+        actual = result["enabled"] if result["state_known"] else previous
+        self.auto_start_enabled = actual
+        self.autostart_var.set(actual)
+        self.autostart_status_var.set(result["message"])
+        if result["ok"]:
+            self.log(f"✅ {result['message']}")
+            self.lifecycle_message_var.set("")
         else:
-            if AutoStart.disable():
-                self.log("✅ 已禁用开机自启动")
-            else:
-                self.log("❌ 禁用开机自启动失败")
-        self._save_config()
+            self.log(f"❌ {result['message']}")
+            self.lifecycle_message_var.set(result["message"])
+            messagebox.showerror("开机自启动未更改", result["message"], parent=self.root)
     
     def _show_about_dialog(self):
         """显示关于对话框"""
@@ -2459,15 +3152,16 @@ class MonitorGUI:
         
         about_window = tk.Toplevel(self.root)
         about_window.title("关于")
-        about_window.geometry("480x520")
-        about_window.resizable(False, False)
+        about_window.geometry("520x560")
+        about_window.minsize(480, 480)
+        about_window.resizable(True, True)
         about_window.transient(self.root)
         about_window.grab_set()
         
         # 居中显示
         about_window.update_idletasks()
-        x = self.root.winfo_x() + (self.root.winfo_width() - 480) // 2
-        y = self.root.winfo_y() + (self.root.winfo_height() - 520) // 2
+        x = self.root.winfo_x() + (self.root.winfo_width() - 520) // 2
+        y = self.root.winfo_y() + (self.root.winfo_height() - 560) // 2
         about_window.geometry(f"+{x}+{y}")
         
         # 主框架（带滚动）
@@ -2479,10 +3173,19 @@ class MonitorGUI:
                                 font=("Microsoft YaHei", 18, "bold"))
         title_label.pack(pady=(0, 5))
         
-        # 版本信息
-        version_label = ttk.Label(main_frame, text="版本: v1.0", 
+        # 版本、构建通道和提交全部来自桌面 Module 的同一份版本身份。
+        version = self.application.version_info()
+        version_label = ttk.Label(main_frame, text=f"版本：{version['display_version']}",
                                   font=("Microsoft YaHei", 11))
-        version_label.pack(pady=(0, 10))
+        version_label.pack(pady=(0, 5))
+        build_label = "开发构建" if version["development"] else "正式构建"
+        ttk.Label(main_frame, text=f"构建类型：{build_label}",
+                  font=("Microsoft YaHei", 10)).pack(pady=(0, 5))
+        if version["development"]:
+            ttk.Label(
+                main_frame, text=f"完整提交：{version['commit'] or '未知'}",
+                font=("Microsoft YaHei", 9), wraplength=450, justify=tk.LEFT,
+            ).pack(pady=(0, 10), fill=tk.X)
         
         # 分隔线
         ttk.Separator(main_frame, orient='horizontal').pack(fill=tk.X, pady=10)
@@ -2491,7 +3194,10 @@ class MonitorGUI:
         project_frame = ttk.LabelFrame(main_frame, text="项目信息", padding=10)
         project_frame.pack(fill=tk.X, pady=5)
         
-        ttk.Label(project_frame, text="GitHub: github.com/zhiqianzheng/BidMonitor", font=("Microsoft YaHei", 10)).pack(anchor=tk.W)
+        ttk.Label(
+            project_frame, text="发布方 Fork：github.com/wangyongjing0128/BidMonitor-AI",
+            font=("Microsoft YaHei", 9), wraplength=450, justify=tk.LEFT,
+        ).pack(anchor=tk.W, fill=tk.X)
         ttk.Label(project_frame, text="许可证: MIT License", font=("Microsoft YaHei", 10)).pack(anchor=tk.W)
         
         # 版权信息
@@ -2502,6 +3208,176 @@ class MonitorGUI:
         # 关闭按钮
         ttk.Button(main_frame, text="关闭", command=about_window.destroy, width=10).pack(pady=15)
     
+    def _close_data_file_logs(self):
+        """Release this data directory's persistent logs before Windows deletion/restart."""
+        import logging
+        root_logger = logging.getLogger()
+        for handler in list(root_logger.handlers):
+            if not isinstance(handler, logging.FileHandler):
+                continue
+            try:
+                same_file = (os.path.realpath(handler.baseFilename)
+                             == os.path.realpath(self.LOG_FILE))
+            except (OSError, ValueError):
+                same_file = False
+            if same_file:
+                root_logger.removeHandler(handler)
+                handler.close()
+
+    def _restore_data_file_log(self):
+        """Reopen only this GUI's log after a refused/failed delete; avoid duplicates."""
+        import logging
+        root_logger = logging.getLogger()
+        for handler in root_logger.handlers:
+            if (isinstance(handler, logging.FileHandler)
+                    and os.path.realpath(handler.baseFilename) == os.path.realpath(self.LOG_FILE)
+                    and handler.stream is not None):
+                return
+        handler = logging.FileHandler(self.LOG_FILE, encoding="utf-8")
+        handler.setFormatter(logging.Formatter(
+            "%(asctime)s [%(levelname)s] %(name)s: %(message)s"))
+        handler.addFilter(SecretRedactionFilter(self.application.redact_sensitive))
+        root_logger.addHandler(handler)
+
+    def _data_protection_error(self, action, error):
+        safe = self.application.redact_sensitive(str(error))
+        self.log(f"{action}失败：{safe}")
+        messagebox.showerror(f"{action}失败", safe, parent=self.root)
+
+    def _data_protection_busy(self):
+        if self.application.lifecycle_status()["busy"]:
+            messagebox.showinfo(
+                "请先停止监控", "请先停止检索/监控并等待当前任务结束，再执行恢复或彻底删除。",
+                parent=self.root,
+            )
+            return True
+        return False
+
+    def _create_local_backup(self):
+        destination = filedialog.asksaveasfilename(
+            parent=self.root, title="创建不含秘密的本机备份", defaultextension=".zip",
+            filetypes=[("桌面版备份", "*.zip")],
+        )
+        if not destination:
+            return
+        try:
+            result = self.application.create_backup(destination)
+        except Exception as error:
+            self._data_protection_error("创建备份", error)
+            return
+        self.log("本机备份已创建并通过独立验证；不包含 Windows 凭据或认证材料")
+        messagebox.showinfo(
+            "备份完成",
+            f"备份已创建并验证：{result['backup_file']}\n\n"
+            "包含普通配置和一致性 SQLite 数据库，不含 Windows 凭据或认证材料。",
+            parent=self.root,
+        )
+
+    def _restore_local_backup(self):
+        if self._data_protection_busy():
+            return
+        backup = filedialog.askopenfilename(
+            parent=self.root, title="选择要验证和恢复的备份",
+            filetypes=[("桌面版备份", "*.zip")],
+        )
+        if not backup:
+            return
+        try:
+            verified = self.application.verify_backup(backup)
+        except Exception as error:
+            self._data_protection_error("验证备份", error)
+            return
+        if verified.get("database") and verified.get("configuration"):
+            scope = (
+                f"选定备份有效，包含 {verified['database']['notice_count']} 条公告。\n\n"
+                f"恢复将替换当前目录 {self.application.home} 中的普通配置和数据库。"
+            )
+        elif verified.get("configuration"):
+            scope = (
+                "选定备份有效，包含普通配置（不含数据库）。\n\n"
+                f"恢复只替换当前目录 {self.application.home} 中的普通配置，现有数据库保持不变。"
+            )
+        else:
+            scope = (
+                f"选定备份有效，包含 {verified['database']['notice_count']} 条公告（不含普通配置）。\n\n"
+                f"恢复只替换当前目录 {self.application.home} 中的数据库，现有普通配置保持不变。"
+            )
+        confirmed = messagebox.askyesno(
+            "明确确认恢复",
+            scope +
+            "执行前会保护现有数据，失败时自动回滚。\n\n"
+            "备份不含秘密；恢复并重启后，AI、邮箱和通知秘密需要重新授权。\n\n"
+            "是否明确确认恢复？",
+            parent=self.root,
+        )
+        try:
+            result = self.application.restore_backup(backup, confirmed=confirmed)
+        except Exception as error:
+            self._data_protection_error("恢复备份", error)
+            return
+        if result["status"] != "restored":
+            return
+        self.log(result["message"])
+        messagebox.showinfo("恢复完成", result["message"], parent=self.root)
+        # 旧窗口仍持有恢复前内存配置；关闭以避免下一次保存将其写回。
+        self._quit_app()
+
+    def _export_redacted_diagnostics(self):
+        destination = filedialog.asksaveasfilename(
+            parent=self.root, title="导出已遮蔽诊断", defaultextension=".json",
+            filetypes=[("JSON 诊断", "*.json")],
+        )
+        if not destination:
+            return
+        try:
+            result = self.application.export_diagnostics(destination)
+        except Exception as error:
+            self._data_protection_error("导出诊断", error)
+            return
+        self.log("诊断已导出；秘密和认证材料已遮蔽，历史公告未清理")
+        messagebox.showinfo(
+            "诊断已导出", f"已导出：{result}\n秘密已遮蔽；未自动清理历史公告。",
+            parent=self.root,
+        )
+
+    def _delete_all_desktop_data(self):
+        if self._data_protection_busy():
+            return
+        pending = self.application.delete_all_data()
+        confirmation = simpledialog.askstring(
+            "独立确认彻底删除",
+            prompt=(
+                f"此操作只彻底删除选定桌面数据目录：{pending['data_home']}\n\n"
+                "公告、普通配置、日志和该目录内其他内容将不可恢复；"
+                "其他应用上下文和 Windows 凭据不受影响。\n\n"
+                f"请输入完整短语：{pending['required_confirmation']}"
+            ),
+            parent=self.root,
+        )
+        if confirmation is None:
+            return
+        if confirmation != pending["required_confirmation"]:
+            messagebox.showwarning(
+                "确认短语不匹配", "未删除任何内容。确认短语必须与提示完全一致。", parent=self.root)
+            return
+        # Windows 不能彻底删除仍由 FileHandler 打开的文件；只关闭本目录日志。
+        # 应用与托盘在确认成功前保持原状态；Module 拒绝时立即重开日志。
+        self._close_data_file_logs()
+        try:
+            result = self.application.delete_all_data(confirmation=confirmation)
+        except Exception as error:
+            self._restore_data_file_log()
+            self._data_protection_error("彻底删除", error)
+            return
+        if result["status"] == "confirmation_required":
+            self._restore_data_file_log()
+            messagebox.showwarning(
+                "确认短语不匹配", "未删除任何内容。确认短语必须与提示完全一致。", parent=self.root)
+            return
+        messagebox.showinfo("删除完成", result["message"], parent=self.root)
+        # 统一退出可避免关闭后的日志或配置动作重新创建刚删除的数据目录。
+        self._quit_app()
+
     def _create_menu_bar(self):
         """创建菜单栏"""
         # 创建菜单栏
@@ -2512,6 +3388,21 @@ class MonitorGUI:
         from .desktop_tools import show_history, show_rules
         self.menubar.add_command(label="历史结果", command=lambda: show_history(self))
         self.menubar.add_command(label="规则预览", command=lambda: show_rules(self))
+        self.menubar.add_command(
+            label="秘密凭据迁移", command=lambda: self._offer_credential_migration(show_status=True))
+        data_menu = tk.Menu(self.menubar, tearoff=False)
+        data_menu.add_command(label="创建并验证备份", command=self._create_local_backup)
+        data_menu.add_command(label="验证并恢复备份", command=self._restore_local_backup)
+        data_menu.add_command(label="导出诊断", command=self._export_redacted_diagnostics)
+        data_menu.add_command(
+            label="迁移旧通知账本",
+            command=lambda: self._offer_notification_ledger_migration(show_status=True))
+        data_menu.add_command(
+            label="迁移 AI 三态记录",
+            command=lambda: self._offer_ai_review_migration(show_status=True))
+        data_menu.add_separator()
+        data_menu.add_command(label="彻底删除数据", command=self._delete_all_desktop_data)
+        self.menubar.add_cascade(label="数据管理", menu=data_menu)
         self.menubar.add_command(label="帮助", command=self._show_help)
         self.menubar.add_command(label="关于", command=self._show_about_dialog)
         self.menubar.add_command(label="检查更新", command=self._check_update)
@@ -2540,53 +3431,84 @@ class MonitorGUI:
             )
     
     def _check_update(self):
-        """检查更新（占位功能）"""
-        messagebox.showinfo(
-            "检查更新", 
-            "当前版本: v1.0\n\n"
-            "暂无新版本可用。\n\n"
-            "该功能将在后续版本中完善。"
-        )
-    
-    def _toggle_tray(self):
-        """切换最小化到托盘"""
-        self.minimize_to_tray = self.tray_var.get()
-        self._save_config()
-        if self.minimize_to_tray:
-            self.log("✅ 关闭窗口将最小化到托盘")
+        """只有用户点击此菜单才启动更新 Adapter；启动和关于均不调用。"""
+        dialog = getattr(self, "_update_dialog", None)
+        if dialog is not None and dialog.winfo_exists():
+            if getattr(self, "_update_in_progress", False):
+                dialog.lift()
+                return
         else:
-            self.log("⚠️ 关闭窗口将直接退出程序")
+            dialog = UpdateDialog(
+                self.root, self.application, on_installer_launched=self._quit_app)
+            self._update_dialog = dialog
+        self._update_in_progress = True
+        self._update_request = getattr(self, "_update_request", 0) + 1
+        request = self._update_request
+        dialog.show_checking()
+        threading.Thread(
+            target=self._update_request_worker, args=(request,), daemon=True,
+            name="manual-release-check",
+        ).start()
+
+    def _update_request_worker(self, request):
+        try:
+            result = self.application.check_for_updates()
+        except Exception as error:
+            # 未知程序错误不能被伪装成“无新版”或服务器的非法响应。
+            result = {
+                "status": "check_failed",
+                "message": "更新检查发生程序错误，无法确认是否有新版本。",
+                "error": f"{type(error).__name__}: {error}",
+            }
+        try:
+            self.root.after(0, lambda: self._complete_update_request(request, result))
+        except tk.TclError:
+            pass
+
+    def _complete_update_request(self, request, result):
+        if request != self._update_request:
+            return
+        self._update_in_progress = False
+        dialog = getattr(self, "_update_dialog", None)
+        if dialog is not None and dialog.winfo_exists():
+            dialog.present(result)
+    
+    def _update_close_preference(self):
+        status = self.application.lifecycle_status()
+        if not status["close_action_remembered"]:
+            message = "监控中关闭窗口：每次询问"
+        elif status["close_action"] == "tray":
+            message = "已记住：监控中关闭窗口转到系统托盘"
+        else:
+            message = "已记住：监控中关闭窗口停止并退出"
+        self.close_preference_var.set(message)
+        if status.get("close_preference_error"):
+            self.lifecycle_message_var.set(
+                "关闭选择记忆读取失败；本次监控中关闭将重新询问：" +
+                status["close_preference_error"])
+
+    def _clear_close_preference(self):
+        try:
+            result = self.application.clear_close_preference()
+        except Exception as error:
+            message = f"清除关闭选择记忆失败：{error}"
+            self.lifecycle_message_var.set(message)
+            messagebox.showerror("关闭选择记忆", message, parent=self.root)
+            return
+        self._update_close_preference()
+        self.lifecycle_message_var.set("")
+        self.log(result["message"])
     
     def _check_chrome_installed(self) -> bool:
-        """检查谷歌浏览器是否安装"""
-        import os
-        chrome_paths = [
-            r"C:\Program Files\Google\Chrome\Application\chrome.exe",
-            r"C:\Program Files (x86)\Google\Chrome\Application\chrome.exe",
-            os.path.expanduser(r"~\AppData\Local\Google\Chrome\Application\chrome.exe")
-        ]
-        # 也可以通过注册表检查，但文件路径覆盖了99%的情况
-        return any(os.path.exists(p) for p in chrome_paths)
+        """兼容旧界面调用；真实检测由桌面 Module 的系统 Chrome Adapter 完成。"""
+        return self.application.browser_status()['system_chrome_installed']
 
     def _check_selenium_available(self) -> dict:
-        """
-        检查 Selenium 环境
-        返回: {'status': bool, 'code': str, 'msg': str}
-        code: OK, NO_LIB, NO_CHROME
-        """
-        # 1. 检查库 (编译后通常都存在)
-        try:
-            from selenium import webdriver
-            from webdriver_manager.chrome import ChromeDriverManager
-            from selenium.webdriver.chrome.service import Service
-        except ImportError:
-            return {'status': False, 'code': 'NO_LIB', 'msg': '缺少 Python 依赖库'}
-            
-        # 2. 检查 Chrome 浏览器
-        if not self._check_chrome_installed():
-            return {'status': False, 'code': 'NO_CHROME', 'msg': '未检测到 Google Chrome 浏览器'}
-            
-        return {'status': True, 'code': 'OK', 'msg': '环境就绪'}
+        """返回旧控件所需字段，状态与文案完全来自桌面 Module。"""
+        status = self.application.browser_status()
+        return {
+            'status': status['available'], 'code': status['code'], 'msg': status['message'],
+        }
     
     def _update_selenium_status(self):
         """更新 Selenium 状态按钮样式"""
@@ -2617,13 +3539,24 @@ class MonitorGUI:
             if self.use_selenium_var.get():
                 self.use_selenium_var.set(False)
 
-    def _open_chrome_download(self):
-        """打开 Chrome 下载页"""
-        import webbrowser
-        webbrowser.open("https://www.google.cn/chrome/")
+    def _open_chrome_download(self, consent=False):
+        """只把用户的明确选择传给 Module；拒绝或取消不会打开页面。"""
+        self.application.open_chrome_download(consent=consent)
+
+    def _offer_chrome_download(self, message):
+        consent = messagebox.askyesno(
+            "系统 Chrome 不可用",
+            f"{message}\n\n是否打开 Google Chrome 官方下载页面？",
+            parent=self.root,
+        )
+        self._open_chrome_download(consent=consent)
         
     def _diagnose_selenium_env(self):
-        """运行真实的浏览器环境诊断与安装"""
+        """运行真实的系统 Chrome 环境诊断；普通采集不经过此路径。"""
+        browser = self.application.browser_status()
+        if not browser['system_chrome_installed']:
+            self._offer_chrome_download(browser['message'])
+            return
         if hasattr(self, 'selenium_env_btn'):
             self.selenium_env_btn.config(state=tk.DISABLED, text="⏳ 正在安装/测试...", fg="blue")
             
@@ -2677,8 +3610,12 @@ class MonitorGUI:
             )
         
         # 自动启用
+        previous = self.use_selenium_var.get()
         self.use_selenium_var.set(True)
-        self._save_config()
+        if not self._save_config():
+            self.use_selenium_var.set(previous)
+            self.log("❌ 浏览器模式配置未保存，已恢复原选择")
+            return
         self.log("✅ 已自动勾选'启用浏览器模式'")
 
     def _on_diagnostic_fail(self, error_msg):
@@ -2694,26 +3631,17 @@ class MonitorGUI:
                 state=tk.NORMAL
             )
             
-        # 详细错误弹窗
-        import tkinter.messagebox as messagebox
-        
-        # 分析错误类型给出建议
-        suggestion = "请尝试手动下载 Chrome 浏览器。"
-        if "google-chrome" in error_msg.lower() or "chrome not reached" in error_msg.lower():
-            suggestion = "系统未检测到 Google Chrome 浏览器。\n请先安装 Chrome 浏览器再重试。"
-        elif "connection" in error_msg.lower() or "timeout" in error_msg.lower():
-            suggestion = "下载驱动连接超时。\n请检查您的网络连接是否通畅。"
-            
-        retry = messagebox.askretrycancel(
-            "配置失败", 
-            f"❌ 无法自动配置浏览器环境！\n\n"
-            f"错误原因:\n{error_msg[:300]}...\n\n"
-            f"💡 建议:\n{suggestion}\n\n"
-            "是否要打开 Chrome 下载页面？"
-        )
-        
-        if retry:
-            self._open_chrome_download()
+        # 只有确认缺少系统 Chrome 时才提供下载页；是否打开由用户明确选择。
+        browser = self.application.browser_status()
+        if not browser['system_chrome_installed']:
+            self._offer_chrome_download(browser['message'])
+        else:
+            messagebox.showerror(
+                "浏览器测试失败",
+                f"系统 Chrome 或驱动未通过实际启动测试。\n\n{error_msg[:300]}\n\n"
+                "普通采集不受影响；可关闭浏览器模式后继续。",
+                parent=self.root,
+            )
     
     def _on_install_success(self):
         """安装成功回调"""
@@ -2728,8 +3656,13 @@ class MonitorGUI:
             self.selenium_install_btn.pack_forget()
         
         # 自动启用 Selenium
+        previous = self.use_selenium_var.get()
         self.use_selenium_var.set(True)
-        self._save_config()
+        if not self._save_config():
+            self.use_selenium_var.set(previous)
+            messagebox.showwarning(
+                "配置未保存", "环境安装已成功，但浏览器模式未保存，已恢复原选择。", parent=self.root)
+            return
         
         messagebox.showinfo(
             "安装成功", 
@@ -2819,6 +3752,25 @@ class MonitorGUI:
                 pass
         self.log("📝 日志已清除")
     
+    def _refresh_notification_channel_status(self):
+        """界面支持声明只来自桌面 Module，不自行推断真实可用性。"""
+        if not hasattr(self, "notification_channel_status_var"):
+            return
+        try:
+            status = self.application.notification_channels()
+        except Exception as error:
+            safe = self.application.redact_sensitive(str(error))
+            self.notification_channel_status_var.set(f"渠道验证状态读取失败：{safe}")
+            return
+        release_labels = {"verified": "已验证", "unverified": "未验证", "disabled": "禁用"}
+        lines = [status["summary"]]
+        for channel in status["channels"]:
+            lines.append(
+                f"{channel['label']}：{release_labels[channel['release_state']]} / "
+                f"{channel['enabled_label']}；{channel['support_statement']}"
+            )
+        self.notification_channel_status_var.set("\n".join(lines))
+
     def _update_notify_status(self):
         """更新通知配置状态显示"""
         # 邮箱状态
@@ -2861,11 +3813,11 @@ class MonitorGUI:
             if self.wechat_config and (self.wechat_config.get('token') or self.wechat_config.get('webhook_url')):
                 self.wechat_status.config(text="已配置 ✓", foreground="green")
                 provider = self.wechat_config.get('provider', 'pushplus')
-                token = self.wechat_config.get('token', '')
-                if token and len(token) > 8:
-                    token = token[:4] + "****" + token[-4:]
+                has_token = bool(self.wechat_config.get('token'))
+                detail = f"推送服务: {provider}  |  " + (
+                    "Token: 已遮蔽" if has_token else "Webhook: 已配置（已遮蔽）")
                 if hasattr(self, 'wechat_detail'):
-                    self.wechat_detail.config(text=f"推送服务: {provider}  |  Token: {token}")
+                    self.wechat_detail.config(text=detail)
             else:
                 self.wechat_status.config(text="未配置", foreground="gray")
                 if hasattr(self, 'wechat_detail'):
@@ -2887,105 +3839,126 @@ class MonitorGUI:
                     self.voice_detail.config(text="")
 
     def _load_config(self):
-        if os.path.exists(self.CONFIG_FILE):
+        if self.CONFIG_FILE.exists():
             try:
-                with open(self.CONFIG_FILE, 'r', encoding='utf-8') as f:
-                    config = json.load(f)
-                    self.keywords_var.set(config.get('keywords', self.DEFAULT_KEYWORDS))
-                    self.exclude_var.set(config.get('exclude', self.DEFAULT_EXCLUDE))
-                    self.must_contain_var.set(config.get('must_contain', self.DEFAULT_MUST_CONTAIN))
-                    self.interval_var.set(str(config.get('interval', self.DEFAULT_INTERVAL)))
-                    self.email_configs = config.get('email_configs', self.email_configs)
-                    self.sms_config = config.get('sms_config', self.sms_config)
-                    self.wechat_config = config.get('wechat_config', self.wechat_config)
-                    self.voice_config = config.get('voice_config', self.voice_config)
-                    self.auto_start_enabled = config.get('auto_start', False)
-                    self.minimize_to_tray = config.get('minimize_to_tray', True)
-                    # 默认启用所有内置网站
-                    from apps.desktop.bidmonitor_desktop.monitor_core import get_default_sites
-                    all_site_keys = list(get_default_sites().keys())
-                    self.enabled_sites = config.get('enabled_sites', all_site_keys)
-                    self.custom_sites = config.get('custom_sites', [])
-                    # 加载联系人列表
-                    self.contacts = config.get('contacts', self.contacts)
-                    # 加载 AI 配置
-                    if 'ai' in config:
-                        if hasattr(self, 'ai_enable_var'):
-                            self.ai_enable_var.set(config['ai'].get('enable', False))
-                        if hasattr(self, 'ai_url_var'):
-                            self.ai_url_var.set(config['ai'].get('base_url', 'https://api.deepseek.com'))
-                        if hasattr(self, 'ai_key_var'):
-                            self.ai_key_var.set(config['ai'].get('api_key', ''))
-                        if hasattr(self, 'ai_model_var'):
-                            self.ai_model_var.set(config['ai'].get('model', ''))
-                            self.ai_model_combo.config(values=[self.ai_model_var.get()] if self.ai_model_var.get() else [])
-                            self.ai_status_var.set('已加载保存的模型；可重新获取列表并测试。' if self.ai_model_var.get() else '填写 URL 和 Key 后获取模型，再选择模型测试。')
-                    # 加载Selenium设置（只有在Selenium可用时才根据配置启用）
-                    if hasattr(self, 'use_selenium_var'):
-                        saved_selenium = config.get('use_selenium', True)
-                        # 只有 Selenium 可用时才使用保存的设置
-                        if self._check_selenium_available()['status']:
-                            self.use_selenium_var.set(saved_selenium)
-                        else:
-                            self.use_selenium_var.set(False)
-                        # 更新状态显示
-                        self._update_selenium_status()
-                    # 加载通知启用状态
-                    if hasattr(self, 'email_enabled'):
-                        self.email_enabled.set(config.get('email_enabled', True))
-                    if hasattr(self, 'sms_enabled'):
-                        self.sms_enabled.set(config.get('sms_enabled', True))
-                    if hasattr(self, 'wechat_enabled'):
-                        self.wechat_enabled.set(config.get('wechat_enabled', True))
-                    if hasattr(self, 'voice_enabled'):
-                        self.voice_enabled.set(config.get('voice_enabled', False))
-                    # 同步UI复选框
-                    if hasattr(self, 'autostart_var'):
-                        self.autostart_var.set(self.auto_start_enabled)
-                    if hasattr(self, 'tray_var'):
-                        self.tray_var.set(self.minimize_to_tray)
-                    # 更新通知状态
-                    self._update_notify_status()
-                    # 更新联系人列表
-                    if hasattr(self, 'contact_listbox'):
-                        self._update_contact_listbox()
-                    self.log("已加载上次的配置")
+                config = self.application.load_config()
+                self.keywords_var.set(config.get('keywords', self.DEFAULT_KEYWORDS))
+                self.exclude_var.set(config.get('exclude', self.DEFAULT_EXCLUDE))
+                self.must_contain_var.set(config.get('must_contain', self.DEFAULT_MUST_CONTAIN))
+                self.interval_var.set(str(config.get('interval', self.DEFAULT_INTERVAL)))
+                self.email_configs = config.get('email_configs', self.email_configs)
+                self.sms_config = config.get('sms_config', self.sms_config)
+                self.wechat_config = config.get('wechat_config', self.wechat_config)
+                self.voice_config = config.get('voice_config', self.voice_config)
+                # 默认启用所有内置网站
+                from apps.desktop.bidmonitor_desktop.monitor_core import get_default_sites
+                all_site_keys = list(get_default_sites().keys())
+                self.enabled_sites = config.get('enabled_sites', all_site_keys)
+                self.custom_sites = config.get('custom_sites', [])
+                # 加载联系人列表
+                self.contacts = config.get('contacts', self.contacts)
+                # 加载 AI 配置
+                if 'ai' in config:
+                    if hasattr(self, 'ai_enable_var'):
+                        self.ai_enable_var.set(config['ai'].get('enable', False))
+                    if hasattr(self, 'ai_url_var'):
+                        self.ai_url_var.set(config['ai'].get('base_url', ''))
+                    if hasattr(self, 'ai_key_var'):
+                        self.ai_key_var.set(config['ai'].get('api_key', ''))
+                    if hasattr(self, 'ai_model_var'):
+                        self.ai_model_var.set(config['ai'].get('model', ''))
+                        self.ai_model_combo.config(values=[self.ai_model_var.get()] if self.ai_model_var.get() else [])
+                        self.ai_status_var.set('已加载保存的模型；可重新获取列表并测试。' if self.ai_model_var.get() else '填写完整端点和 Key 后获取模型，再选择模型测试。')
+                    if hasattr(self, 'ai_prompt_text'):
+                        disclosure = self.application.ai_disclosure(config)
+                        self.ai_prompt_text.delete('1.0', tk.END)
+                        self.ai_prompt_text.insert('1.0', disclosure['criteria'])
+                        if disclosure['criteria_source'] == 'legacy_implicit':
+                            self.ai_status_var.set('已显式展开旧版隐式行业标准；用户确认前不会执行 AI。')
+                # 加载Selenium设置（只有在Selenium可用时才根据配置启用）
+                if hasattr(self, 'use_selenium_var'):
+                    saved_selenium = config.get('use_selenium', True)
+                    # 只有 Selenium 可用时才使用保存的设置
+                    if self._check_selenium_available()['status']:
+                        self.use_selenium_var.set(saved_selenium)
+                    else:
+                        self.use_selenium_var.set(False)
+                    # 更新状态显示
+                    self._update_selenium_status()
+                # 加载通知启用状态
+                if hasattr(self, 'email_enabled'):
+                    self.email_enabled.set(config.get('email_enabled', False))
+                if hasattr(self, 'sms_enabled'):
+                    self.sms_enabled.set(config.get('sms_enabled', False))
+                if hasattr(self, 'wechat_enabled'):
+                    self.wechat_enabled.set(config.get('wechat_enabled', False))
+                if hasattr(self, 'voice_enabled'):
+                    self.voice_enabled.set(config.get('voice_enabled', False))
+                # 更新通知状态
+                self._update_notify_status()
+                # 更新联系人列表
+                if hasattr(self, 'contact_listbox'):
+                    self._update_contact_listbox()
+                self.log("已加载上次的配置")
             except Exception as e:
                 self.log(f"加载配置失败: {e}")
     
-    def _save_config(self):
-        config = {
-            'keywords': self.keywords_var.get(),
-            'exclude': self.exclude_var.get(),
-            'must_contain': self.must_contain_var.get(),
-            'interval': int(self.interval_var.get() or self.DEFAULT_INTERVAL),
-            'email_configs': self.email_configs,
-            'sms_config': self.sms_config,
-            'wechat_config': self.wechat_config,
-            'voice_config': self.voice_config,
-            'auto_start': self.auto_start_enabled,
-            'minimize_to_tray': self.minimize_to_tray,
-            'enabled_sites': self.enabled_sites,
-            'custom_sites': self.custom_sites,
-            'email_enabled': self.email_enabled.get() if hasattr(self, 'email_enabled') else True,
-            'sms_enabled': self.sms_enabled.get() if hasattr(self, 'sms_enabled') else True,
-            'wechat_enabled': self.wechat_enabled.get() if hasattr(self, 'wechat_enabled') else True,
-            'voice_enabled': self.voice_enabled.get() if hasattr(self, 'voice_enabled') else False,
-            'contacts': self.contacts,
-            'use_selenium': self.use_selenium_var.get() if hasattr(self, 'use_selenium_var') else False,
-            'theme': self.theme_config,
-            'ai': {
-                'enable': self.ai_enable_var.get() if hasattr(self, 'ai_enable_var') else False,
-                'base_url': self.ai_url_var.get() if hasattr(self, 'ai_url_var') else 'https://api.deepseek.com',
-                'api_key': self.ai_key_var.get() if hasattr(self, 'ai_key_var') else '',
-                'model': self.ai_model_var.get().strip() if hasattr(self, 'ai_model_var') else '',
-            },
-        }
+    def _save_config(self, ai_update=False):
         try:
-            with open(self.CONFIG_FILE, 'w', encoding='utf-8') as f:
-                json.dump(config, f, ensure_ascii=False, indent=2)
+            lifecycle = self.application.lifecycle_status()
+            # 从完整有效配置开始，只覆盖用户实际可见的控件；未展示的旧字段和秘密不视为删除。
+            config = self.application.load_config()
+            config.update({
+                'keywords': self.keywords_var.get(),
+                'exclude': self.exclude_var.get(),
+                'must_contain': self.must_contain_var.get(),
+                'interval': int(self.interval_var.get() or self.DEFAULT_INTERVAL),
+                'email_configs': self.email_configs,
+                'sms_config': self.sms_config,
+                'wechat_config': self.wechat_config,
+                'voice_config': self.voice_config,
+                'close_action': lifecycle['close_action'],
+                'remember_close_action': lifecycle['close_action_remembered'],
+                'enabled_sites': self.enabled_sites,
+                'custom_sites': self.custom_sites,
+                'email_enabled': self.email_enabled.get() if hasattr(self, 'email_enabled') else False,
+                'sms_enabled': self.sms_enabled.get() if hasattr(self, 'sms_enabled') else False,
+                'wechat_enabled': self.wechat_enabled.get() if hasattr(self, 'wechat_enabled') else False,
+                'voice_enabled': self.voice_enabled.get() if hasattr(self, 'voice_enabled') else False,
+                'contacts': self.contacts,
+                'use_selenium': self.use_selenium_var.get() if hasattr(self, 'use_selenium_var') else False,
+                'theme': self.theme_config,
+                'ai': {
+                    'enable': self.ai_enable_var.get() if hasattr(self, 'ai_enable_var') else False,
+                    'base_url': self.ai_url_var.get() if hasattr(self, 'ai_url_var') else '',
+                    'api_key': self.ai_key_var.get() if hasattr(self, 'ai_key_var') else '',
+                    'model': self.ai_model_var.get().strip() if hasattr(self, 'ai_model_var') else '',
+                    'prompt': self.ai_prompt_text.get('1.0', 'end-1c') if hasattr(self, 'ai_prompt_text') else '',
+                },
+            })
+            ai_consent = False
+            if ai_update:
+                disclosure = self.application.ai_disclosure(config)
+                if disclosure['confirmation_required']:
+                    dialog = AITransparencyDialog(self.root, disclosure)
+                    if not dialog.show():
+                        self.ai_status_var.set('已取消启用；AI 配置未保存，未创建 AI 请求。')
+                        return False
+                    ai_consent = True
+            self.application.save_config(
+                config, ai_consent=ai_consent, preserve_ai=not ai_update)
         except Exception as e:
-            self.log(f"保存配置失败: {e}")
+            safe_error = self.application.redact_sensitive(str(e))
+            self.log(f"保存配置失败: {safe_error}")
+            messagebox.showerror("配置未保存", safe_error, parent=self.root)
+            return False
+        self._refresh_notification_channel_status()
+        return True
+
+    def _save_ai_config(self):
+        if self._save_config(ai_update=True):
+            self.ai_status_var.set("AI 配置已保存；API Key 由当前用户凭据存储保护。")
+            self.log("AI 配置已通过桌面 Module 安全保存")
 
     def _invalidate_ai_models(self, *args):
         self.ai_model_combo.config(values=[])
@@ -3004,10 +3977,19 @@ class MonitorGUI:
     def _run_ai_api_action(self, action):
         if self._ai_api_busy:
             return
-        url, key, model = self.ai_url_var.get().strip(), self.ai_key_var.get().strip(), self.ai_model_var.get().strip()
+        ai_config = {
+            'enable': self.ai_enable_var.get(),
+            'base_url': self.ai_url_var.get().strip(),
+            'api_key': self.ai_key_var.get().strip(),
+            'model': self.ai_model_var.get().strip(),
+            'prompt': self.ai_prompt_text.get('1.0', 'end-1c'),
+        }
+        module_config = {'ai': ai_config}
+        url, key, model = (
+            ai_config['base_url'], ai_config['api_key'], ai_config['model'])
         try:
-            from .ai_api import endpoints, ApiError, list_models, test_model
-            endpoints(url)
+            from .ai_api import ApiError, chat_endpoint
+            chat_endpoint(url)
             if not key:
                 raise ApiError('请先填写 API Key。')
             if action == 'test' and not model:
@@ -3015,16 +3997,30 @@ class MonitorGUI:
         except ValueError as exc:
             self.ai_status_var.set(str(exc))
             return
+        if action == 'test':
+            disclosure = self.application.ai_model_test_disclosure(module_config)
+            title, confirm_text = '模型简短请求与费用确认', '确认并发送简短测试'
+        else:
+            disclosure = self.application.ai_model_list_disclosure(module_config)
+            title, confirm_text = '模型列表请求与 Key 外发确认', '确认并获取模型列表'
+        dialog = AITransparencyDialog(
+            self.root, disclosure, title=title, confirm_text=confirm_text)
+        if not dialog.show():
+            self.ai_status_var.set('已取消模型接口操作；未创建请求，也未启用正式 AI 筛选。')
+            return
         self._ai_api_busy = True
         self.ai_models_btn.config(state=tk.DISABLED)
         self.ai_test_btn.config(state=tk.DISABLED)
-        self.ai_status_var.set('正在获取接口返回的模型列表...' if action == 'models' else '正在实际调用所选模型...')
+        self.ai_status_var.set(
+            '正在获取接口返回的模型列表...' if action == 'models'
+            else '正在调用所选模型进行一次已确认的简短测试...')
 
         def finish(result, error):
             self._ai_api_busy = False
             self.ai_models_btn.config(state=tk.NORMAL)
             self.ai_test_btn.config(state=tk.NORMAL)
-            if (url, key) != (self.ai_url_var.get().strip(), self.ai_key_var.get().strip()) or (action == 'test' and model != self.ai_model_var.get().strip()):
+            if ((url, key) != (self.ai_url_var.get().strip(), self.ai_key_var.get().strip())
+                    or (action == 'test' and model != self.ai_model_var.get().strip())):
                 self.ai_status_var.set('配置已修改，已忽略旧检测结果，请重新检测。')
                 return
             if error:
@@ -3034,17 +4030,20 @@ class MonitorGUI:
                 self.ai_model_var.set(model if model in result else result[0])
                 self.ai_status_var.set(f'已获取 {len(result)} 个模型，请选择后测试可用性。')
             else:
-                self.ai_status_var.set('测试通过：所选模型已返回有效文本，URL 和 Key 可用。')
+                self.ai_status_var.set(result['message'])
 
         def worker():
             try:
-                result = list_models(url, key) if action == 'models' else test_model(url, key, model)
+                result = (
+                    self.application.list_ai_models(module_config, consent=True) if action == 'models'
+                    else self.application.test_ai_model(module_config, consent=True)
+                )
                 error = None
             except ApiError as exc:
                 result, error = None, str(exc)
             except Exception:
                 result, error = None, '检测失败，服务响应异常；请核对地址和接口兼容性。'
-            self.root.after(0, lambda:finish(result, error))
+            self._post_to_ui(finish, result, error)
         threading.Thread(target=worker, daemon=True).start()
 
     def _validate_input(self) -> bool:
@@ -3088,454 +4087,335 @@ class MonitorGUI:
         return True
     
     def _capture_run_config(self):
-        """Read Tk variables on the UI thread before starting a worker."""
-        self.run_config = copy.deepcopy({
-            'keywords': self.keywords_var.get(),
+        """以完整有效配置为基线，冻结普通 UI 设置和 Module 中实际保存的 AI 配置。"""
+        config = self.application.load_config()
+        persisted_ai = copy.deepcopy(config.get('ai', {'enable': False}))
+        config.update({
+            'keywords': self.keywords_var.get() or self.DEFAULT_KEYWORDS,
             'exclude': self.exclude_var.get(),
             'must_contain': self.must_contain_var.get(),
             'interval': int(self.interval_var.get()),
             'enabled_sites': self.enabled_sites,
             'custom_sites': self.custom_sites,
             'use_selenium': self.use_selenium_var.get(),
-            'ai_config': {
-                'enable': self.ai_enable_var.get(),
-                'base_url': self.ai_url_var.get().strip(),
-                'api_key': self.ai_key_var.get().strip(),
-                'model': self.ai_model_var.get().strip(),
-            },
+            'ai': persisted_ai,
             'contacts': self.contacts,
             'email_enabled': self.email_enabled.get(),
             'sms_enabled': self.sms_enabled.get(),
             'wechat_enabled': self.wechat_enabled.get(),
             'voice_enabled': self.voice_enabled.get(),
             'sms_config': self.sms_config,
+            'wechat_config': self.wechat_config,
             'voice_config': self.voice_config,
         })
+        self.run_config = self.application.snapshot(config)
         self.log("本次使用启动时的配置；修改规则、来源或通知设置后，请停止并重新启动。")
 
     def _finish_monitor(self):
-        self.is_running = False
         self.once_btn.config(state=tk.NORMAL)
         self.start_btn.config(state=tk.NORMAL)
         self.stop_btn.config(state=tk.DISABLED)
-        if self.stop_event.is_set():
+        if self._stop_requested:
             self.status_var.set("已停止")
 
+    def _post_to_ui(self, callback, *args):
+        """工作线程只写队列；Tk createcommand/after 只能由主线程执行。"""
+        if not self._closing:
+            self.ui_queue.put((callback, args))
+
+    def _prepare_ai_for_run_start(self):
+        """Persist the checkbox's AI switch at run start without bypassing #9 consent.
+
+        Ordinary non-run saves keep preserve_ai=True so unrelated saves never toggle AI.
+        """
+        if not hasattr(self, 'ai_enable_var'):
+            return True
+        try:
+            config = self.application.load_config()
+            persisted_ai = config.get('ai')
+            if not self.ai_enable_var.get():
+                if not persisted_ai or persisted_ai.get('enable', False) is not True:
+                    return True
+                merged_ai = copy.deepcopy(persisted_ai)
+                merged_ai['enable'] = False
+                config['ai'] = merged_ai
+                self.application.save_config(
+                    config, ai_consent=False, preserve_ai=False)
+                return True
+            if persisted_ai and persisted_ai.get('enable') is True:
+                return True
+        except Exception as error:
+            safe_error = self.application.redact_sensitive(str(error))
+            self.log(f"保存 AI 启用状态失败: {safe_error}")
+            messagebox.showerror("AI 配置未保存", safe_error, parent=self.root)
+            return False
+        if self._save_config(ai_update=True):
+            return True
+        self.ai_enable_var.set(False)
+        return False
+
     def _start_monitor(self):
-        if self.monitor_thread and self.monitor_thread.is_alive():
+        if self.application.lifecycle_status()["busy"]:
             return
         if not self._validate_input():
             return
-        self._save_config()
+        if not self._prepare_ai_for_run_start():
+            return
+        if not self._save_config():
+            return
         self._capture_run_config()
-        self.is_running = True
-        self.stop_event = threading.Event()
+        configuration_error = self.application.validate_run(self.run_config)
+        if configuration_error:
+            self._refresh_source_status()
+            self._show_run_configuration_error(configuration_error['source_error'])
+            self.queue_log(f"检索未执行：{configuration_error['source_error']}")
+            return
+        self._stop_requested = False
         self.start_btn.config(state=tk.DISABLED)
         self.stop_btn.config(state=tk.NORMAL)
         self.once_btn.config(state=tk.DISABLED)
         self.log("开始监控...")
         self.status_var.set("监控中...")
-        self.monitor_thread = threading.Thread(target=self._monitor_loop, daemon=True)
-        self.monitor_thread.start()
-    
+        try:
+            self.application.start_monitoring(
+                self.run_config,
+                progress_callback=self._report_progress,
+                log_callback=self.queue_log,
+                result_callback=self._handle_run_result,
+                finished_callback=self._monitor_finished,
+            )
+        except Exception as error:
+            self._finish_monitor()
+            messagebox.showerror("监控未启动", str(error), parent=self.root)
+
+    def _monitor_finished(self):
+        self._post_to_ui(self._finish_monitor)
+
     def _stop_monitor(self):
-        self.is_running = False
-        self.stop_event.set()
+        self._stop_requested = True
+        self.application.stop()
         self.start_btn.config(state=tk.DISABLED)
         self.stop_btn.config(state=tk.DISABLED)
         self.once_btn.config(state=tk.DISABLED)
         self.log("⏹️ 用户已手动停止检索/监控")
         self.status_var.set("正在停止，等待当前请求结束...")
-    
+
     def _crawl_once(self):
-        if self.monitor_thread and self.monitor_thread.is_alive():
+        if self.application.lifecycle_status()["busy"]:
             return
         if not self._validate_input():
             return
-        self._save_config()
+        if not self._prepare_ai_for_run_start():
+            return
+        if not self._save_config():
+            return
         self._capture_run_config()
-        # 清除停止标志，确保可以正常执行
-        self.stop_event = threading.Event()
-        # 禁用按钮防止重复点击
+        configuration_error = self.application.validate_run(self.run_config)
+        if configuration_error:
+            self._refresh_source_status()
+            self._show_run_configuration_error(configuration_error['source_error'])
+            self.queue_log(f"检索未执行：{configuration_error['source_error']}")
+            return
+        self._stop_requested = False
         self.once_btn.config(state=tk.DISABLED)
         self.start_btn.config(state=tk.DISABLED)
         self.stop_btn.config(state=tk.NORMAL)
         self.log("开始立即检索...")
-        self.monitor_thread = threading.Thread(target=self._do_crawl_with_cleanup, daemon=True)
-        self.monitor_thread.start()
-    
-    def _do_crawl_with_cleanup(self):
-        """执行爬取并在结束后恢复按钮状态"""
+        self.status_var.set("🔄 正在准备采集...")
         try:
-            self._do_crawl()
-        finally:
-            # 恢复按钮状态
-            self.root.after(0, self._finish_monitor)
-    
-    def _monitor_loop(self):
-        try:
-            while self.is_running and not self.stop_event.is_set():
-                self._do_crawl()
-                if self.is_running and not self.stop_event.is_set():
-                    interval = self.run_config['interval'] * 60
-                    next_time = datetime.now() + timedelta(seconds=interval)
-                    self._countdown_to_next(interval, next_time)
-        finally:
-            self.root.after(0, self._finish_monitor)
-    
-    def _countdown_to_next(self, total_seconds, next_time):
-        """倒计时到下次检索"""
-        remaining = total_seconds
-        while remaining > 0 and self.is_running and not self.stop_event.is_set():
-            minutes, seconds = divmod(remaining, 60)
-            next_str = next_time.strftime('%H:%M:%S')
-            self.root.after(0, lambda m=minutes, s=seconds, n=next_str: 
-                self.status_var.set(f"⏳ 下次检索: {n} (剩余 {m}分{s}秒)")
+            self.application.start_single_run(
+                self.run_config,
+                progress_callback=self._report_progress,
+                log_callback=self.queue_log,
+                result_callback=self._handle_run_result,
+                finished_callback=self._monitor_finished,
             )
-            self.stop_event.wait(1)
-            remaining -= 1
-    
+        except Exception as error:
+            self._finish_monitor()
+            messagebox.showerror("检索未启动", str(error), parent=self.root)
 
 
     def _clear_history(self):
         """清除历史数据"""
-        if self.monitor_thread and self.monitor_thread.is_alive():
+        if self.application.lifecycle_status()["busy"]:
             messagebox.showinfo("提示", "请先停止检索，等待当前任务结束后再清空历史。")
             return
         if messagebox.askyesno("确认", "确定要清除所有历史数据吗？\n清除后，下次检索将重新抓取所有信息并发送通知。"):
             try:
-                # 直接使用 Storage 类清除数据，避免初始化不必要的组件
-                from apps.desktop.bidmonitor_desktop.storage.storage import Storage
-                storage = Storage()
-                try:
-                    storage.clear_all()
-                finally:
-                    storage.close()
+                self.application.clear_history()
                 self.log("历史数据已清除")
                 messagebox.showinfo("成功", "历史数据已清除！\n请点击'立即检索'重新抓取。")
             except Exception as e:
                 self.log(f"清除失败: {e}")
                 messagebox.showerror("错误", f"清除失败: {e}")
 
-    def _do_crawl(self):
-        core = None
-        try:
-            # 检查是否已停止
-            if self.stop_event.is_set():
-                self.queue_log("检索已取消")
-                return
-            
-            config = copy.deepcopy(self.run_config)
-            keywords = [kw.strip() for kw in config['keywords'].replace('，', ',').split(',') if kw.strip()]
-            exclude = [kw.strip() for kw in config['exclude'].replace('，', ',').split(',') if kw.strip()]
-            must_contain = [kw.strip() for kw in config['must_contain'].replace('，', ',').split(',') if kw.strip()]
-            
-            if not keywords:
-                keywords = [kw.strip() for kw in self.DEFAULT_KEYWORDS.split(',') if kw.strip()]
-            
-            # 显示正在初始化
-            self.root.after(0, lambda: self.status_var.set("🔄 正在初始化爬虫..."))
-            
-            # 获取 Selenium 设置（在创建 MonitorCore 之前）
-            use_selenium = config['use_selenium']
-            self.queue_log(f"[配置] Selenium模式: {'✅ 启用' if use_selenium else '❌ 禁用'}")
-            
-            # 获取 AI 配置
-            ai_config = None
-            if config['ai_config']['enable']:
-                ai_config = config['ai_config']
-                self.queue_log(f"[配置] AI智能过滤: ✅ 启用")
-            
-            core = MonitorCore(
-                keywords=keywords,
-                exclude_keywords=exclude,
-                must_contain_keywords=must_contain,
-                notify_method=None,
-                email="",
-                phone="",
-                log_callback=lambda msg: self.queue_log(msg),
-                ai_config=ai_config
-            )
-            
-            # 重要：在 _init_crawlers 之前设置好配置
-            if 'crawler' not in core.config:
-                core.config['crawler'] = {}
-            core.config['crawler']['enabled_sites'] = config['enabled_sites']
-            core.config['crawler']['use_selenium'] = use_selenium  # 使用已获取的值
-            core.config['custom_sites'] = config['custom_sites']
-            
-            # 重新初始化爬虫（使用新配置）
-            self.queue_log(f"[初始化] 正在加载爬虫，Selenium模式={'启用' if use_selenium else '禁用'}...")
-            core.crawlers = core._init_crawlers()
-            
-            # 统计爬虫类型
-            selenium_count = sum(1 for c in core.crawlers if use_selenium and (c.__class__.__name__ == 'SeleniumCrawler' or c.config.get('use_selenium')))
-            normal_count = len(core.crawlers) - selenium_count
-            self.queue_log(f"[爬虫] 已加载: {selenium_count} 个Selenium爬虫, {normal_count} 个普通爬虫")
-            
-            # 如果启用了 Selenium 但没有加载 Selenium 爬虫，警告用户
-            if use_selenium and core.crawlers and selenium_count == 0:
-                self.queue_log("[警告] Selenium已启用但未加载任何Selenium爬虫，请检查Selenium是否正确安装")
-            
-            # 显示检索进度
-            total_sites = len(core.crawlers)
-            self.root.after(0, lambda t=total_sites: self.status_var.set(f"🔍 正在检索 (0/{t})..."))
-            
-            # 设置进度回调
-            def progress_callback(current, total, site_name):
-                self.root.after(0, lambda c=current, t=total, n=site_name: 
-                    self.status_var.set(f"🔍 正在检索 ({c}/{t}) - {n}")
-                )
-            
-            result = core.run_once(progress_callback=progress_callback, stop_event=self.stop_event)
-            new_count = result.get('new_count', 0)
-            if result.get('source_error'):
-                self.queue_log(f"检索未执行：{result['source_error']}")
-                self.root.after(0, lambda: self.status_var.set('来源配置错误：未抓取网站，请检查网站源管理'))
-                return
-            
-            # 记录是否被停止
-            was_stopped = self.stop_event.is_set()
-            
-            # 检查是否有新发现的数据
-            new_count = result.get('new_count', 0)
-            
-            if was_stopped:
-                self.queue_log(f"检索已停止，已保存 {new_count} 条新信息，待下次运行通知")
-                return
-            
-            try:
-                from .notifier.service import NotificationService
-            except ImportError:
-                from apps.desktop.bidmonitor_desktop.notifier.service import NotificationService
-            NotificationService(core.storage, self.queue_log).send_pending(config, self.stop_event)
-            
-            self.queue_log(f"检索完成，发现 {new_count} 条新信息")
-            self.root.after(0, lambda: self.status_var.set(
+    def _report_progress(self, current, total, site_name):
+        self._post_to_ui(
+            lambda c=current, t=total, n=site_name: self.status_var.set(
+                f"🔍 正在检索 ({c}/{t}) - {n}"))
+
+    def _handle_run_result(self, result):
+        """单次与持续监控共用同一 Module 结果的界面呈现。"""
+        if self._closing:
+            return
+        new_count = result.get('new_count', 0)
+        self._post_to_ui(self._refresh_source_status)
+        if result.get('source_error'):
+            self.queue_log(f"检索未执行：{result['source_error']}")
+            if result.get('error_code') in ('NO_VALID_SOURCES', 'BROWSER_UNAVAILABLE'):
+                self._post_to_ui(self._show_run_configuration_error, result['source_error'])
+            elif result.get('error_code') == 'RUN_RUNTIME_ERROR':
+                self._post_to_ui(lambda: self.status_var.set(
+                    "❌ 检索失败，请查看实时日志；修正后可直接重新检索"))
+            elif result.get('error_code') == 'MONITOR_RUNTIME_ERROR':
+                self._post_to_ui(lambda: self.status_var.set(
+                    "❌ 监控异常结束；请查看实时日志，修正后可直接重试"))
+            else:
+                self._post_to_ui(lambda: self.status_var.set(
+                    "来源加载失败：请查看网站源状态；修正后可直接重试"))
+            return
+        if result.get('stopped'):
+            self.queue_log(f"检索已停止，已保存 {new_count} 条新信息，待下次运行通知")
+            return
+        self.queue_log(f"检索完成，发现 {new_count} 条新信息")
+        if result.get('failed_sites'):
+            self._post_to_ui(lambda: self.status_var.set(
+                f"⚠️ 来源失败或部分采集 | 发现 {new_count} 条新信息；请查看网站源状态"
+            ))
+        else:
+            self._post_to_ui(lambda: self.status_var.set(
                 f"最后检索: {datetime.now().strftime('%H:%M')} | 发现 {new_count} 条新信息"
             ))
-            
-        except Exception as e:
-            self.queue_log(f"检索出错: {e}")
-        finally:
-            if core:
-                core.storage.close()
-    
-    def _send_to_all_emails(self, bids):
-        if not bids:
+        if self.application.lifecycle_status()["state"] == "monitoring":
+            interval = self.run_config.interval * 60
+            self._post_to_ui(
+                self._countdown_to_next, interval,
+                datetime.now() + timedelta(seconds=interval),
+            )
+
+    def _countdown_to_next(self, remaining, next_time):
+        """仅呈现 Module 的等待状态；是否运行始终由 Interface 判定。"""
+        if (self._closing or self._stop_requested or
+                self.application.lifecycle_status()["state"] != "monitoring"):
             return
-        
-        from apps.desktop.bidmonitor_desktop.notifier.email import EmailNotifier
-        
-        for cfg in self.email_configs:
-            try:
-                notifier = EmailNotifier(cfg)
-                result = notifier.send(list(bids))
-                if result:
-                    self.queue_log(f"✅ 邮件已发送到 {cfg['receiver']}")
-                else:
-                    self.queue_log(f"❌ 发送失败 {cfg['receiver']}")
-            except Exception as e:
-                self.queue_log(f"❌ 发送失败 {cfg['receiver']}: {e}")
-    
-    def _send_sms_to_phone(self, bids):
-        """发送短信通知 (发送到配置中的所有手机号)"""
-        phone_list = self.sms_config.get('phone_list', [])
-        if not bids or not phone_list:
-            return
-        try:
-            from apps.desktop.bidmonitor_desktop.notifier.sms import SMSNotifier
-            notifier = SMSNotifier(self.sms_config)
-            sources = list(set([b.source for b in bids]))
-            source_str = "、".join(sources[:2])
-            if len(sources) > 2:
-                source_str += "等"
-            summary = {'count': len(bids), 'source': source_str}
-            
-            for phone in phone_list[:5]:
-                if notifier.send(phone, bids, summary):
-                    self.queue_log(f"✅ 短信已发送: {phone}")
-                else:
-                    self.queue_log(f"❌ 短信发送失败: {phone}")
-        except Exception as e:
-            self.queue_log(f"❌ 短信发送异常: {e}")
-    
-    def _send_wechat_notification(self, bids):
-        """发送微信通知"""
-        if not bids or not self.wechat_config:
-            return
-        try:
-            notifier = WeChatNotifier(self.wechat_config)
-            if notifier.send(bids):
-                self.queue_log("✅ 微信通知已发送")
-            else:
-                self.queue_log("❌ 微信通知发送失败")
-        except Exception as e:
-            self.queue_log(f"❌ 微信通知异常: {e}")
-    
-    def _send_voice_call(self, bids):
-        """发送语音电话通知 (呼叫配置中的所有手机号)"""
-        phone_list = self.voice_config.get('phone_list', [])
-        if not bids or not phone_list or not self.voice_config.get('tts_code'):
-            return
-        try:
-            # 等待3秒，让网络栈在爬虫完成后恢复
-            import time
-            time.sleep(3)
-            
-            notifier = VoiceNotifier(self.voice_config)
-            sources = list(set([b.source for b in bids]))
-            # 简化来源描述：只显示第一个网站名称 + "等X个网站"
-            if len(sources) == 1:
-                source_str = sources[0][:6]  # 单个来源取前6字符
-            elif len(sources) > 1:
-                source_str = f"{sources[0][:4]}等{len(sources)}个网站"
-            else:
-                source_str = "招标网站"
-            
-            for phone in phone_list[:5]:  # 最多5个
-                if notifier.call(phone, count=len(bids), source=source_str):
-                    self.queue_log(f"✅ 语音呼叫已发起: {phone}")
-                else:
-                    self.queue_log(f"❌ 语音呼叫失败: {phone}")
-        except Exception as e:
-            self.queue_log(f"❌ 语音呼叫异常: {e}")
-    
-    def _send_email_to_contact(self, contact, bids):
-        """发送邮件给指定联系人 - 使用联系人自己的邮箱配置"""
-        email_cfg = contact.get('email')
-        if not email_cfg or not bids:
-            return
-        
-        # 获取联系人邮箱地址
-        email_addr = email_cfg.get('address')
-        if not email_addr:
-            return
-        
-        # 检查是否有发送配置（密码/授权码）
-        password = email_cfg.get('password')
-        if not password:
-            self.queue_log(f"❌ 邮件发送失败: {contact['name']} 未配置授权码")
-            return
-        
-        from apps.desktop.bidmonitor_desktop.notifier.email import EmailNotifier
-        
-        try:
-            # 使用联系人自己的邮箱配置，发给自己
-            cfg = {
-                'smtp_server': email_cfg.get('smtp_server', 'smtp.qq.com'),
-                'smtp_port': email_cfg.get('smtp_port', 465),
-                'sender': email_addr,  # 发件人=联系人邮箱
-                'password': password,
-                'receiver': email_addr,  # 收件人=联系人邮箱（发给自己）
-                'use_ssl': email_cfg.get('use_ssl', True)
-            }
-            notifier = EmailNotifier(cfg)
-            if notifier.send(list(bids)):
-                self.queue_log(f"✅ 邮件已发送: {contact['name']} ({email_addr})")
-            else:
-                self.queue_log(f"❌ 邮件发送失败: {contact['name']}")
-        except Exception as e:
-            self.queue_log(f"❌ 邮件发送异常 {contact['name']}: {e}")
-    
-    def _send_sms_to_contact(self, contact, bids):
-        """发送短信给指定联系人"""
-        phone = contact.get('phone')
-        if not phone or not bids:
-            return
-        
-        try:
-            from apps.desktop.bidmonitor_desktop.notifier.sms import SMSNotifier
-            notifier = SMSNotifier(self.sms_config)
-            sources = list(set([b.source for b in bids]))
-            source_str = "、".join(sources[:2])
-            if len(sources) > 2:
-                source_str += "等"
-            summary = {'count': len(bids), 'source': source_str}
-            
-            if notifier.send(phone, bids, summary):
-                self.queue_log(f"✅ 短信已发送: {contact['name']} ({phone})")
-            else:
-                self.queue_log(f"❌ 短信发送失败: {contact['name']}")
-        except Exception as e:
-            self.queue_log(f"❌ 短信发送异常 {contact['name']}: {e}")
-    
-    def _send_wechat_to_contact(self, contact, bids):
-        """发送微信通知给指定联系人"""
-        token = contact.get('wechat_token')
-        if not token or not bids:
-            return
-        
-        try:
-            config = {'provider': 'pushplus', 'token': token}
-            notifier = WeChatNotifier(config)
-            if notifier.send(bids):
-                self.queue_log(f"✅ 微信已发送: {contact['name']}")
-            else:
-                self.queue_log(f"❌ 微信发送失败: {contact['name']}")
-        except Exception as e:
-            self.queue_log(f"❌ 微信发送异常 {contact['name']}: {e}")
-    
-    def _send_voice_to_contact(self, contact, bids):
-        """发送语音呼叫给指定联系人"""
-        phone = contact.get('phone')
-        if not phone or not bids or not self.voice_config.get('tts_code'):
-            return
-        
-        try:
-            # 等待3秒，让网络栈在爬虫完成后恢复
-            import time
-            time.sleep(3)
-            
-            notifier = VoiceNotifier(self.voice_config)
-            sources = list(set([b.source for b in bids]))
-            # 简化来源描述：只显示第一个网站名称 + "等X个网站"
-            if len(sources) == 1:
-                source_str = sources[0][:6]  # 单个来源取前6字符
-            elif len(sources) > 1:
-                source_str = f"{sources[0][:4]}等{len(sources)}个网站"
-            else:
-                source_str = "招标网站"
-            
-            if notifier.call(phone, count=len(bids), source=source_str):
-                self.queue_log(f"✅ 语音呼叫: {contact['name']} ({phone})")
-            else:
-                self.queue_log(f"❌ 语音呼叫失败: {contact['name']}")
-        except Exception as e:
-            self.queue_log(f"❌ 语音呼叫异常 {contact['name']}: {e}")
-    
+        minutes, seconds = divmod(max(0, remaining), 60)
+        next_str = next_time.strftime("%H:%M:%S")
+        self.status_var.set(f"⏳ 下次检索: {next_str} (剩余 {minutes}分{seconds}秒)")
+        self._countdown_after = self.root.after(
+            1000, lambda: self._countdown_to_next(remaining - 1, next_time))
+
     def _on_close(self):
-        """窗口关闭事件处理"""
-        if self.minimize_to_tray and self.tray and TRAY_AVAILABLE:
-            # 最小化到托盘
-            self.root.withdraw()
-            if not hasattr(self, '_tray_started'):
-                self.tray.start()
-                self._tray_started = True
-            self.log("程序已最小化到系统托盘")
-        else:
-            self._quit_app()
-    
+        """把关闭决策交给 Module；仅在后端真实启动后隐藏窗口。"""
+        if self._closing:
+            return
+        result = self.application.request_close(tray_adapter=self.tray)
+        if result["action"] == "ask":
+            choice = CloseDialog(self.root).show()
+            if choice is None:
+                return
+            result = self.application.request_close(
+                choice["action"], remember=choice["remember"], tray_adapter=self.tray)
+        self._apply_close_result(result)
+
+    def _apply_close_result(self, result):
+        if result.get("warning"):
+            self.log(f"⚠️ {result['warning']}")
+        if result["action"] == "exit":
+            self._quit_app(close_result=result)
+            return
+        if result["action"] == "background":
+            try:
+                self.root.withdraw()
+            except Exception as error:
+                self.tray.stop()
+                result = {
+                    "action": "error", "error_code": "WINDOW_HIDE_FAILED",
+                    "message": f"窗口无法隐藏，已停止托盘并保持监控窗口：{error}",
+                }
+            else:
+                self._background = True
+                self.status_var.set("后台运行；可通过系统托盘显示窗口或退出")
+                self.tray.update_title("招标监控 · 后台运行")
+                self._tray_watch_after = self.root.after(500, self._watch_tray)
+                self.log("程序已进入真实系统托盘后台；停止和退出仍可通过托盘操作")
+                self.lifecycle_message_var.set("")
+                if result.get("warning"):
+                    messagebox.showwarning("关闭选择未记住", result["warning"], parent=self.root)
+                return
+        if result.get("error_code"):
+            self._background = False
+            self.root.deiconify()
+            self.status_var.set("窗口保持打开；未转入后台")
+            self.lifecycle_message_var.set(result["message"])
+            self.log(f"❌ {result['message']}")
+            messagebox.showerror("无法转到系统托盘", result["message"], parent=self.root)
+
+    def _watch_tray(self):
+        """后台期持续核验后端；消失时恢复可见窗口，绝不保留假后台。"""
+        if (self._closing or not self._background or
+                getattr(self.tray, "stopping", False)):
+            return
+        if not getattr(self.tray, "running", False):
+            self._background = False
+            self.root.deiconify()
+            self.root.lift()
+            busy = self.application.lifecycle_status()["busy"]
+            message = "系统托盘后端已停止，窗口已恢复；不再显示为后台运行。"
+            self.status_var.set("监控中；托盘不可用，窗口已恢复" if busy else "已就绪；托盘已退出")
+            self.lifecycle_message_var.set(message)
+            self.log(f"❌ {message}")
+            messagebox.showerror("系统托盘已不可用", message, parent=self.root)
+            return
+        self._tray_watch_after = self.root.after(1000, self._watch_tray)
+
     def _show_window(self):
-        """显示窗口"""
+        """托盘“显示窗口”：保留监控状态，不将显示当成停止。"""
+        if self._closing:
+            return
+        self._background = False
+        callback = getattr(self, "_tray_watch_after", None)
+        if callback is not None:
+            try:
+                self.root.after_cancel(callback)
+            except (tk.TclError, RuntimeError):
+                pass
+        self.tray.stop()
         self.root.deiconify()
         self.root.lift()
         self.root.focus_force()
-    
-    def _quit_app(self):
-        """退出应用"""
+        busy = self.application.lifecycle_status()["busy"]
+        self.status_var.set("监控中..." if busy else "已就绪")
+        self._sync_autostart_from_system()
+        self._update_close_preference()
+
+    def _quit_app(self, close_result=None):
+        """真正退出：经 Module 停止任务，再停止托盘并销毁主循环。"""
+        if self._closing:
+            return
+        self._closing = True
+        if close_result is None:
+            close_result = self.application.request_close("exit", tray_adapter=self.tray)
+        self._stop_requested = True
         if self.tray:
             self.tray.stop()
-        self.is_running = False
-        self.stop_event.set()
+        for name in ("_clock_after", "_queue_after", "_tray_watch_after", "_countdown_after"):
+            callback = getattr(self, name, None)
+            if callback is not None:
+                try:
+                    self.root.after_cancel(callback)
+                except (tk.TclError, RuntimeError):
+                    pass
+        # 正常关闭、恢复后重启和彻底删除共用同一生命周期与日志释放路径。
+        self._close_data_file_logs()
         self.root.destroy()
-    
+
     def run(self):
         self.root.mainloop()
+        return 0
 
 
-def main():
-    app = MonitorGUI()
+def main(application=None):
+    app = MonitorGUI(application=application)
     app.run()
 
 

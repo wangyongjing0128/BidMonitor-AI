@@ -1,0 +1,393 @@
+{
+  "schema_version": 1,
+  "issue": 13,
+  "mode": "windows_lifecycle_acceptance",
+  "status": "passed",
+  "windows_acceptance": "scale_150_passed",
+  "requested_scale_percent": 150,
+  "platform": "Windows-2025Server-10.0.26100-SP0",
+  "python": "3.12.10 (tags/v3.12.10:0cc8128, Apr  8 2025, 12:21:36) [MSC v.1943 64 bit (AMD64)]",
+  "started_at": "2026-12-30T03:44:27.189742+00:00",
+  "actions": [
+    {
+      "name": "用户主动启用自启动并读回实际专用值",
+      "status": "passed",
+      "actual_enabled": true
+    },
+    {
+      "name": "用户主动禁用自启动并读回实际专用值",
+      "status": "passed",
+      "actual_enabled": false
+    },
+    {
+      "name": "空闲真实关闭协议直接退出，无关闭选择对话框",
+      "status": "passed",
+      "close_protocol": "WM_CLOSE"
+    },
+    {
+      "name": "运行中关闭进入已启动托盘且监控继续",
+      "status": "passed",
+      "remembered": true,
+      "real_backend": true
+    },
+    {
+      "name": "托盘显示窗口恢复且监控继续",
+      "status": "passed"
+    },
+    {
+      "name": "再次关闭复用托盘记忆且不显示询问",
+      "status": "passed"
+    },
+    {
+      "name": "托盘退出菜单经 Module 停止并退出主循环",
+      "status": "passed",
+      "state": "idle"
+    },
+    {
+      "name": "运行中停止并退出经 Module 中断且选择已记住",
+      "status": "passed",
+      "state": "idle"
+    },
+    {
+      "name": "后台期托盘消失自动恢复窗口并撤销假后台",
+      "status": "passed",
+      "adapter": "deterministic runtime loss only"
+    },
+    {
+      "name": "托盘不可用明确提示且无虚假后台",
+      "status": "passed",
+      "adapter": "deterministic failure only"
+    }
+  ],
+  "controls": [
+    {
+      "text": "开机自动启动",
+      "width": 150,
+      "height": 33,
+      "mapped": true,
+      "fully_visible_in_viewport": true
+    },
+    {
+      "text": "记住本次关闭选择",
+      "width": 190,
+      "height": 33,
+      "mapped": true,
+      "fully_visible_in_viewport": true,
+      "font_linespace": 27,
+      "minimum_height": 31,
+      "screenshot_text_pixels": 879,
+      "screenshot_text_vertical_span": 20,
+      "minimum_text_vertical_span": 9
+    },
+    {
+      "text": "后台到托盘",
+      "width": 480,
+      "height": 51,
+      "mapped": true,
+      "fully_visible_in_viewport": true,
+      "font_linespace": 27,
+      "minimum_height": 39,
+      "screenshot_text_pixels": 528,
+      "screenshot_text_vertical_span": 19,
+      "minimum_text_vertical_span": 9
+    },
+    {
+      "text": "停止并退出",
+      "width": 480,
+      "height": 51,
+      "mapped": true,
+      "fully_visible_in_viewport": true,
+      "font_linespace": 27,
+      "minimum_height": 39,
+      "screenshot_text_pixels": 502,
+      "screenshot_text_vertical_span": 19,
+      "minimum_text_vertical_span": 9
+    },
+    {
+      "text": "取消",
+      "width": 480,
+      "height": 51,
+      "mapped": true,
+      "fully_visible_in_viewport": true,
+      "font_linespace": 27,
+      "minimum_height": 39,
+      "screenshot_text_pixels": 270,
+      "screenshot_text_vertical_span": 18,
+      "minimum_text_vertical_span": 9
+    },
+    {
+      "text": "记住本次关闭选择",
+      "width": 190,
+      "height": 33,
+      "mapped": true,
+      "fully_visible_in_viewport": true,
+      "font_linespace": 27,
+      "minimum_height": 31,
+      "screenshot_text_pixels": 879,
+      "screenshot_text_vertical_span": 20,
+      "minimum_text_vertical_span": 9
+    },
+    {
+      "text": "后台到托盘",
+      "width": 480,
+      "height": 51,
+      "mapped": true,
+      "fully_visible_in_viewport": true,
+      "font_linespace": 27,
+      "minimum_height": 39,
+      "screenshot_text_pixels": 528,
+      "screenshot_text_vertical_span": 19,
+      "minimum_text_vertical_span": 9
+    },
+    {
+      "text": "停止并退出",
+      "width": 480,
+      "height": 51,
+      "mapped": true,
+      "fully_visible_in_viewport": true,
+      "font_linespace": 27,
+      "minimum_height": 39,
+      "screenshot_text_pixels": 502,
+      "screenshot_text_vertical_span": 19,
+      "minimum_text_vertical_span": 9
+    },
+    {
+      "text": "取消",
+      "width": 480,
+      "height": 51,
+      "mapped": true,
+      "fully_visible_in_viewport": true,
+      "font_linespace": 27,
+      "minimum_height": 39,
+      "screenshot_text_pixels": 270,
+      "screenshot_text_vertical_span": 18,
+      "minimum_text_vertical_span": 9
+    },
+    {
+      "text": "记住本次关闭选择",
+      "width": 190,
+      "height": 33,
+      "mapped": true,
+      "fully_visible_in_viewport": true,
+      "font_linespace": 27,
+      "minimum_height": 31
+    },
+    {
+      "text": "后台到托盘",
+      "width": 480,
+      "height": 51,
+      "mapped": true,
+      "fully_visible_in_viewport": true,
+      "font_linespace": 27,
+      "minimum_height": 39
+    },
+    {
+      "text": "停止并退出",
+      "width": 480,
+      "height": 51,
+      "mapped": true,
+      "fully_visible_in_viewport": true,
+      "font_linespace": 27,
+      "minimum_height": 39
+    },
+    {
+      "text": "取消",
+      "width": 480,
+      "height": 51,
+      "mapped": true,
+      "fully_visible_in_viewport": true,
+      "font_linespace": 27,
+      "minimum_height": 39
+    },
+    {
+      "text": "系统托盘后端已停止，窗口已恢复；不再显示为后台运行。",
+      "width": 524,
+      "height": 31,
+      "mapped": true,
+      "fully_visible_in_viewport": true
+    },
+    {
+      "text": "记住本次关闭选择",
+      "width": 190,
+      "height": 33,
+      "mapped": true,
+      "fully_visible_in_viewport": true,
+      "font_linespace": 27,
+      "minimum_height": 31
+    },
+    {
+      "text": "后台到托盘",
+      "width": 480,
+      "height": 51,
+      "mapped": true,
+      "fully_visible_in_viewport": true,
+      "font_linespace": 27,
+      "minimum_height": 39
+    },
+    {
+      "text": "停止并退出",
+      "width": 480,
+      "height": 51,
+      "mapped": true,
+      "fully_visible_in_viewport": true,
+      "font_linespace": 27,
+      "minimum_height": 39
+    },
+    {
+      "text": "取消",
+      "width": 480,
+      "height": 51,
+      "mapped": true,
+      "fully_visible_in_viewport": true,
+      "font_linespace": 27,
+      "minimum_height": 39
+    },
+    {
+      "text": "记住本次关闭选择",
+      "width": 190,
+      "height": 33,
+      "mapped": true,
+      "fully_visible_in_viewport": true,
+      "font_linespace": 27,
+      "minimum_height": 31
+    },
+    {
+      "text": "后台到托盘",
+      "width": 480,
+      "height": 51,
+      "mapped": true,
+      "fully_visible_in_viewport": true,
+      "font_linespace": 27,
+      "minimum_height": 39
+    },
+    {
+      "text": "停止并退出",
+      "width": 480,
+      "height": 51,
+      "mapped": true,
+      "fully_visible_in_viewport": true,
+      "font_linespace": 27,
+      "minimum_height": 39
+    },
+    {
+      "text": "取消",
+      "width": 480,
+      "height": 51,
+      "mapped": true,
+      "fully_visible_in_viewport": true,
+      "font_linespace": 27,
+      "minimum_height": 39
+    },
+    {
+      "text": "系统托盘启动失败：确定性托盘不可用；窗口仍保持打开，监控未转入后台。",
+      "width": 604,
+      "height": 58,
+      "mapped": true,
+      "fully_visible_in_viewport": true
+    },
+    {
+      "text": "记住本次关闭选择",
+      "width": 190,
+      "height": 33,
+      "mapped": true,
+      "fully_visible_in_viewport": true,
+      "font_linespace": 27,
+      "minimum_height": 31
+    },
+    {
+      "text": "后台到托盘",
+      "width": 480,
+      "height": 51,
+      "mapped": true,
+      "fully_visible_in_viewport": true,
+      "font_linespace": 27,
+      "minimum_height": 39
+    },
+    {
+      "text": "停止并退出",
+      "width": 480,
+      "height": 51,
+      "mapped": true,
+      "fully_visible_in_viewport": true,
+      "font_linespace": 27,
+      "minimum_height": 39
+    },
+    {
+      "text": "取消",
+      "width": 480,
+      "height": 51,
+      "mapped": true,
+      "fully_visible_in_viewport": true,
+      "font_linespace": 27,
+      "minimum_height": 39
+    }
+  ],
+  "screenshots": [
+    {
+      "path": "01-autostart-and-system-status.png",
+      "sha256": "4682681a4129a419b0e1daf548b1846f8b65c027098292bed8aac4903f077544",
+      "width": 720,
+      "height": 920
+    },
+    {
+      "path": "02-close-choice-tray-remember.png",
+      "sha256": "0572ffe2135f9dc227464bb1380e822390c743bc5288dd88dd7003bc6de265c3",
+      "width": 520,
+      "height": 500
+    },
+    {
+      "path": "03-close-choice-stop-exit.png",
+      "sha256": "0572ffe2135f9dc227464bb1380e822390c743bc5288dd88dd7003bc6de265c3",
+      "width": 520,
+      "height": 500
+    },
+    {
+      "path": "04-tray-disappeared-window-restored.png",
+      "sha256": "903dda20c156c4f5e5ba8b48fe7360012bd1e3088a9d8342cfceb598164d1a19",
+      "width": 720,
+      "height": 920
+    },
+    {
+      "path": "05-tray-unavailable-visible-error.png",
+      "sha256": "cf8504f2e8eb9813c1e59e2cbe40c88943deac9c1883c82a75bc0ebf9ca8f89f",
+      "width": 720,
+      "height": 920
+    }
+  ],
+  "functional_tk_scaling": [],
+  "menu_entry": "SystemTray.show()/quit() called from a dedicated non-Tk thread; OS tray mouse click not automated",
+  "external_effects": {
+    "network": "none; deterministic blocking crawler",
+    "notifications": "none; no-network Adapter",
+    "credentials": "none",
+    "autostart": "HKCU Run\\BidMonitor only; absent precondition; delete-on-cleanup",
+    "other_run_values": "not read, not enumerated, not modified"
+  },
+  "autostart_precondition": "BidMonitor value absent; no other values queried",
+  "window_dpi": [
+    {
+      "scenario": "idle-and-autostart",
+      "actual_dpi": 144
+    },
+    {
+      "scenario": "remember-tray",
+      "actual_dpi": 144
+    },
+    {
+      "scenario": "remember-exit",
+      "actual_dpi": 144
+    },
+    {
+      "scenario": "tray-disappears",
+      "actual_dpi": 144
+    },
+    {
+      "scenario": "tray-unavailable",
+      "actual_dpi": 144
+    }
+  ],
+  "autostart_cleanup": "verified_absent",
+  "autostart_final_absent": true,
+  "completed_at": "2026-12-30T03:44:34.683345+00:00",
+  "remaining_threads_at_return": []
+}

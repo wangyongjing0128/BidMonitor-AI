@@ -1,0 +1,71 @@
+{
+  "display_resolution": {
+    "reference": "https://github.com/actions/runner-images/issues/2935#issuecomment-799501809",
+    "requested_width": 1920,
+    "requested_height": 1080,
+    "command_available": true,
+    "attempted": true,
+    "command_succeeded": true,
+    "output": "s\u0000e\u0000t\u0000r\u0000e\u0000s\u0000 \u0000w\u0000i\u0000l\u0000l\u0000 \u0000n\u0000o\u0000w\u0000 \u0000a\u0000t\u0000t\u0000e\u0000m\u0000p\u0000t\u0000 \u0000t\u0000o\u0000 \u0000a\u0000p\u0000p\u0000l\u0000y\u0000 \u0000t\u0000h\u0000e\u0000 \u0000f\u0000o\u0000l\u0000l\u0000o\u0000w\u0000i\u0000n\u0000g\u0000 \u0000d\u0000i\u0000s\u0000p\u0000l\u0000a\u0000y\u0000 \u0000s\u0000e\u0000t\u0000t\u0000i\u0000n\u0000g\u0000s\u0000:\u0000 \u0000\r\n\u0000\r\n\u0000\r\n\u0000 \u0000 \u0000W\u0000i\u0000d\u0000t\u0000h\u0000:\u0000 \u0000 \u0000 \u0000 \u0000 \u0000 \u0000 \u0000 \u0000 \u0000 \u00001\u00009\u00002\u00000\u0000\r\n\u0000\r\n\u0000\r\n\u0000 \u0000 \u0000H\u0000e\u0000i\u0000g\u0000h\u0000t\u0000:\u0000 \u0000 \u0000 \u0000 \u0000 \u0000 \u0000 \u0000 \u0000 \u00001\u00000\u00008\u00000\u0000\r\n\u0000\r\n\u0000\r\n\u0000T\u0000h\u0000e\u0000 \u0000n\u0000e\u0000w\u0000 \u0000d\u0000i\u0000s\u0000p\u0000l\u0000a\u0000y\u0000 \u0000s\u0000e\u0000t\u0000t\u0000i\u0000n\u0000g\u0000s\u0000 \u0000h\u0000a\u0000v\u0000e\u0000 \u0000b\u0000e\u0000e\u0000n\u0000 \u0000s\u0000a\u0000v\u0000e\u0000d\u0000.\u0000\r\n\u0000\r\n\u0000\r\n\u0000",
+    "final_system_metrics": {
+      "width": 1920,
+      "height": 1080
+    },
+    "final_video_controllers": [
+      {
+        "name": "Microsoft Hyper-V Video",
+        "width": 1920,
+        "height": 1080
+      }
+    ]
+  },
+  "reference": "https://github.com/imniko/SetDPI/tree/fb11d54403d825a38c96314d081af66ca00522a9",
+  "api": "QueryDisplayConfig + DisplayConfig source DPI GET=-3 / SET=-4",
+  "dpi_values": [
+    100,
+    125,
+    150,
+    175,
+    200,
+    225,
+    250,
+    300,
+    350,
+    400,
+    450,
+    500
+  ],
+  "target_dpi": 144,
+  "verified": true,
+  "verification": "new Python process, new Tk window, GetDpiForWindow",
+  "sources": [
+    {
+      "path_index": 0,
+      "source_id": 0,
+      "adapter_id": {
+        "low": 23467,
+        "high": 0
+      },
+      "get_result": 0,
+      "minimum_relative": 0,
+      "current_relative": 0,
+      "maximum_relative": 3,
+      "recommended_index": 0,
+      "minimum_percent": 100,
+      "current_percent": 100,
+      "recommended_percent": 100,
+      "maximum_percent": 175,
+      "target_scale_relative": 2,
+      "set_result": 0,
+      "applied_dpi_registry_error": "[WinError 2] The system cannot find the file specified",
+      "new_process_probe": {
+        "new_process_exit_code": 0,
+        "actual_dpi": 144,
+        "probe_stderr": ""
+      }
+    }
+  ],
+  "get_buffer_sizes_result": 0,
+  "query_display_config_result": 0,
+  "active_path_count": 1
+}

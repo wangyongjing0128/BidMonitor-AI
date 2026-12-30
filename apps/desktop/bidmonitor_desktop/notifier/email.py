@@ -11,6 +11,7 @@ from typing import List, Dict, Any
 from datetime import datetime
 
 from apps.desktop.bidmonitor_desktop.storage.storage import BidInfo
+from apps.desktop.bidmonitor_desktop.redaction import redact_text
 
 
 class EmailNotifier:
@@ -87,19 +88,24 @@ class EmailNotifier:
                 server.starttls()
             
             server.login(self.sender, self.password)
-            server.sendmail(self.sender, self.receiver, msg.as_string())
-            
-            self.logger.info(f"Email sent: {len(bids)} bids -> {self.receiver}")
+            refused = server.sendmail(self.sender, self.receiver, msg.as_string())
+            if refused:
+                # smtplib may return per-recipient refusals instead of raising.
+                self.logger.error("SMTP explicitly refused %d recipient(s)", len(refused))
+                return False
+
+            # SMTP acceptance is submission evidence only, never delivery evidence.
+            self.logger.info("Email submitted: %d bid(s); complete recipient not logged", len(bids))
             return True
             
         except smtplib.SMTPAuthenticationError as e:
-            self.logger.error(f"Auth failed: {e}")
+            self.logger.error(f"Auth failed: {redact_text(str(e), [self.password])}")
             return False
         except smtplib.SMTPException as e:
-            self.logger.error(f"SMTP error: {e}")
+            self.logger.error(f"SMTP error: {redact_text(str(e), [self.password])}")
             return False
         except Exception as e:
-            self.logger.error(f"Email failed: {e}")
+            self.logger.error(f"Email failed: {redact_text(str(e), [self.password])}")
             return False
         finally:
             if server:

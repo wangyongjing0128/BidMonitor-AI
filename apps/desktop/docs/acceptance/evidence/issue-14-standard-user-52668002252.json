@@ -1,0 +1,20 @@
+{
+  "schema_version": 2,
+  "status": "failed",
+  "username": "bmci6631f72af56c",
+  "password_recorded": false,
+  "user_created": true,
+  "user_deleted": true,
+  "owned_data_removed": true,
+  "cleanup_errors": [],
+  "cleanup_warnings": [
+    "profile_provider:Microsoft.Management.Infrastructure.CimException"
+  ],
+  "child_exit_code": 1,
+  "failure_stage": "data_paths",
+  "child_error_type": "System.Management.Automation.RuntimeException",
+  "installer_exit_code": 0,
+  "launch_error_type": null,
+  "error_type": "System.Management.Automation.RuntimeException",
+  "error": "omitted"
+}

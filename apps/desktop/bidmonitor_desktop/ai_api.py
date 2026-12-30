@@ -7,9 +7,30 @@ class ApiError(ValueError):
     pass
 
 
+class RequestsAIAdapter:
+    """Production network Adapter; tests replace this boundary with no-network doubles."""
+
+    def request(self, method, url, headers, payload, timeout):
+        return requests.request(
+            method, url, headers=headers, json=payload, timeout=timeout,
+            allow_redirects=False,
+        )
+
+
 def uses_messages(url, model):
-    p = urlsplit(url)
-    return p.path.rstrip('/').endswith('/messages') or (not p.path.rstrip('/').endswith('/chat/completions') and 'honoursoft' in (p.hostname or '') and 'claude' in model.lower())
+    # Protocol follows only the explicit endpoint path, never a provider hostname.
+    return urlsplit(url).path.rstrip('/').endswith('/messages')
+
+
+def chat_endpoint(url):
+    """Return only the user's explicit, complete chat endpoint; never infer a host/path."""
+    endpoint = str(url or '').strip()
+    endpoints(endpoint)
+    path = urlsplit(endpoint).path.rstrip('/')
+    if not path.endswith(('/chat/completions', '/messages')):
+        raise ApiError(
+            '请填写完整的 /chat/completions 或 /messages API 端点；不会自动拼接或回退地址。')
+    return endpoint
 
 
 def endpoints(url, resource='chat/completions'):
@@ -20,13 +41,16 @@ def endpoints(url, resource='chat/completions'):
     for suffix in ('/chat/completions', '/messages', '/models'):
         if path.endswith(suffix):
             return [urlunsplit(p._replace(path=path[:-len(suffix)] + '/' + resource))]
-    paths = [path + '/' + resource]
-    if not path:
-        paths.append('/v1/' + resource)
-    return [urlunsplit(p._replace(path=path)) for path in paths]
+    return [urlunsplit(p._replace(path=path + '/' + resource))]
 
 
-def request_json(url, key, resource, payload=None):
+def model_list_endpoint(url):
+    """Derive one disclosed models URL from an already-validated chat endpoint."""
+    return endpoints(chat_endpoint(url), 'models')[0]
+
+
+def request_json(url, key, resource, payload=None, adapter=None):
+    chat_endpoint(url)
     key = key.strip()
     if not key or any(c in key for c in '\r\n'):
         raise ApiError('请填写有效的 API Key。')
@@ -37,7 +61,10 @@ def request_json(url, key, resource, payload=None):
         if native:
             headers.update({'x-api-key': key, 'anthropic-version': '2023-06-01'})
         try:
-            response = requests.request('POST' if payload is not None else 'GET', target, headers=headers, json=payload, timeout=(8, 35), allow_redirects=False)
+            transport = adapter if adapter is not None else RequestsAIAdapter()
+            response = transport.request(
+                'POST' if payload is not None else 'GET', target,
+                headers=headers, payload=payload, timeout=(8, 35))
         except requests.Timeout:
             raise ApiError('API 请求超时，请检查地址和网络后重试。') from None
         except requests.RequestException:
@@ -57,8 +84,9 @@ def request_json(url, key, resource, payload=None):
         return result
 
 
-def list_models(url, key):
-    result = request_json(url, key, 'models')
+def list_models(url, key, adapter=None):
+    chat_endpoint(url)
+    result = request_json(url, key, 'models', adapter=adapter)
     data = result.get('data')
     if not isinstance(data, list):
         raise ApiError('模型列表格式不正确，期望 data 数组。')
@@ -68,12 +96,15 @@ def list_models(url, key):
     return models
 
 
-def test_model(url, key, model):
-    endpoints(url)
+def test_model(url, key, model, adapter=None):
+    chat_endpoint(url)
     if not model.strip():
         raise ApiError('请先获取模型列表并选择模型。')
     native = uses_messages(url, model)
-    result = request_json(url, key, 'messages' if native else 'chat/completions', {'model':model.strip(), 'messages':[{'role':'user','content':'Reply with OK only.'}], 'max_tokens':64})
+    result = request_json(
+        url, key, 'messages' if native else 'chat/completions',
+        {'model':model.strip(), 'messages':[{'role':'user','content':'Reply with OK only.'}], 'max_tokens':64},
+        adapter=adapter)
     try:
         content = result.get('content') if native else result['choices'][0]['message'].get('content')
         if isinstance(content, list):

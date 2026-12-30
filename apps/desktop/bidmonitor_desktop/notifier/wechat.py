@@ -8,6 +8,8 @@ import requests
 import json
 import logging
 
+from ..redaction import redact_text
+
 
 class PushPlusNotifier:
     """PushPlus 微信推送 (https://www.pushplus.plus/)"""
@@ -46,10 +48,10 @@ class PushPlusNotifier:
             result = response.json()
             
             code = result.get("code")
-            msg = result.get("msg", "未知错误")
+            msg = redact_text(str(result.get("msg", "未知错误")), [self.token])
             
             if code == 200:
-                logging.info(f"[PushPlus] 发送成功: {title}")
+                logging.info(f"[PushPlus] 请求已提交（不代表已送达）: {title}")
                 return True
             elif code == 999:
                 # 999 通常表示：1)发送频率限制 2)token过期 3)账户异常
@@ -60,7 +62,7 @@ class PushPlusNotifier:
                 logging.error(f"[PushPlus] 发送失败 (code={code}): {msg}")
                 return False
         except Exception as e:
-            logging.error(f"[PushPlus] 发送异常: {e}")
+            logging.error(f"[PushPlus] 发送异常: {redact_text(str(e), [self.token])}")
             return False
 
 
@@ -101,13 +103,13 @@ class EnterpriseWeChatNotifier:
             result = response.json()
             
             if result.get("errcode") == 0:
-                logging.info("[企业微信] 发送成功")
+                logging.info("[企业微信] 请求已提交（不代表已送达）")
                 return True
             else:
-                logging.error(f"[企业微信] 发送失败: {result.get('errmsg')}")
+                logging.error(f"[企业微信] 发送失败: {redact_text(str(result.get('errmsg')), [self.webhook_url])}")
                 return False
         except Exception as e:
-            logging.error(f"[企业微信] 发送异常: {e}")
+            logging.error(f"[企业微信] 发送异常: {redact_text(str(e), [self.webhook_url])}")
             return False
     
     def send_markdown(self, content: str) -> bool:
@@ -131,13 +133,13 @@ class EnterpriseWeChatNotifier:
             result = response.json()
             
             if result.get("errcode") == 0:
-                logging.info("[企业微信] Markdown 发送成功")
+                logging.info("[企业微信] Markdown 请求已提交（不代表已送达）")
                 return True
             else:
-                logging.error(f"[企业微信] Markdown 发送失败: {result.get('errmsg')}")
+                logging.error(f"[企业微信] Markdown 发送失败: {redact_text(str(result.get('errmsg')), [self.webhook_url])}")
                 return False
         except Exception as e:
-            logging.error(f"[企业微信] Markdown 发送异常: {e}")
+            logging.error(f"[企业微信] Markdown 发送异常: {redact_text(str(e), [self.webhook_url])}")
             return False
 
 
@@ -225,8 +227,8 @@ class WeChatNotifier:
         """发送测试消息"""
         if self.provider == 'pushplus':
             return self.client.send(
-                "✅ 测试成功",
-                "<h3>微信通知测试</h3><p>如果您收到这条消息，说明配置正确！</p>",
+                "Bid Monitor 渠道验证",
+                "<h3>PushPlus 渠道验证</h3><p>用户明确同意的测试请求；服务受理不代表已送达。</p>",
                 "html"
             )
         else:

@@ -1,0 +1,4 @@
+command: /tmp/opencode/actionlint-1.7.7 .github/workflows/desktop-windows-ui.yml .github/workflows/desktop-windows-portable.yml
+stdout/stderr:
+
+exit_code=0

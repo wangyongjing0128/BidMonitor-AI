@@ -1,9 +1,10 @@
 """
 监控核心模块 - 整合爬虫、匹配、通知功能
 """
+import copy
 import logging
 from typing import List, Dict, Any, Optional, Callable
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 from urllib.parse import urlsplit
 
 import os
@@ -98,7 +99,10 @@ class MonitorCore:
                  email_config: Dict[str, Any] = None,
                  sms_config: Dict[str, Any] = None,
                  log_callback: Callable[[str], None] = None,
-                 ai_config: Dict[str, Any] = None):
+                 ai_config: Dict[str, Any] = None,
+                 storage=None,
+                 config: Dict[str, Any] = None,
+                 crawler_factory=None, ai_adapter=None, clock=None):
         """
         初始化监控核心
         
@@ -112,6 +116,10 @@ class MonitorCore:
             email_config: 邮件配置
             sms_config: 短信配置
             log_callback: 日志回调函数
+            storage: 桌面 Module 为本轮提供的存储；旧调用者可省略
+            config: 桌面 Module 冻结快照对应的配置副本
+            crawler_factory: 内部采集 Adapter 工厂；生产默认使用现有来源加载器
+            ai_adapter: 内部 AI 网络 Adapter；测试使用确定性无网络实现
         """
         self.keywords = keywords
         self.exclude_keywords = exclude_keywords or []
@@ -120,13 +128,14 @@ class MonitorCore:
         self.email = email
         self.phone = phone
         self.log_callback = log_callback or (lambda x: None)
+        self.clock = clock or (lambda: datetime.now(timezone.utc).isoformat())
         
-        # 初始化组件
-        self.storage = Storage()
+        # 初始化组件。桌面 Module 可注入本轮快照对应的存储和配置。
+        self.storage = storage if storage is not None else Storage()
         self.matcher = KeywordMatcher(keywords, exclude_keywords, must_contain_keywords)
         
-        # 加载配置文件
-        self.config = self._load_config()
+        # 兼容旧调用者；新调用者由桌面 Module 显式提供运行配置。
+        self.config = copy.deepcopy(config) if config is not None else self._load_config()
         
         # 初始化通知器
         if email_config:
@@ -148,16 +157,20 @@ class MonitorCore:
         
         # 初始化 AI 守卫
         self.ai_guard = None
-        if ai_config and ai_config.get('enable'):
+        if ai_config and ai_config.get('enable') is True:
             try:
                 from apps.desktop.bidmonitor_desktop.ai_guard import AIGuard
-                self.ai_guard = AIGuard(ai_config, log_callback=self.log)
+                self.ai_guard = AIGuard(ai_config, log_callback=self.log, adapter=ai_adapter)
                 self.log("✅ [AI] 智能过滤已启用")
             except Exception as e:
                 self.log(f"[WARN] AI初始化失败: {e}")
         
-        # 初始化爬虫
-        self.crawlers = self._init_crawlers()
+        # 初始化爬虫。测试 Adapter 只替换外部采集，不替换业务处理。
+        self.crawler_load_errors = []
+        if crawler_factory is None:
+            self.crawlers = self._init_crawlers()
+        else:
+            self.crawlers = crawler_factory(copy.deepcopy(self.config))
     
     def clear_data(self):
         """清空所有历史数据"""
@@ -179,28 +192,25 @@ class MonitorCore:
         return {}
     
     def _init_crawlers(self) -> List:
-        """初始化所有爬虫"""
+        """初始化所有爬虫，并为状态归属附加稳定来源 ID。"""
         crawlers = []
         self.crawler_load_errors = []
 
-        def load_error(name, error):
-            self.crawler_load_errors.append({'name': name, 'error': error, 'status': 'load_failed'})
+        def load_error(name, error, source_id='', source_url=''):
+            self.crawler_load_errors.append({
+                'name': name, 'error': error, 'status': 'load_failed',
+                'source_id': source_id, 'url': source_url,
+            })
             self.log(f"[来源加载失败] {name}: {error}")
 
         crawler_config = dict(self.config.get('crawler', {}))
         crawler_config['search_keywords'] = self.keywords[:3]
-        
-        # 获取启用的网站列表
         enabled = crawler_config.get('enabled_sites', [])
-        
-        # 1. 加载内置爬虫类
         crawler_classes = get_all_crawlers()
-        
-        # 判断是否使用Selenium模式
+        default_sites = get_default_sites()
+
         use_selenium = crawler_config.get('use_selenium', False)
         self.log(f"[DEBUG] Selenium模式: {'启用' if use_selenium else '禁用'}")
-        
-        # 2. 加载默认内置网站
         if use_selenium:
             try:
                 try:
@@ -216,46 +226,53 @@ class MonitorCore:
                 use_selenium = False
         crawler_config['use_selenium'] = use_selenium
 
-        for name in enabled:
-            if name in crawler_classes:
-                try:
-                    crawler = crawler_classes[name](crawler_config)
-                    crawlers.append(crawler)
-                    self.log(f"[OK] Loaded crawler: {name}")
-                except Exception as e:
-                    load_error(name, str(e))
-        
+        for key in enabled:
+            if key not in crawler_classes:
+                continue
+            source_id = f'builtin:{key}'
+            source_url = default_sites.get(key, {}).get('url', '')
+            try:
+                crawler = crawler_classes[key](crawler_config)
+                crawler.source_id, crawler.source_url = source_id, source_url
+                crawlers.append(crawler)
+                self.log(f"[OK] Loaded crawler: {key}")
+            except Exception as e:
+                load_error(key, str(e), source_id, source_url)
+
         try:
             from .crawler.custom import CustomCrawler
         except ImportError:
             from apps.desktop.bidmonitor_desktop.crawler.custom import CustomCrawler
-        default_sites = get_default_sites()
-        
+
         for key in enabled:
-            if key in default_sites and key not in crawler_classes:
-                site = default_sites[key]
-                try:
-                    if use_selenium:
-                        crawler = SeleniumCrawler(crawler_config, site['name'], site['url'], headless=True)
-                        self.log(f"[OK] Loaded site (Selenium): {site['name']}")
-                    else:
-                        crawler = CustomCrawler(crawler_config, site['name'], site['url'])
-                        self.log(f"[OK] Loaded site: {site['name']}")
-                    crawlers.append(crawler)
-                except Exception as e:
-                    load_error(site['name'], str(e))
-            elif key not in crawler_classes:
-                load_error(key, '未识别的网站标识，请重新选择来源')
-        
-        # 3. 加载用户自定义爬虫
+            if key in crawler_classes:
+                continue
+            source_id = f'builtin:{key}'
+            if key not in default_sites:
+                load_error(key, '未识别的网站标识，请重新选择来源', source_id)
+                continue
+            site = default_sites[key]
+            try:
+                if use_selenium:
+                    crawler = SeleniumCrawler(crawler_config, site['name'], site['url'], headless=True)
+                    self.log(f"[OK] Loaded site (Selenium): {site['name']}")
+                else:
+                    crawler = CustomCrawler(crawler_config, site['name'], site['url'])
+                    self.log(f"[OK] Loaded site: {site['name']}")
+                crawler.source_id, crawler.source_url = source_id, site['url']
+                crawlers.append(crawler)
+            except Exception as e:
+                load_error(site['name'], str(e), source_id, site['url'])
+
         custom_sites = self.config.get('custom_sites', [])
         for index, site in enumerate(custom_sites, 1):
             name = f'自定义网站 {index}'
+            url = str(site.get('url') or '').strip() if isinstance(site, dict) else ''
+            source_id = f'custom:{url}' if url else f'custom:index:{index}'
             try:
                 if not isinstance(site, dict):
                     raise ValueError('网站配置格式错误，请在网站源管理中重新添加')
                 name = str(site.get('name') or '').strip() or name
-                url = str(site.get('url') or '').strip()
                 parsed = urlsplit(url)
                 if parsed.scheme.lower() not in ('http', 'https') or not parsed.hostname:
                     raise ValueError('列表页 URL 无效，请填写完整的 http:// 或 https:// 地址')
@@ -265,12 +282,13 @@ class MonitorCore:
                 else:
                     crawler = CustomCrawler(crawler_config, name, url)
                     self.log(f"[OK] Loaded custom crawler: {name}")
+                crawler.source_id, crawler.source_url = source_id, url
                 crawlers.append(crawler)
             except Exception as e:
-                load_error(name, str(e))
-        
+                load_error(name, str(e), source_id, url)
+
         return crawlers
-    
+
     def log(self, message: str):
         """记录日志"""
         logging.info(message)
@@ -292,6 +310,12 @@ class MonitorCore:
         
         all_matched_bids = []
         failed_sites = list(getattr(self, 'crawler_load_errors', []))
+        source_results = [
+            {'name': site['name'], 'state': site.get('status', 'load_failed'),
+             'source_id': site.get('source_id', ''), 'url': site.get('url', ''),
+             'error': site.get('error', ''), 'verified': False}
+            for site in failed_sites
+        ]
         total_crawlers = len(self.crawlers)
         source_error = '' if total_crawlers else '没有可用的采集来源，本轮未抓取网站。请在网站源管理中添加并保存自定义网站，或启用内置网站；若已配置，请检查来源加载失败提示。'
         if source_error:
@@ -307,7 +331,15 @@ class MonitorCore:
 
         seen = set()
 
-        def process_bid(bid):
+        def retry_at(attempt_count):
+            if attempt_count >= 3:
+                return None
+            now = datetime.fromisoformat(self.clock().replace('Z', '+00:00'))
+            if now.tzinfo is None:
+                now = now.replace(tzinfo=timezone.utc)
+            return (now + timedelta(seconds=60)).isoformat()
+
+        def process_bid(bid, retry_attempts=None):
             try:
                 from .crawler.listing import is_notice_noise
             except ImportError:
@@ -318,7 +350,7 @@ class MonitorCore:
             if bid.unique_id in seen:
                 return False
             seen.add(bid.unique_id)
-            if self.storage.exists(bid):
+            if self.storage.exists(bid) and retry_attempts is None:
                 self.storage.remove_pending_ai(bid)
                 return False
             result = self.matcher.match_any(bid.title, bid.content)
@@ -331,15 +363,23 @@ class MonitorCore:
                     bid.title, bid.content or "", stop_event=stop_event)
                 entry = {'title': bid.title, 'url': bid.url, 'reason': reason}
                 if relevant is None:
-                    self.storage.save_pending_ai(bid, reason)
+                    attempts = (retry_attempts or 0) + 1
+                    self.storage.save_ai_result(
+                        bid, 'pending', reason, attempts, retry_at(attempts), self.clock())
                     ai_stats['ai_pending'].append(entry)
-                    self.log(f"[AI待复核] {bid.title[:40]}: {reason}，下轮重试")
+                    self.log(f"[AI待复核] {bid.title[:40]}: {reason}；按退避时间有界重试")
                     return False
                 self.storage.remove_pending_ai(bid)
                 if relevant is False:
+                    self.storage.save_ai_result(bid, 'rejected', reason, 0, None, self.clock())
                     ai_stats['ai_rejected'].append(entry)
                     return False
+                created = self.storage.save_ai_result(
+                    bid, 'relevant', reason, 0, None, self.clock())
                 ai_stats['ai_approved'].append(entry)
+                if created:
+                    all_matched_bids.append(bid)
+                return created
             saved = self.storage.save(bid, notified=False)
             self.storage.remove_pending_ai(bid)
             if saved:
@@ -347,10 +387,11 @@ class MonitorCore:
             return saved
 
         # Retry persisted AI failures even if the source no longer lists the item.
-        for bid in self.storage.get_pending_ai():
-            if stop_event and stop_event.is_set():
-                break
-            process_bid(bid)
+        if self.ai_guard:
+            for bid, attempts in self.storage.get_due_ai(self.clock()):
+                if stop_event and stop_event.is_set():
+                    break
+                process_bid(bid, retry_attempts=attempts)
         
         for idx, crawler in enumerate(self.crawlers, 1):
             # 检查停止信号
@@ -362,12 +403,20 @@ class MonitorCore:
             if progress_callback:
                 progress_callback(idx, total_crawlers, crawler.name)
             
+            source_result = {
+                'name': crawler.name,
+                'source_id': getattr(crawler, 'source_id', ''),
+                'url': getattr(crawler, 'source_url', getattr(crawler, 'url', '')),
+                'state': 'failed', 'error': '', 'verified': False,
+            }
+            source_results.append(source_result)
             try:
                 self.log(f"Crawling: {crawler.name}...")
                 bids = crawler.crawl(stop_event=stop_event)
                 
                 # 爬取后再次检查停止信号
                 if stop_event and stop_event.is_set():
+                    source_result['state'] = 'stopped'
                     self.log("检测到停止信号，中断处理")
                     break
                 
@@ -378,6 +427,10 @@ class MonitorCore:
                         'error': getattr(crawler, 'last_error', '') or '未能获取公告，请检查来源入口和网络',
                         'status': getattr(crawler, 'last_status', 'fetch_failed'),
                     })
+                    source_result.update({
+                        'state': failed_sites[-1]['status'],
+                        'error': failed_sites[-1]['error'],
+                    })
                     self.log(f"[FAILED] {crawler.name}: {failed_sites[-1]['error']}")
                     continue
                 
@@ -386,20 +439,27 @@ class MonitorCore:
                 for bid in bids:
                     # 在匹配过程中也检查停止信号
                     if stop_event and stop_event.is_set():
+                        source_result['state'] = 'stopped'
                         self.log("检测到停止信号，中断匹配")
                         break
                     
                     if process_bid(bid):
                         matched_count += 1
                 
+                if source_result['state'] == 'stopped':
+                    break
                 self.log(f"[OK] {crawler.name}: Found {len(bids)} items, {matched_count} new matches")
                 if getattr(crawler, 'last_status', '') in ('partial', 'partial_load'):
                     warning = getattr(crawler, 'last_error', '') or '页面加载超时后提取了已加载内容，可能漏采'
                     failed_sites.append({'name': crawler.name, 'error': warning, 'status': crawler.last_status})
+                    source_result.update({'state': 'partial', 'error': warning})
                     self.log(f"[部分采集] {crawler.name}: {warning}")
+                else:
+                    source_result.update({'state': 'verified', 'verified': True})
                 
             except Exception as e:
                 failed_sites.append({'name': crawler.name, 'error': str(e)})
+                source_result['error'] = str(e)
                 self.log(f"[ERROR] {crawler.name}: {e}")
         
         # 发送通知
@@ -465,6 +525,7 @@ class MonitorCore:
             'failed_sites': failed_sites,
             'total_crawlers': len(self.crawlers),
             'source_error': source_error,
+            'source_results': source_results,
             'ai_stats': ai_stats
         }
     

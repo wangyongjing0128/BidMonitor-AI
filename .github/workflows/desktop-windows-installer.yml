@@ -1,0 +1,186 @@
+name: Desktop Windows per-user installer
+
+on:
+  push:
+    branches:
+      - desktop
+      - integration/desktop-1.8.0
+      - issue/14-per-user-installer
+      - issue/15-release
+  pull_request: {}
+  workflow_dispatch: {}
+
+permissions:
+  contents: read
+
+env:
+  PYTHONUTF8: "1"
+  PYTHONIOENCODING: "utf-8"
+
+jobs:
+  installer:
+    name: "Windows x64 · real Inno Setup + native install/upgrade/uninstall"
+    runs-on: windows-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1
+        with:
+          python-version: "3.12"
+      - name: Install pinned desktop Python build dependencies
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          python -m pip install -r requirements.txt "pyinstaller==6.16.0"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Resolve existing Inno Setup or install only when absent
+        id: inno_setup
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $candidates = @()
+          # Prefer the real installed compiler over a Chocolatey PATH shim so the
+          # recorded FileVersion belongs to Inno itself whenever Program Files exists.
+          if (-not [string]::IsNullOrWhiteSpace(${env:ProgramFiles(x86)})) {
+            $candidates += Join-Path ${env:ProgramFiles(x86)} "Inno Setup 6\ISCC.exe"
+          }
+          if (-not [string]::IsNullOrWhiteSpace($env:ProgramFiles)) {
+            $candidates += Join-Path $env:ProgramFiles "Inno Setup 6\ISCC.exe"
+          }
+          $onPath = Get-Command ISCC.exe -ErrorAction SilentlyContinue
+          if ($null -ne $onPath) { $candidates += [string]$onPath.Source }
+          $compiler = $null
+          $source = "preexisting"
+          foreach ($candidate in @($candidates | Select-Object -Unique)) {
+            if (Test-Path -LiteralPath $candidate -PathType Leaf) {
+              $compiler = (Resolve-Path -LiteralPath $candidate).Path
+              break
+            }
+          }
+          if ($null -eq $compiler) {
+            $source = "fixed-fallback"
+            choco install innosetup --version=6.4.3 --yes --no-progress
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            $compiler = Join-Path ${env:ProgramFiles(x86)} "Inno Setup 6\ISCC.exe"
+            if (-not (Test-Path -LiteralPath $compiler -PathType Leaf)) {
+              $compiler = Join-Path $env:ProgramFiles "Inno Setup 6\ISCC.exe"
+            }
+            if (-not (Test-Path -LiteralPath $compiler -PathType Leaf)) {
+              throw "Fixed Inno Setup fallback completed without a usable ISCC.exe"
+            }
+            $compiler = (Resolve-Path -LiteralPath $compiler).Path
+          }
+          $version = (Get-Item -LiteralPath $compiler).VersionInfo.FileVersion
+          if ([string]::IsNullOrWhiteSpace($version)) {
+            throw "Cannot record the selected ISCC.exe file version: $compiler"
+          }
+          $evidence = "dist/issue-14/evidence"
+          New-Item -ItemType Directory -Force -Path $evidence | Out-Null
+          [ordered]@{
+            path = $compiler
+            version = $version
+            source = $source
+            fixed_fallback_version = $(if ($source -eq "fixed-fallback") { "6.4.3" } else { $null })
+          } | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $evidence "inno-compiler.json") -Encoding utf8
+          Add-Content -Path $env:GITHUB_ENV -Value "ISCC_PATH=$compiler" -Encoding utf8
+          Add-Content -Path $env:GITHUB_ENV -Value "ISCC_VERSION=$version" -Encoding utf8
+          Add-Content -Path $env:GITHUB_STEP_SUMMARY -Encoding utf8 -Value "Inno Setup ISCC: $version ($source); $compiler; metadata-only probe; compilation is the availability gate"
+      - name: Run deterministic desktop tests
+        id: desktop_tests
+        run: python -m unittest discover -s apps/desktop/tests -v
+      - name: Build the real PyInstaller onedir used by both portable and installer delivery
+        id: onedir_build
+        shell: pwsh
+        env:
+          COMMIT: ${{ github.sha }}
+          RUN_ID: ${{ github.run_id }}
+          RUN_ATTEMPT: ${{ github.run_attempt }}
+        run: |
+          $ErrorActionPreference = "Stop"
+          $epoch = git log -1 --format=%ct $env:COMMIT
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python apps/desktop/packaging/build_portable.py `
+            --output-dir dist/issue-14/portable `
+            --work-dir build/issue-14 `
+            --commit $env:COMMIT `
+            --run-id $env:RUN_ID `
+            --run-attempt $env:RUN_ATTEMPT `
+            --source-date-epoch $epoch
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Compile and verify the real current-user Inno Setup installer
+        id: installer_build
+        shell: pwsh
+        env:
+          COMMIT: ${{ github.sha }}
+          RUN_ID: ${{ github.run_id }}
+          RUN_ATTEMPT: ${{ github.run_attempt }}
+        run: |
+          $ErrorActionPreference = "Stop"
+          python apps/desktop/packaging/installer_package.py build `
+            --onedir build/issue-14/dist/BidMonitorDesktop `
+            --output-dir dist/issue-14/delivery `
+            --iscc $env:ISCC_PATH `
+            --commit $env:COMMIT --run-id $env:RUN_ID --run-attempt $env:RUN_ATTEMPT
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Build a real controlled previous-version installer for cross-version acceptance
+        id: previous_installer_build
+        shell: pwsh
+        env:
+          COMMIT: ${{ github.sha }}
+          RUN_ID: ${{ github.run_id }}
+          RUN_ATTEMPT: ${{ github.run_attempt }}
+        run: |
+          $ErrorActionPreference = "Stop"
+          $epoch = git log -1 --format=%ct $env:COMMIT
+          python apps/desktop/packaging/build_portable.py `
+            --output-dir dist/issue-14/previous-portable `
+            --work-dir build/issue-14-previous `
+            --commit $env:COMMIT --base-version 1.7.9 `
+            --run-id $env:RUN_ID --run-attempt $env:RUN_ATTEMPT --source-date-epoch $epoch
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python apps/desktop/packaging/installer_package.py build `
+            --onedir build/issue-14-previous/dist/BidMonitorDesktop `
+            --output-dir dist/issue-14/previous-delivery `
+            --iscc $env:ISCC_PATH --commit $env:COMMIT --base-version 1.7.9 `
+            --run-id $env:RUN_ID --run-attempt $env:RUN_ATTEMPT
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Run native installer/application black-box acceptance
+        id: installer_acceptance
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $installers = @(Get-ChildItem -LiteralPath "dist/issue-14/delivery" -Filter "*.exe" -File)
+          if ($installers.Count -ne 1) { throw "Expected exactly one real installer, found $($installers.Count)" }
+          $installer = $installers[0].FullName
+          $previous = @(Get-ChildItem -LiteralPath "dist/issue-14/previous-delivery" -Filter "*.exe" -File)
+          if ($previous.Count -ne 1) { throw "Expected exactly one real previous installer, found $($previous.Count)" }
+          python apps/desktop/packaging/check_installer.py `
+            --installer $installer --checksum "$installer.sha256" --manifest "$installer.manifest.json" `
+            --previous-installer $previous[0].FullName --previous-version 1.7.9-dev `
+            --evidence-dir dist/issue-14/evidence
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Upload only the verified installer, SHA-256 and manifest
+        if: success()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: desktop-windows-installer-development-${{ github.run_id }}-${{ github.run_attempt }}
+          if-no-files-found: error
+          retention-days: 14
+          path: |
+            dist/issue-14/delivery/*.exe
+            dist/issue-14/delivery/*.exe.sha256
+            dist/issue-14/delivery/*.exe.manifest.json
+      - name: Upload native black-box evidence, including actual failures
+        if: ${{ always() && steps.desktop_tests.conclusion == 'success' && steps.installer_acceptance.outcome != 'skipped' }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: desktop-windows-installer-blackbox-evidence-${{ github.run_id }}-${{ github.run_attempt }}
+          if-no-files-found: error
+          retention-days: 14
+          path: |
+            dist/issue-14/evidence/installer-blackbox.json
+            dist/issue-14/evidence/inno-compiler.json
+            dist/issue-14/evidence/standard-user.json
+            dist/issue-14/evidence/*.log
