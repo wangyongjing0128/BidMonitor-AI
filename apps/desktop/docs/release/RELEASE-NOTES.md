@@ -36,7 +36,7 @@ ZIP、安装器、`BUILD-INFO.json`、逐项清单、汇总 `RELEASE-MANIFEST.js
 
 ## 验证结论与边界
 
-- 已有最新集成开发构建在 GitHub Actions 的便携构建/受控启动与重启、100%（96 DPI）和 150%（144 DPI）GUI、托盘/HKCU、自启动、隔离 Windows 凭据、真实 Inno 安装/升级/失败恢复/卸载、真实 1.7.9-dev → 1.8.0-dev 跨版本及一次性非管理员用户场景中成功。精确 run 和证据边界见 Issue #15 验收记录。
+- 已有集成线开发构建（属不含本票最终发布工程与最终合并目标提交的历史集成/开发提交）在 GitHub Actions 的便携构建/受控启动与重启、100%（96 DPI）和 150%（144 DPI）GUI、托盘/HKCU、自启动、隔离 Windows 凭据、真实 Inno 安装/升级/失败恢复/卸载、真实 1.7.9-dev → 1.8.0-dev 跨版本及一次性非管理员用户场景中成功。精确 run 和证据边界见 Issue #15 验收记录；本票最终候选提交仍须在精确提交 SHA 上重新取得全部相关检查成功。
 - 这些 `windows-latest` 证据的真实操作系统是 **Microsoft Windows Server 2025**，**不是 Windows 10/11**。只有验收记录明确列出真实 Windows 10/11 x64 结果时，才能将该环境标为完成；服务器、Linux/Xvfb 或本地编译器夹具均不得替代。
 - 标签发布工作流（`desktop-windows-release.yml`）中的 Windows 构建门禁和可复用 UI 门禁同样运行在 `windows-latest`（当前为 Windows Server 2025）。标签 run 全绿并自动创建 GitHub Release **不能替代**发布前在真实 Windows 10/11 x64 上完成的 100%/150% 核心验收；真实 Windows 10/11 证据必须在推送对应发布标签前具备并写入验收记录。
 - 公开来源正结果只覆盖当时澳门财政局一个公开列表页、50 个链接和「开标」关键词 16 条入库/重启查询；未验证详情/PDF，不承诺持续可用或完整覆盖。

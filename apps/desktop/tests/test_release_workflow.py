@@ -134,6 +134,9 @@ class DesktopReleaseWorkflowTest(unittest.TestCase):
         ui_workflow = yaml.safe_load(ui_text)
         ui_triggers = ui_workflow.get("on", ui_workflow.get(True))
         self.assertIn("workflow_call", ui_triggers)
+        self.assertIn("tags-ignore", ui_triggers["push"])
+        self.assertIn("*", ui_triggers["push"]["tags-ignore"])
+        self.assertIn("**", ui_triggers["push"]["branches"])
         self.assertEqual("both", ui_triggers["workflow_call"]["inputs"]["scale"]["default"])
         gui = ui_workflow["jobs"]["gui-smoke"]
         self.assertIn("[100, 150]", gui["strategy"]["matrix"]["scale"])

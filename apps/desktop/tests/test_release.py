@@ -15,6 +15,7 @@ COMMIT = "0123456789abcdef0123456789abcdef01234567"
 
 
 class ReleasePlanCommandTest(unittest.TestCase):
+
     def command(self, *arguments):
         environment = os.environ.copy()
         environment.update({"PYTHONUTF8": "1", "PYTHONIOENCODING": "utf-8"})
@@ -68,6 +69,7 @@ class ReleasePlanCommandTest(unittest.TestCase):
 
 
 class ReleaseDeliveryCommandTest(unittest.TestCase):
+
     def setUp(self):
         self.temporary = tempfile.TemporaryDirectory()
         self.addCleanup(self.temporary.cleanup)
@@ -195,6 +197,41 @@ class ReleaseDeliveryCommandTest(unittest.TestCase):
         verified = self.command(SCRIPT, "verify", "--delivery-dir", delivery)
         self.assertNotEqual(0, verified.returncode)
         self.assertNotIn('"status": "passed"', verified.stdout)
+
+    def test_finalize_rejects_lone_cr_before_creating_output_dir_and_allows_retry(self):
+        from unittest.mock import patch
+        from apps.desktop.packaging import release as release_module
+
+        case = self.root / "lone-cr-precheck"
+        case.mkdir()
+        portable, installer = self.build_packages(case, "v1.8.0")
+        docs_dir = case / "docs"
+        docs_dir.mkdir()
+        documents = {}
+        bad_name = next(iter(release_module.DOCUMENTS))
+        for name, source in release_module.DOCUMENTS.items():
+            lf_bytes = source.read_bytes().replace(b"\r\n", b"\n")
+            if name == bad_name:
+                boundary = 5  # ASCII prefix boundary, not adjacent to any \n so \r stays a lone CR
+                bad_bytes = lf_bytes[:boundary] + b"\r" + lf_bytes[boundary:]
+                self.assertIn(b"\r", bad_bytes.replace(b"\r\n", b"\n"))
+                target = docs_dir / name
+                target.write_bytes(bad_bytes)
+                documents[name] = target
+            else:
+                documents[name] = source
+
+        delivery = case / "delivery"
+        with patch.object(release_module, "DOCUMENTS", documents):
+            with self.assertRaises(release_module.ReleaseCommandError):
+                release_module.finalize_delivery(
+                    "v1.8.0", COMMIT, portable, installer, delivery)
+        self.assertFalse(delivery.exists(), "孤立 CR 预检必须在创建输出目录之前拒绝，不能留下半成品目录")
+
+        result = release_module.finalize_delivery(
+            "v1.8.0", COMMIT, portable, installer, delivery)
+        self.assertEqual("passed", result["status"])
+
     def test_finalize_normalizes_crlf_source_docs_to_lf_and_verify_rejects_crlf_even_when_rehashed(self):
         from unittest.mock import patch
         from apps.desktop.packaging import release as release_module
@@ -241,6 +278,7 @@ class ReleaseDeliveryCommandTest(unittest.TestCase):
         self.assertIn("LF", str(caught.exception))
 
     @staticmethod
+
     def _rehash_delivery_metadata(delivery):
         delivery = Path(delivery)
         summary_path = delivery / "RELEASE-MANIFEST.json"
@@ -295,6 +333,53 @@ class ReleaseDeliveryCommandTest(unittest.TestCase):
                 self.assertNotIn('"status": "passed"', verified.stdout)
                 self.assertIn("错误：", verified.stderr)
                 self.assertNotIn("Traceback", verified.stderr)
+
+    def test_verify_rejects_unsupported_zip_compression_without_traceback(self):
+        import zipfile
+
+        case = self.root / "unsupported-compression"
+        case.mkdir()
+        portable, installer = self.build_packages(case, "v1.8.0-rc.1")
+        delivery = case / "delivery"
+        finalized = self.command(
+            SCRIPT, "finalize", "--tag", "v1.8.0-rc.1", "--commit", COMMIT,
+            "--portable-dir", portable, "--installer-dir", installer,
+            "--output-dir", delivery,
+        )
+        self.assertEqual(0, finalized.returncode, finalized.stderr)
+
+        archive = next(delivery.glob("*.zip"))
+        raw = bytearray(archive.read_bytes())
+        # Patch local header compression method (offset +8) and central directory (offset +10) to 99 (unsupported).
+        with zipfile.ZipFile(archive) as source:
+            names = source.namelist()
+        self.assertTrue(names)
+        for sig, offset in ((b"PK\x03\x04", 8), (b"PK\x01\x02", 10)):
+            start = 0
+            while True:
+                idx = raw.find(sig, start)
+                if idx < 0:
+                    break
+                raw[idx + offset:idx + offset + 2] = (99).to_bytes(2, "little")
+                start = idx + 4
+        archive.write_bytes(bytes(raw))
+        actual_sha = hashlib.sha256(bytes(raw)).hexdigest()
+
+        sidecar = Path(str(archive) + ".manifest.json")
+        manifest = json.loads(sidecar.read_text(encoding="utf-8"))
+        manifest["archive_sha256"] = actual_sha
+        manifest["archive_size_bytes"] = archive.stat().st_size
+        sidecar.write_bytes(
+            json.dumps(manifest, ensure_ascii=False, indent=2, sort_keys=True).encode("utf-8") + b"\n")
+        Path(str(archive) + ".sha256").write_text(
+            f"{actual_sha} *{archive.name}\n", encoding="ascii")
+        self._rehash_delivery_metadata(delivery)
+
+        verified = self.command(SCRIPT, "verify", "--delivery-dir", delivery)
+        self.assertNotEqual(0, verified.returncode)
+        self.assertNotIn('"status": "passed"', verified.stdout)
+        self.assertIn("错误：", verified.stderr)
+        self.assertNotIn("Traceback", verified.stderr)
 
     def test_verify_rejects_self_consistently_rehashed_zip_missing_build_info_without_traceback(self):
         import zipfile

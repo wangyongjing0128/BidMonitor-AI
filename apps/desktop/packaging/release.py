@@ -6,6 +6,7 @@ import re
 import shutil
 import sys
 import zipfile
+import zlib
 from pathlib import Path
 
 
@@ -98,11 +99,19 @@ def finalize_delivery(tag, commit, portable_dir, installer_dir, output_dir):
     )
     _verify_package_identity(_read_json(archive_manifest_path), identity, "便携包")
     _verify_package_identity(_read_json(installer_manifest_path), identity, "安装器")
+    canonical_docs = {}
     for name, source in DOCUMENTS.items():
-        if not source.is_file() or not canonical_document_bytes(source).strip():
+        if not source.is_file():
             raise ReleaseCommandError(f"缺少非空发布文档：{name}")
-        # Decode as UTF-8 up front so non-UTF-8 docs fail before creating output.
-        canonical_document_bytes(source).decode("utf-8")
+        # Precheck once into memory before creating output so failures leave no half-created directory.
+        data = canonical_document_bytes(source)
+        if not data.strip() or b"\r" in data:
+            raise ReleaseCommandError(f"发布文档包含非规范 CR 字节或为空：{name}")
+        try:
+            data.decode("utf-8")
+        except UnicodeDecodeError as error:
+            raise ReleaseCommandError(f"发布文档不是有效 UTF-8：{name}：{error}") from None
+        canonical_docs[name] = data
 
     output = Path(output_dir).resolve()
     if output.exists():
@@ -118,8 +127,8 @@ def finalize_delivery(tag, commit, portable_dir, installer_dir, output_dir):
     }
     for name, source in package_sources.items():
         shutil.copyfile(source, output / name)
-    for name, source in DOCUMENTS.items():
-        (output / name).write_bytes(canonical_document_bytes(source))
+    for name, data in canonical_docs.items():
+        (output / name).write_bytes(data)
     asset_names = sorted(set(package_sources) | set(DOCUMENTS))
     assets = {name: _asset(output / name) for name in asset_names}
     manifest = {
@@ -276,7 +285,7 @@ def main(argv=None):
         return 0
     except (ReleaseCommandError, portable_package.CommandError,
             installer_package.CommandError, OSError, ValueError,
-            zipfile.BadZipFile) as error:
+            zipfile.BadZipFile, NotImplementedError, zlib.error) as error:
         print(f"错误：{error}", file=sys.stderr)
         return 1
 

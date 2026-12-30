@@ -34,6 +34,11 @@ on:
         type: boolean
         default: true
   push:
+    # Tag releases invoke this file via workflow_call in desktop-windows-release.yml; avoid duplicate tag UI runs.
+    branches:
+      - "**"
+    tags-ignore:
+      - "*"
     paths:
       - "apps/desktop/**"
       - ".github/workflows/desktop-windows-ui.yml"

@@ -67,6 +67,9 @@ class _StubMixin:
             raise tk.TclError("bad window path name")
         return self._title
 
+    def update_idletasks(self):
+        self.__dict__["_idle_calls"] = self.__dict__.get("_idle_calls", 0) + 1
+
 
 class StubRoot(_StubMixin, tk.Tk):
     def __init__(self):
@@ -186,7 +189,7 @@ class MappedWindowLookupTest(unittest.TestCase):
         StubButton(master=only_hidden, text="关闭", mapped=False, viewable=False)
         with self.assertRaises(AssertionError):
             smoke_module.find_by_text(only_hidden, "关闭", (tk.Button, ttk.Button))
-        self.assertIsNotNone(packed_forget)
+        self.assertEqual(0, packed_forget.winfo_ismapped())
 
     def test_visible_label_ignores_stale_and_unmapped_labels_and_keeps_exact_one_assertion(self):
         root = make_root()
@@ -303,18 +306,111 @@ class CloseAndWaitTest(unittest.TestCase):
         self.assertEqual([(0, 0)], calls_at_done)
         self.assertEqual([], root.after_queue, "next_step 只应触发一次，无残留轮询")
 
-    def test_close_and_wait_skips_click_when_dialog_already_destroyed(self):
+    def test_close_and_wait_fails_closed_when_dialog_already_destroyed(self):
         root = make_root()
         dialog = StubToplevel(master=root, title="检查更新", exists=False, mapped=False, viewable=False)
         button = StubButton(master=dialog, text="关闭")
         smoke = make_smoke(root)
         smoke.button = lambda text, parent=None: button
         done = []
-        smoke.close_and_wait(dialog, "关闭", lambda: done.append(True))
-        _pump(root)
+        with self.assertRaises(AssertionError):
+            smoke.close_and_wait(dialog, "关闭", lambda: done.append(True))
         self.assertEqual(0, button.invocations)
+        self.assertEqual([], done)
+
+    def test_assert_download_unavailable_keeps_original_ismapped_strictness(self):
+        root = make_root()
+        dialog = StubToplevel(master=root, title="检查更新", mapped=True, viewable=True)
+        # Simulated widget reporting itself mapped (winfo_ismapped==1) while not viewable via ancestor/property.
+        button = StubButton(master=dialog, text="打开下载页面", mapped=True, viewable=False)
+        smoke = make_smoke(root)
+        self.assertTrue(button.winfo_ismapped())
+        self.assertFalse(smoke_module.is_mapped_visible(button))
+        with self.assertRaises(AssertionError):
+            smoke.assert_download_unavailable(dialog)
+
+
+
+class WaitForToplevelTest(unittest.TestCase):
+    def test_wait_for_toplevel_ignores_unmapped_and_fires_once_when_mapped(self):
+        root = make_root()
+        top = StubToplevel(master=root, title="关于", mapped=False, viewable=False)
+        smoke = make_smoke(root)
+        done = []
+        smoke.wait_for_toplevel("关于", lambda: done.append(True))
+
+        _pump(root, 2)
+        self.assertEqual([], done, "尚未映射的同名 Toplevel 不得触发回调")
+        top._mapped = True
+        top._viewable = True
+        _pump(root)
+        self.assertEqual([True], done)
+        self.assertEqual([], root.after_queue)
+
+    def test_wait_for_toplevel_keeps_uniqueness_until_only_one_mapped_remains(self):
+        root = make_root()
+        first = StubToplevel(master=root, title="关于", mapped=True, viewable=True)
+        second = StubToplevel(master=root, title="关于", mapped=True, viewable=True)
+        smoke = make_smoke(root)
+        done = []
+        smoke.wait_for_toplevel("关于", lambda: done.append(True))
+
+        _pump(root, 3)
+        self.assertEqual([], done, "同名可见窗口多于 1 个时不得继续进入唯一性回调")
+        second._exists = False
+        second._mapped = False
+        second._viewable = False
+        _pump(root)
+        self.assertEqual([True], done)
+        self.assertIsNotNone(first)
+
+class LayoutFlushAndPrimaryErrorTest(unittest.TestCase):
+    def test_wait_for_toplevel_flushes_idle_map_tasks_before_checking_visibility(self):
+        root = make_root()
+        root.idle_flushes = 0
+
+        def fake_idle():
+            root.__dict__["idle_flushes"] = root.__dict__.get("idle_flushes", 0) + 1
+            # Simulate Tk idle map tasks: Toplevel mapped but child buttons map on later idle pass
+            top._mapped = True
+            top._viewable = True
+
+        root.update_idletasks = fake_idle
+        top = StubToplevel(master=root, title="网站源管理", mapped=False, viewable=False)
+        smoke = make_smoke(root)
+        done = []
+        smoke.wait_for_toplevel("网站源管理", lambda: done.append(True))
+
+        _pump(root)
+        self.assertGreaterEqual(root.idle_flushes, 1, "poll 必须先 flush 待处理的映射 idle 任务再判定可见性")
         self.assertEqual([True], done)
 
+    def test_fail_preserves_primary_failure_traceback_instead_of_overwriting(self):
+        root = make_root()
+        root.idle_tasks = []
+        root.after_idle = lambda callback: root.idle_tasks.append(callback)
+        root.destroy = lambda: None
+        smoke = make_smoke(root)
+        smoke.fail = lambda error: smoke_module.GuiSmoke.fail(smoke, error)
+        smoke.args = type("Args", (), {"functional_only": True})()
+        smoke.capture = lambda name, window=None: None
+        smoke.evidence = {"actions": [], "controls": [], "screenshots": []}
+
+        try:
+            raise AssertionError("PRIMARY_ROOT_CAUSE")
+        except AssertionError as error:
+            smoke.fail(error)
+        try:
+            raise AssertionError("SECONDARY_CASCADE_ASSERT")
+        except AssertionError as error:
+            smoke.fail(error)
+
+        self.assertEqual("AssertionError", smoke.evidence["error"]["type"])
+        self.assertIn("PRIMARY_ROOT_CAUSE", smoke.evidence["error"]["message"])
+        self.assertIn("PRIMARY_ROOT_CAUSE", smoke.evidence["error"]["traceback"])
+        self.assertNotIn("SECONDARY_CASCADE_ASSERT", smoke.evidence["error"]["message"])
+        self.assertEqual("failed", smoke.evidence["status"])
+        self.assertEqual(1, smoke.exit_code)
 
 
 if __name__ == "__main__":

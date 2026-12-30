@@ -202,6 +202,7 @@ jobs:
         id: finalize
         shell: pwsh
         run: |
+          $ErrorActionPreference = "Stop"
           python apps/desktop/packaging/release.py finalize `
             --tag $env:GITHUB_REF_NAME --commit $env:GITHUB_SHA `
             --portable-dir dist/release-input/portable `

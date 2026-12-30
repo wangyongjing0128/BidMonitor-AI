@@ -362,12 +362,29 @@ class GuiSmoke:
     def button(self, text, parent=None):
         return find_by_text(parent or self.root, text, (self.tk.Button, self.ttk.Button))
 
+    def wait_for_toplevel(self, title, callback):
+        """先 flush 布局/映射 idle 任务，再等同名已映射可见 Toplevel 恰好一个出现时回调。"""
+        def exactly_one_mapped():
+            try:
+                # SiteManagerDialog 等构造先映射 Toplevel 外壳再创建内部控件；只查外壳会把
+                # 尚未映射的子控件挡在 find_by_text 外。flush idle 映射任务不做定时器重入。
+                self.root.update_idletasks()
+            except self.tk.TclError:
+                return False
+            matches = [
+                widget for widget in walk_widgets(self.root)
+                if isinstance(widget, self.tk.Toplevel) and is_mapped_visible(widget)
+                and _safe_toplevel_title(widget) == title
+            ]
+            return len(matches) == 1
+
+        self.wait_until(exactly_one_mapped, callback, f"窗口已映射可见：{title}")
+
     def close_and_wait(self, dialog, button_text, next_step):
         """点击指定按钮后等待该弹窗及同名 Toplevel 真正销毁，再执行下一步。"""
         title = _safe_toplevel_title(dialog)
         if title is None:
-            self.schedule(next_step)
-            return
+            raise AssertionError("close_and_wait 目标弹窗在点击前已销毁或不存在，拒绝静默跳过关闭动作")
         self.activate(self.button(button_text, dialog))
 
         def fully_destroyed():
@@ -443,7 +460,7 @@ class GuiSmoke:
                 break
         else:
             raise AssertionError("找不到“关于”菜单")
-        self.schedule(self.verify_about, 150)
+        self.wait_for_toplevel("关于", self.verify_about)
 
     def verify_about(self):
         dialog = find_toplevel(self.root, "关于")
@@ -458,8 +475,11 @@ class GuiSmoke:
         self.reveal(self.button("关闭", dialog))
         self.checkpoint("关于窗口展示统一版本、开发标识和完整提交")
         self.capture("about-version", dialog)
+        self.close_and_wait(dialog, "关闭", self.finish_about_closed)
+
+    def finish_about_closed(self):
         assert self.updates.calls == 0
-        self.close_and_wait(dialog, "关闭", self.check_new_update)
+        self.check_new_update()
 
     def invoke_menu(self, label):
         menu = self.root.nametowidget(self.root.cget("menu"))
@@ -486,7 +506,7 @@ class GuiSmoke:
 
     def assert_download_unavailable(self, dialog):
         assert not any(
-            visible_text(widget, self.root) == "打开下载页面" and is_mapped_visible(widget)
+            visible_text(widget, self.root) == "打开下载页面" and widget.winfo_ismapped()
             for widget in walk_widgets(dialog)
             if isinstance(widget, (self.tk.Button, self.ttk.Button))
         )
@@ -516,21 +536,24 @@ class GuiSmoke:
         self.checkpoint("新版弹窗展示版本、完整提交、说明和可达操作", update_calls=self.updates.calls)
         self.capture("update-available", dialog)
         self.activate(self.button("打开下载页面", dialog))
-        self.schedule(self.cancel_update_download, 100)
+        self.wait_for_toplevel("确认打开下载页面", self.cancel_update_download)
 
     def cancel_update_download(self):
         dialog = find_toplevel(self.root, "确认打开下载页面")
         self.reveal(self.button("确认打开", dialog))
         self.reveal(self.button("取消", dialog))
         self.capture("update-download-confirmation", dialog)
+        self.close_and_wait(dialog, "取消", self.finish_cancel_download)
+
+    def finish_cancel_download(self):
         assert self.updates.opened == []
         self.checkpoint("取消下载入口确认不产生外部行为")
-        self.close_and_wait(dialog, "取消", self.reopen_update_download)
+        self.reopen_update_download()
 
     def reopen_update_download(self):
         update_dialog = find_toplevel(self.root, "检查更新")
         self.activate(self.button("打开下载页面", update_dialog))
-        self.schedule(self.confirm_update_download, 100)
+        self.wait_for_toplevel("确认打开下载页面", self.confirm_update_download)
 
     def confirm_update_download(self):
         dialog = find_toplevel(self.root, "确认打开下载页面")
@@ -619,7 +642,7 @@ class GuiSmoke:
         self.schedule(self.open_model_test_confirmation, 150)
 
     def open_model_test_confirmation(self):
-        self.schedule(self.verify_model_test_confirmation, 100)
+        self.wait_for_toplevel("模型简短请求与费用确认", self.verify_model_test_confirmation)
         self.activate(self.button("测试可用性"))
         self.wait_until(
             lambda: (not self.view._ai_api_busy and
@@ -658,7 +681,7 @@ class GuiSmoke:
             self.root, "启用 AI 智能分析 (二次筛选)", (self.ttk.Checkbutton,))
         self.activate(toggle)
         assert self.view.ai_enable_var.get()
-        self.schedule(self.verify_ai_enable_disclosure, 100)
+        self.wait_for_toplevel("AI 数据外发与费用确认", self.verify_ai_enable_disclosure)
         self.activate(self.button("保存 AI 配置"))
         loaded = self.application.load_config()
         assert loaded["ai"]["enable"]
@@ -704,7 +727,7 @@ class GuiSmoke:
         self.schedule(self.open_source_manager)
 
     def open_source_manager(self):
-        self.schedule(self.complete_source_manager, 150)
+        self.wait_for_toplevel("网站源管理", self.complete_source_manager)
         self.activate(self.button("⚙️ 管理监控网站 (内置/自定义)"))
         config = self.application.load_config()
         assert config["custom_sites"] == [{"name": SOURCE_NAME, "url": SOURCE_URL}]
@@ -735,7 +758,7 @@ class GuiSmoke:
         self.root.update_idletasks()
         self.reveal(self.button("✏️ 编辑", dialog))
         self.reveal(self.button("❌ 删除", dialog))
-        self.schedule(self.complete_custom_source, 150)
+        self.wait_for_toplevel("自定义网站", self.complete_custom_source)
         self.activate(self.button("➕ 添加", dialog))
         self.activate(self.button("保存并关闭", dialog))
 
@@ -852,7 +875,7 @@ class GuiSmoke:
     def run_review_states(self):
         self.view.ai_enable_var.set(True)
         # 再启用仍须遵守 #9：若确认摘要要求再次披露，就操作真实对话框而非绕过。
-        self.schedule(self.verify_ai_enable_disclosure, 100)
+        self.wait_for_toplevel("AI 数据外发与费用确认", self.verify_ai_enable_disclosure)
         self.activate(self.button("保存 AI 配置"))
         assert self.application.load_config()["ai"]["enable"] is True
         self.activate(self.button("🔍 立即检索"))
@@ -879,7 +902,7 @@ class GuiSmoke:
                 break
         else:
             raise AssertionError("找不到“历史结果”菜单")
-        self.schedule(self.verify_history, 200)
+        self.wait_for_toplevel("历史结果 · 查询与导出", self.verify_history)
 
     def verify_history(self):
         dialog = find_toplevel(self.root, "历史结果 · 查询与导出")
@@ -968,6 +991,8 @@ class GuiSmoke:
         self.finish(0)
 
     def fail(self, error):
+        if self.finished:
+            return
         self.evidence["status"] = "failed"
         self.evidence["windows_acceptance"] = "not_passed"
         self.evidence["error"] = {"type": type(error).__name__, "message": str(error),
