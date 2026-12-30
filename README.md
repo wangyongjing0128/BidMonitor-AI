@@ -98,6 +98,25 @@ python -m apps.desktop.bidmonitor_desktop.main --history
 
 支持自定义网站、普通/浏览器采集、AI模型列表与实际调用检测、历史结果查询和CSV导出、规则预览及通知重试。至少启用一个有效来源；填写 AI 信息本身不会配置采集来源。模型列表不保证每个模型都有调用权限，调用检测可能消耗接口额度。
 
+### Windows 每用户安装、手动更新与卸载
+
+Windows 安装器使用 Inno Setup 和同一 PyInstaller `onedir` 运行文件，默认安装到当前用户 `%LOCALAPPDATA%\Programs\BidMonitor\Desktop`，不要求管理员权限。普通配置、数据库和默认日志始终使用 `%LOCALAPPDATA%\BidMonitor\Desktop`；显式 `BIDMONITOR_DESKTOP_HOME` 仍优先。安装包只含运行所需 onedir、安装标记、版本身份和 MIT 许可证，不含源码仓库、测试文档、开发缓存、用户数据或秘密配置。
+
+从「检查更新」主动查询发布方 Fork 后，有合规安装器资产的 Release 会显示“下载并校验安装器”。用户先确认下载并选择目录，应用核对 Release 资产的大小和 SHA-256；随后还需独立点击“确认运行安装器”。启动前再次核验文件，安装器以正常交互方式运行，不静默安装。没有可校验资产时仍可确认后打开 Release 页面手动下载。
+
+用户确认运行升级安装器后，旧应用在程序文件替换前自动执行 `--prepare-upgrade`：普通配置和 SQLite 数据库备份保存到 `%LOCALAPPDATA%\BidMonitor\Desktop\backups\upgrades\`，并重新验证配置、逐项 SHA-256 和数据库完整性。旧程序目录中的数据先完成同样的备份，再受控迁移到安装数据目录；旧目录不删除，冲突数据不自动合并。备份或迁移失败会中止升级并保留可恢复数据。故障后可从「数据管理 → 验证并恢复备份」选择该 ZIP，或使用真实安装版命令：
+
+```powershell
+& "$env:LOCALAPPDATA\Programs\BidMonitor\Desktop\BidMonitorDesktop.exe" `
+  --restore-backup "<升级备份.zip>" --yes
+```
+
+恢复后重启应用并核对公告和普通设置；秘密不进入普通备份，旧目录迁移后需要重新授权秘密。默认卸载只移除程序，保留配置、数据库、日志和备份。交互卸载需要另行选择并二次确认才会删除界面所示桌面数据目录；自动化场景必须独立提供精确参数 `/DELETEDATA=彻底删除桌面数据`。错误短语会中止，删除仍由桌面 Module 执行，不触及其他应用上下文。
+
+每个安装器旁边提供 `.sha256` 和逐项 `.manifest.json`。当前允许不购买商业签名证书；Windows SmartScreen 可能因此显示未知发布者，应先核对发布方提供的 SHA-256，而不是信任自签名证书。构建器保留可选 `--sign-tool <Inno 已配置工具名>`，供未来使用合法签名凭据，默认不读取证书或秘密。
+
+版本只由 `apps/desktop/bidmonitor_desktop/version.py` 派生：开发构建为 `1.8.0-dev`，Release Candidate 通过同一文件的 `RELEASE_CHANNEL="release-candidate"` 与 `RELEASE_CANDIDATE=N` 派生为 `1.8.0-rc.N`，正式版为 `1.8.0`。窗口/关于、便携包、安装器和未来 Release 必须使用这一身份，不能分别手改显示版本。
+
 ### 桌面本机备份、恢复与彻底删除
 
 GUI 的「数据管理」菜单提供创建并验证备份、验证并恢复备份、导出诊断和彻底删除数据。CLI 使用同一桌面 Module：
@@ -183,7 +202,7 @@ PYTHONPATH=. .venv/bin/python scripts/verify_source_catalogue.py
 - 桌面 JSON 为所选目录的 `user_config.json`，YAML 为 `config/config.yaml`，数据库为 `data/bids.db`，默认 GUI 日志为 `output_log.txt`；不会读取工作台的父目录配置。
 - 桌面没有安装标记时默认便携模式。程序目录中的 `.bidmonitor-installed` 标记表示安装模式；也可用 `BIDMONITOR_DESKTOP_MODE=portable` 或 `installed` 明确选择。安装器应在安装目录写入该标记，便携包不得包含它。
 - `BIDMONITOR_DESKTOP_HOME` 优先于模式、安装标记和旧目录识别。启动程序前设置变量，不要在运行中切换路径。
-- GUI 与 CLI 对同目录配置使用一致选择：已有 `user_config.json` 时共同使用 JSON，否则使用已有 `config/config.yaml`；两者都缺失时才保留 GUI JSON / CLI YAML 的各自初始默认。双文件并存因此明确由 JSON 优先，需要继续使用旧 YAML 时须显式 `--config`。秘密命名空间随实际选择的配置文件路径确定，切换格式可能需要重新授权。`--config` 或 Module 显式 `config_file` 始终优先。安装模式检测到程序目录中的旧配置或数据库时，可以读取配置和历史；旧目录只有 JSON 或 YAML 其中一种时，GUI 与 CLI 都会回退读取实际存在的那一份。保存、采集与清除历史会提示先进入受控迁移；默认日志仍写入 LOCALAPPDATA，配置日志若指向安装目录会被拒绝。若旧库带尚未检查点的非空 WAL，只读查询会在连接前停止并提示关闭旧程序和受控迁移，不会为读取而创建 SHM。若旧目录与已有安装数据并存，则显示冲突诊断、读取安装数据并暂停写入，绝不自动合并。
+- GUI 与 CLI 对同目录配置使用一致选择：已有 `user_config.json` 时共同使用 JSON，否则使用已有 `config/config.yaml`；两者都缺失时才保留 GUI JSON / CLI YAML 的各自初始默认。双文件并存因此明确由 JSON 优先，需要继续使用旧 YAML 时须显式 `--config`。秘密命名空间随实际选择的配置文件路径确定，切换格式可能需要重新授权。`--config` 或 Module 显式 `config_file` 始终优先。安装模式检测到程序目录中的旧配置或数据库时，可以读取配置和历史；旧目录只有 JSON 或 YAML 其中一种时，GUI 与 CLI 都会回退读取实际存在的那一份。保存、采集与清除历史会提示先进入受控迁移；默认日志仍写入 LOCALAPPDATA，配置日志若指向安装目录会被拒绝。若旧库带尚未检查点的非空 WAL，只读查询会在连接前停止并提示关闭旧程序和受控迁移，不会为读取而创建 SHM。若旧目录与已有安装数据并存，则显示冲突诊断、读取安装数据并暂停写入，绝不自动合并。只有升级准备的受控迁移成功后，`legacy-migration.json` 回执才将该旧目录标记为已迁移；普通并存状态不会被回执以外的文件静默解除。
 - 非法 `BIDMONITOR_DESKTOP_MODE` 即使同时设置显式目录也会明确报错；GUI 对这类启动路径错误提供中文控制台信息，并在显示服务可用时弹出中文提示。
 - GUI 启动日志显示实际数据目录。CLI 可执行 `python -m apps.desktop.bidmonitor_desktop.main --data-paths` 查看模式、配置、数据库、默认日志和迁移状态；该命令只读，不启动采集，也不能与采集、来源、邮件或历史动作组合。
 - CLI 的相对 `logging.file` 同样相对实际桌面数据目录；工作台显式传入的数据库路径优先，其次是 `BIDMONITOR_DB`，再根据所选运行目录确定路径。

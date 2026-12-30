@@ -1,0 +1,696 @@
+{
+  "schema_version": 4,
+  "issue": 9,
+  "merged_issues": [
+    2,
+    3,
+    4,
+    5,
+    6,
+    7,
+    9
+  ],
+  "mode": "functional_only",
+  "status": "passed",
+  "windows_acceptance": "not_run_functional_only",
+  "requested_scale_percent": 150,
+  "platform": "Linux-6.8.0-147-generic-x86_64-with-glibc2.39",
+  "python": "3.12.3 (main, Dec 15 2026, 18:28:39) [GCC 13.3.0]",
+  "started_at": "2026-12-29T15:14:16.594438+00:00",
+  "actions": [
+    {
+      "name": "窗口标题使用统一开发版本和完整提交",
+      "status": "passed",
+      "version": {
+        "version": "1.8.0",
+        "display_version": "1.8.0-dev",
+        "release_channel": "development",
+        "release_candidate": null,
+        "development": true,
+        "commit": "aa224b6cd152e44923dad539a034204d0883ae83",
+        "window_title": "招标信息监控系统 · 1.8.0-dev · 开发构建 · aa224b6cd152e44923dad539a034204d0883ae83"
+      }
+    },
+    {
+      "name": "关于窗口展示统一版本、开发标识和完整提交",
+      "status": "passed"
+    },
+    {
+      "name": "新版弹窗展示版本、完整提交、说明和可达操作",
+      "status": "passed",
+      "update_calls": 1
+    },
+    {
+      "name": "取消下载入口确认不产生外部行为",
+      "status": "passed"
+    },
+    {
+      "name": "用户二次确认后仅打开 Fork Release 入口",
+      "status": "passed",
+      "opened": [
+        "https://github.com/wangyongjing0128/BidMonitor-AI/releases/tag/v1.8.1"
+      ]
+    },
+    {
+      "name": "无新版与新版结果不同且不提供下载按钮",
+      "status": "passed"
+    },
+    {
+      "name": "网络失败与无新版结果不同且原因真实",
+      "status": "passed"
+    },
+    {
+      "name": "非法响应与网络失败、无新版结果不同",
+      "status": "passed"
+    },
+    {
+      "name": "GUI 筛选标准与 AI Key 经 Module 分别保存，日志保持遮蔽",
+      "status": "passed"
+    },
+    {
+      "name": "模型测试已说明费用，短请求经确定性 Adapter 且不自动启用正式筛选",
+      "status": "passed"
+    },
+    {
+      "name": "首次启用完整展示端点、完整标题、正文前 800 字符、标准和费用责任",
+      "status": "passed"
+    },
+    {
+      "name": "普通保存保留自定义标准；后续采集保持 AI 关闭",
+      "status": "passed"
+    },
+    {
+      "name": "GUI 空来源启动前配置错误可见",
+      "status": "passed",
+      "crawler_calls": 0
+    },
+    {
+      "name": "GUI 保存一个来源并区分未验证状态",
+      "status": "passed",
+      "source": "https://example.test/notices"
+    },
+    {
+      "name": "GUI 单次采集、最近验证时间可见并由 Interface 查看结果",
+      "status": "passed",
+      "history_total": 1
+    },
+    {
+      "name": "GUI 停止运行且控件恢复",
+      "status": "passed",
+      "history_total": 1
+    },
+    {
+      "name": "GUI 异常状态可见且控件恢复",
+      "status": "passed"
+    },
+    {
+      "name": "异常后无需重启即可再次采集",
+      "status": "passed",
+      "history_total": 2
+    },
+    {
+      "name": "GUI 部分采集及不完整结果提示可见",
+      "status": "passed"
+    },
+    {
+      "name": "GUI 实时失败可见且不刷新最近验证时间",
+      "status": "passed"
+    },
+    {
+      "name": "历史窗口可见两条采集结果",
+      "status": "passed",
+      "visible_titles": [
+        "无人机巡检服务采购公告",
+        "无人机设备采购公告"
+      ]
+    }
+  ],
+  "controls": [
+    {
+      "text": "关闭",
+      "x": 304,
+      "y": 510,
+      "width": 112,
+      "height": 39,
+      "visible_in_scroll_viewport": true
+    },
+    {
+      "text": "关闭",
+      "x": 304,
+      "y": 510,
+      "width": 112,
+      "height": 39,
+      "visible_in_scroll_viewport": true
+    },
+    {
+      "text": "打开下载页面",
+      "x": 24,
+      "y": 503,
+      "width": 121,
+      "height": 39,
+      "visible_in_scroll_viewport": true
+    },
+    {
+      "text": "关闭",
+      "x": 515,
+      "y": 503,
+      "width": 121,
+      "height": 39,
+      "visible_in_scroll_viewport": true
+    },
+    {
+      "text": "打开下载页面",
+      "x": 24,
+      "y": 503,
+      "width": 121,
+      "height": 39,
+      "visible_in_scroll_viewport": true
+    },
+    {
+      "text": "确认打开",
+      "x": 415,
+      "y": 223,
+      "width": 121,
+      "height": 39,
+      "visible_in_scroll_viewport": true
+    },
+    {
+      "text": "取消",
+      "x": 282,
+      "y": 223,
+      "width": 121,
+      "height": 39,
+      "visible_in_scroll_viewport": true
+    },
+    {
+      "text": "取消",
+      "x": 282,
+      "y": 223,
+      "width": 121,
+      "height": 39,
+      "visible_in_scroll_viewport": true
+    },
+    {
+      "text": "打开下载页面",
+      "x": 24,
+      "y": 503,
+      "width": 121,
+      "height": 39,
+      "visible_in_scroll_viewport": true
+    },
+    {
+      "text": "确认打开",
+      "x": 415,
+      "y": 223,
+      "width": 121,
+      "height": 39,
+      "visible_in_scroll_viewport": true
+    },
+    {
+      "text": "关闭",
+      "x": 515,
+      "y": 503,
+      "width": 121,
+      "height": 39,
+      "visible_in_scroll_viewport": true
+    },
+    {
+      "text": "关闭",
+      "x": 515,
+      "y": 503,
+      "width": 121,
+      "height": 39,
+      "visible_in_scroll_viewport": true
+    },
+    {
+      "text": "关闭",
+      "x": 515,
+      "y": 503,
+      "width": 121,
+      "height": 39,
+      "visible_in_scroll_viewport": true
+    },
+    {
+      "text": "更新检查请求失败，无法确认是否有新版本。请检查网络连接；如遇 HTTP 错误或限流，请稍后主动重试。",
+      "x": 18,
+      "y": 102,
+      "width": 624,
+      "height": 38,
+      "visible_in_scroll_viewport": true
+    },
+    {
+      "text": "具体原因：确定性 DNS 失败",
+      "x": 18,
+      "y": 181,
+      "width": 624,
+      "height": 21,
+      "visible_in_scroll_viewport": true
+    },
+    {
+      "text": "关闭",
+      "x": 515,
+      "y": 503,
+      "width": 121,
+      "height": 39,
+      "visible_in_scroll_viewport": true
+    },
+    {
+      "text": "关闭",
+      "x": 515,
+      "y": 503,
+      "width": 121,
+      "height": 39,
+      "visible_in_scroll_viewport": true
+    },
+    {
+      "text": "更新检查收到非法响应，无法确认是否有新版本。请稍后重试或联系发布方。",
+      "x": 18,
+      "y": 102,
+      "width": 624,
+      "height": 21,
+      "visible_in_scroll_viewport": true
+    },
+    {
+      "text": "具体原因：确定性非法 JSON",
+      "x": 18,
+      "y": 164,
+      "width": 624,
+      "height": 21,
+      "visible_in_scroll_viewport": true
+    },
+    {
+      "text": "关闭",
+      "x": 515,
+      "y": 503,
+      "width": 121,
+      "height": 39,
+      "visible_in_scroll_viewport": true
+    },
+    {
+      "text": "关闭",
+      "x": 515,
+      "y": 503,
+      "width": 121,
+      "height": 39,
+      "visible_in_scroll_viewport": true
+    },
+    {
+      "text": "保存 AI 配置",
+      "x": 37,
+      "y": 288,
+      "width": 121,
+      "height": 39,
+      "visible_in_scroll_viewport": true
+    },
+    {
+      "text": "",
+      "x": 37,
+      "y": 52,
+      "width": 622,
+      "height": 159,
+      "visible_in_scroll_viewport": true
+    },
+    {
+      "text": "测试可用性",
+      "x": 533,
+      "y": 52,
+      "width": 121,
+      "height": 39,
+      "visible_in_scroll_viewport": true
+    },
+    {
+      "text": "确认并发送简短测试",
+      "x": 20,
+      "y": 626,
+      "width": 148,
+      "height": 39,
+      "visible_in_scroll_viewport": true
+    },
+    {
+      "text": "确认并发送简短测试",
+      "x": 20,
+      "y": 626,
+      "width": 148,
+      "height": 39,
+      "visible_in_scroll_viewport": true
+    },
+    {
+      "text": "启用 AI 智能分析 (二次筛选)",
+      "x": 37,
+      "y": 52,
+      "width": 197,
+      "height": 23,
+      "visible_in_scroll_viewport": true
+    },
+    {
+      "text": "保存 AI 配置",
+      "x": 37,
+      "y": 480,
+      "width": 121,
+      "height": 39,
+      "visible_in_scroll_viewport": true
+    },
+    {
+      "text": "确认并启用 AI",
+      "x": 20,
+      "y": 626,
+      "width": 121,
+      "height": 39,
+      "visible_in_scroll_viewport": true
+    },
+    {
+      "text": "确认并启用 AI",
+      "x": 20,
+      "y": 626,
+      "width": 121,
+      "height": 39,
+      "visible_in_scroll_viewport": true
+    },
+    {
+      "text": "",
+      "x": 37,
+      "y": 221,
+      "width": 622,
+      "height": 159,
+      "visible_in_scroll_viewport": true
+    },
+    {
+      "text": "保存 AI 配置",
+      "x": 37,
+      "y": 480,
+      "width": 121,
+      "height": 39,
+      "visible_in_scroll_viewport": true
+    },
+    {
+      "text": "🔍 立即检索",
+      "x": 354,
+      "y": 639,
+      "width": 146,
+      "height": 39,
+      "visible_in_scroll_viewport": true
+    },
+    {
+      "text": "没有有效的采集来源，本轮未抓取网站。请在网站源管理中添加并保存自定义网站，或启用内置网站；已登记不代表已验证或完整覆盖。",
+      "x": 37,
+      "y": 52,
+      "width": 622,
+      "height": 34,
+      "visible_in_scroll_viewport": true
+    },
+    {
+      "text": "⚙️ 管理监控网站 (内置/自定义)",
+      "x": 37,
+      "y": 52,
+      "width": 622,
+      "height": 45,
+      "visible_in_scroll_viewport": true
+    },
+    {
+      "text": "✅ 全选",
+      "x": 87,
+      "y": 291,
+      "width": 121,
+      "height": 39,
+      "visible_in_scroll_viewport": true
+    },
+    {
+      "text": "❌ 取消全选",
+      "x": 218,
+      "y": 291,
+      "width": 121,
+      "height": 39,
+      "visible_in_scroll_viewport": true
+    },
+    {
+      "text": "取消",
+      "x": 378,
+      "y": 693,
+      "width": 121,
+      "height": 39,
+      "visible_in_scroll_viewport": true
+    },
+    {
+      "text": "✏️ 编辑",
+      "x": 223,
+      "y": 617,
+      "width": 121,
+      "height": 39,
+      "visible_in_scroll_viewport": true
+    },
+    {
+      "text": "❌ 删除",
+      "x": 354,
+      "y": 617,
+      "width": 121,
+      "height": 39,
+      "visible_in_scroll_viewport": true
+    },
+    {
+      "text": "➕ 添加",
+      "x": 92,
+      "y": 617,
+      "width": 121,
+      "height": 39,
+      "visible_in_scroll_viewport": true
+    },
+    {
+      "text": "取消",
+      "x": 367,
+      "y": 518,
+      "width": 121,
+      "height": 39,
+      "visible_in_scroll_viewport": true
+    },
+    {
+      "text": "确定",
+      "x": 226,
+      "y": 518,
+      "width": 121,
+      "height": 39,
+      "visible_in_scroll_viewport": true
+    },
+    {
+      "text": "保存并关闭",
+      "x": 519,
+      "y": 693,
+      "width": 121,
+      "height": 39,
+      "visible_in_scroll_viewport": true
+    },
+    {
+      "text": "已登记来源 1 个（有效 1 个）；已验证来源 0 个。登记不代表实际可用或完整覆盖。",
+      "x": 37,
+      "y": 105,
+      "width": 622,
+      "height": 19,
+      "visible_in_scroll_viewport": true
+    },
+    {
+      "text": "🔍 立即检索",
+      "x": 354,
+      "y": 447,
+      "width": 146,
+      "height": 39,
+      "visible_in_scroll_viewport": true
+    },
+    {
+      "text": "确定性 UI 来源：最近采集成功；最近验证：2026-12-29T15:14:20.594692+00:00。不代表以后持续可用或完整覆盖",
+      "x": 37,
+      "y": 52,
+      "width": 622,
+      "height": 49,
+      "visible_in_scroll_viewport": true
+    },
+    {
+      "text": "🔍 立即检索",
+      "x": 354,
+      "y": 447,
+      "width": 146,
+      "height": 39,
+      "visible_in_scroll_viewport": true
+    },
+    {
+      "text": "■ 停止",
+      "x": 213,
+      "y": 446,
+      "width": 131,
+      "height": 41,
+      "visible_in_scroll_viewport": true
+    },
+    {
+      "text": "🔍 立即检索",
+      "x": 354,
+      "y": 447,
+      "width": 146,
+      "height": 39,
+      "visible_in_scroll_viewport": true
+    },
+    {
+      "text": "🔍 立即检索",
+      "x": 354,
+      "y": 447,
+      "width": 146,
+      "height": 39,
+      "visible_in_scroll_viewport": true
+    },
+    {
+      "text": "🔍 立即检索",
+      "x": 354,
+      "y": 462,
+      "width": 146,
+      "height": 39,
+      "visible_in_scroll_viewport": true
+    },
+    {
+      "text": "已登记来源 1 个（有效 1 个）；已验证来源 1 个。登记不代表实际可用或完整覆盖。最近部分采集 1 个，结果可能不完整。",
+      "x": 37,
+      "y": 52,
+      "width": 622,
+      "height": 34,
+      "visible_in_scroll_viewport": true
+    },
+    {
+      "text": "确定性 UI 来源：最近仅完成部分采集：只读取到部分公告；最近验证：2026-12-29T15:14:21.971768+00:00",
+      "x": 37,
+      "y": 88,
+      "width": 622,
+      "height": 49,
+      "visible_in_scroll_viewport": true
+    },
+    {
+      "text": "🔍 立即检索",
+      "x": 354,
+      "y": 447,
+      "width": 146,
+      "height": 39,
+      "visible_in_scroll_viewport": true
+    },
+    {
+      "text": "已登记来源 1 个（有效 1 个）；已验证来源 1 个。登记不代表实际可用或完整覆盖。最近来源失败 1 个，结果可能不完整。",
+      "x": 37,
+      "y": 52,
+      "width": 622,
+      "height": 34,
+      "visible_in_scroll_viewport": true
+    },
+    {
+      "text": "确定性 UI 来源：最近采集失败：确定性 UI 实时失败；最近验证：2026-12-29T15:14:21.971768+00:00",
+      "x": 37,
+      "y": 88,
+      "width": 622,
+      "height": 34,
+      "visible_in_scroll_viewport": true
+    }
+  ],
+  "screenshots": [
+    {
+      "path": "01-ready.png",
+      "sha256": "cc67ccdf90e6f959f1ba974c50535c5169fed626fd18c6d282f1c86fe73decf6"
+    },
+    {
+      "path": "02-about-version.png",
+      "sha256": "b06e91704f8188aa0f52f8a28323f59abb88a9f479ccbf290d02d0fb7442b225"
+    },
+    {
+      "path": "03-update-available.png",
+      "sha256": "b579dc6bfaf4804e68846aeaa36d64b890a5aa41358b840fea25a3d4629dedb5"
+    },
+    {
+      "path": "04-update-download-confirmation.png",
+      "sha256": "764fadf1cf041a22655248e043bf08581c7ae74cc62be03d68ce002e769dfea0"
+    },
+    {
+      "path": "05-update-none.png",
+      "sha256": "ef7c97e66a10dbb445fa50c24e900f4210c65a939a0a422759666a03e80bdd09"
+    },
+    {
+      "path": "06-update-network-error.png",
+      "sha256": "d558ff7689e079ffd6998e442b2c6bed8d94f0f4bef2e776d85fa00436efdc48"
+    },
+    {
+      "path": "07-update-invalid-response.png",
+      "sha256": "79d18193e66e6ecfb8c903da446d50bf0a2ed5e36a17995bddc617cbabc3a494"
+    },
+    {
+      "path": "08-ai-criteria-visible.png",
+      "sha256": "d9a68d136fc79a8a74c4bc660998fb289b18aa5e8b1328ff05b3975a473704d1"
+    },
+    {
+      "path": "09-ai-model-test-disclosure.png",
+      "sha256": "9d1dc571d1c5666fd1afdb2dce25557c951a6fdebdff808bd5ea133fb5809160"
+    },
+    {
+      "path": "10-ai-model-test-finished.png",
+      "sha256": "81d3f77a0a2f373b1249e138d67dd74765e2a3a428b97de4218a91b6b942a806"
+    },
+    {
+      "path": "11-ai-enable-disclosure.png",
+      "sha256": "8732e9f15c6a7a9a3b31b48325146f397588a939adad8c0c260d26b4af728448"
+    },
+    {
+      "path": "12-ai-enabled-after-confirmation.png",
+      "sha256": "d9a68d136fc79a8a74c4bc660998fb289b18aa5e8b1328ff05b3975a473704d1"
+    },
+    {
+      "path": "13-empty-source-error.png",
+      "sha256": "f83db6bc106399effa20ef3505d0ac9e7c3f5278ebe27187ccf7bb6662fbdfba"
+    },
+    {
+      "path": "14-source-saved.png",
+      "sha256": "6d5105c0b007d77948c51200c908a41ba97036f6d6ac1daef5e3bacf2c62710c"
+    },
+    {
+      "path": "15-first-result.png",
+      "sha256": "b965f869c07df581cd896d9d1a2bb30ad18bdc17b6bae10016180ae01aafef13"
+    },
+    {
+      "path": "16-stopped.png",
+      "sha256": "e647d51968f32dbe3384bae230ad9f2d32b976aa94d98596b5dee042f2330882"
+    },
+    {
+      "path": "17-exception.png",
+      "sha256": "c16d86bc47682faf25fb2441dca8115479beba12e1eeaabf17ef28983e42ad31"
+    },
+    {
+      "path": "18-partial-source.png",
+      "sha256": "eb00303e8206cc2b00a7f73b893bc03732c12c193d72930a57cecba6e277364b"
+    },
+    {
+      "path": "19-source-failure.png",
+      "sha256": "21b0575925fb48d4235b29d588aa25db9e0e2be77dfe8b67ee5bc59c6cd099e3"
+    },
+    {
+      "path": "20-history.png",
+      "sha256": "aa8b11bbde21307bddfa898e0773a380aaa5ec3f114666fbf5428ca99d521bd5"
+    }
+  ],
+  "external_effects": {
+    "network": "none; deterministic crawler and Releases Adapters",
+    "notifications": "none; in-memory no-network Adapter",
+    "updates": "none; four deterministic results and in-memory page opener",
+    "credentials": "process-local isolated Adapter only; no OS/private credential reads",
+    "ai": "deterministic Adapter only; no real model endpoint"
+  },
+  "actual_dpi": null,
+  "window": {
+    "width": 720,
+    "height": 920,
+    "screen_width": 1280,
+    "screen_height": 1024,
+    "tk_scaling": 1.3894017094017093
+  },
+  "history": {
+    "total": 2,
+    "titles": [
+      "无人机设备采购公告",
+      "无人机巡检服务采购公告"
+    ]
+  },
+  "notification_adapter_calls": 4,
+  "update_adapter_calls": 4,
+  "update_opened": [
+    "https://github.com/wangyongjing0128/BidMonitor-AI/releases/tag/v1.8.1"
+  ],
+  "completed_at": "2026-12-29T15:14:22.885877+00:00"
+}

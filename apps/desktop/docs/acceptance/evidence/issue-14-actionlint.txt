@@ -1,0 +1,6 @@
+2026-12-29
+Command: /tmp/opencode/actionlint-1.7.7 .github/workflows/*.yml
+Scope: desktop-windows-installer.yml, desktop-windows-portable.yml, desktop-windows-ui.yml, workbench.yml
+Exit status: 0
+Diagnostics: none
+Boundary: static workflow validation only; no Windows run was performed locally.

@@ -1,5 +1,6 @@
 """桌面版统一入口：无参数启动 GUI，有参数时提供同一应用的 CLI。"""
 import sys
+from contextlib import ExitStack
 
 
 def _configure_standard_streams():
@@ -35,6 +36,17 @@ def main(argv=None):
             pass
         return 1
 
-    from .gui import MonitorGUI
-    app = MonitorGUI(application=application)
-    return app.run()
+    stack = ExitStack()
+    try:
+        stack.enter_context(application.operation_guard())
+    except RuntimeError as error:
+        print(f"桌面版启动失败：{error}", file=sys.stderr)
+        stack.close()
+        return 1
+    try:
+        from .gui import MonitorGUI
+        app = MonitorGUI(application=application)
+        return app.run()
+    finally:
+        stack.close()
+        application.close()

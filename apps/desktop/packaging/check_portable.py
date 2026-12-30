@@ -356,7 +356,8 @@ def run_core_flow(args, evidence):
                 executable.with_name("BUILD-INFO.json").read_text(encoding="utf-8"))
             packaged_version = BuildVersion(
                 commit=build_info["commit"],
-                development=build_info["release_channel"] == "development",
+                channel=build_info["release_channel"],
+                candidate=build_info.get("release_candidate"),
             )
             expected_window_title = packaged_version.as_dict()["window_title"]
             evidence["package_version_identity"] = {

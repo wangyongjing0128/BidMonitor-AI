@@ -1,0 +1,375 @@
+import contextlib
+import hashlib
+import io
+import json
+import os
+import sys
+import tempfile
+import unittest
+import zipfile
+from pathlib import Path
+from unittest.mock import patch
+
+from apps.desktop.bidmonitor_desktop.application import DesktopApplication
+from apps.desktop.bidmonitor_desktop.main import main
+from apps.desktop.tests.test_application import StaticCrawler
+from apps.desktop.tests.test_credentials import IsolatedCredentialStore
+
+
+class InstallerUpgradeTest(unittest.TestCase):
+    def setUp(self):
+        self.temporary_directory = tempfile.TemporaryDirectory()
+        self.root = Path(self.temporary_directory.name)
+        self.home = self.root / "installed-data"
+        self.applications = []
+
+    def tearDown(self):
+        for application in self.applications:
+            application.close()
+        self.temporary_directory.cleanup()
+
+    def application(self, home=None):
+        application = DesktopApplication(
+            home=home or self.home,
+            crawler_factory=lambda config: [StaticCrawler()],
+            credential_store=IsolatedCredentialStore(),
+            clock=lambda: "2026-12-29T14:00:00+00:00",
+        )
+        self.applications.append(application)
+        return application
+
+    @staticmethod
+    def config():
+        return {
+            "keywords": "无人机",
+            "exclude": "",
+            "must_contain": "",
+            "enabled_sites": [],
+            "custom_sites": [{"name": StaticCrawler.name, "url": "https://example.test/notices"}],
+            "use_selenium": False,
+            "contacts": [],
+            "email_enabled": False,
+            "sms_enabled": False,
+            "wechat_enabled": False,
+            "voice_enabled": False,
+            "ai": {"enable": False},
+            "logging": {"file": "output_log.txt"},
+        }
+
+    def populate(self, application):
+        application.save_config(self.config())
+        self.assertEqual(1, application.run_once(application.snapshot())["new_count"])
+
+    def test_prepare_upgrade_creates_and_verifies_backup_without_changing_live_data(self):
+        application = self.application()
+        self.populate(application)
+        before_config = application.config_file.read_bytes()
+        before_database = hashlib.sha256(application.database_file.read_bytes()).hexdigest()
+
+        result = application.prepare_upgrade()
+
+        self.assertEqual("backed_up", result["status"])
+        self.assertTrue(result["verified"])
+        self.assertEqual("not_required", result["migration"])
+        backup = Path(result["backup_file"])
+        self.assertEqual(application.home / "backups" / "upgrades", backup.parent)
+        self.assertTrue(backup.is_file())
+        self.assertEqual("valid", application.verify_backup(backup)["status"])
+        self.assertEqual(before_config, application.config_file.read_bytes())
+        self.assertEqual(
+            before_database, hashlib.sha256(application.database_file.read_bytes()).hexdigest())
+        self.assertEqual(["无人机巡检服务采购公告"], [
+            row["title"] for row in application.query_history()[1]
+        ])
+
+
+    def test_legacy_install_data_is_backed_up_migrated_and_readable_after_restart(self):
+        program = self.root / "program"
+        legacy = program / "original_desktop"
+        local_app_data = self.root / "local-app-data"
+        program.mkdir()
+        (program / ".bidmonitor-installed").write_text("installed\n", encoding="utf-8")
+        old = self.application(home=legacy)
+        self.populate(old)
+        old.close()
+        legacy_before = {
+            str(path.relative_to(legacy)): hashlib.sha256(path.read_bytes()).hexdigest()
+            for path in legacy.rglob("*") if path.is_file()
+        }
+
+        environment = {
+            "LOCALAPPDATA": str(local_app_data),
+            "BIDMONITOR_DESKTOP_MODE": "installed",
+        }
+        with patch.dict(os.environ, environment, clear=True), \
+                patch.object(sys, "executable", str(program / "BidMonitorDesktop.exe")), \
+                patch.object(sys, "frozen", True, create=True):
+            upgrading = DesktopApplication(
+                crawler_factory=lambda config: [StaticCrawler()],
+                credential_store=IsolatedCredentialStore(),
+                clock=lambda: "2026-12-29T14:00:00+00:00",
+            )
+            self.applications.append(upgrading)
+            self.assertTrue(upgrading.data_diagnostics()["migration_required"])
+
+            result = upgrading.prepare_upgrade()
+
+            self.assertEqual("backed_up", result["status"])
+            self.assertEqual("migrated", result["migration"])
+            self.assertTrue(result["restart_required"])
+            expected_home = local_app_data / "BidMonitor" / "Desktop"
+            self.assertEqual("valid", upgrading.verify_backup(result["backup_file"])["status"])
+            upgrading.close()
+            restarted = DesktopApplication(
+                crawler_factory=lambda config: [StaticCrawler()],
+                credential_store=IsolatedCredentialStore(),
+            )
+            self.applications.append(restarted)
+            self.assertEqual("installed", restarted.data_diagnostics()["selection"])
+            self.assertFalse(restarted.data_diagnostics()["migration_required"])
+            self.assertEqual(str(expected_home.resolve()), restarted.data_diagnostics()["data_home"])
+            self.assertEqual("无人机", restarted.load_config()["keywords"])
+            self.assertEqual(["无人机巡检服务采购公告"], [
+                row["title"] for row in restarted.query_history()[1]
+            ])
+            receipt_file = expected_home / "legacy-migration.json"
+            receipt_value = json.loads(receipt_file.read_text(encoding="utf-8"))
+            receipt_value["backup_sha256"] = "0" * 64
+            receipt_file.write_text(json.dumps(receipt_value), encoding="utf-8")
+            rejected = DesktopApplication(
+                crawler_factory=lambda config: [StaticCrawler()],
+                credential_store=IsolatedCredentialStore(),
+            )
+            self.applications.append(rejected)
+            self.assertEqual("conflict", rejected.data_diagnostics()["selection"])
+
+        legacy_after = {
+            str(path.relative_to(legacy)): hashlib.sha256(path.read_bytes()).hexdigest()
+            for path in legacy.rglob("*") if path.is_file()
+        }
+        self.assertEqual(legacy_before, legacy_after)
+
+
+    def test_failed_legacy_migration_rolls_back_target_and_can_retry_from_verified_backup(self):
+        program = self.root / "failed-program"
+        legacy = program / "original_desktop"
+        local_app_data = self.root / "failed-local"
+        program.mkdir()
+        (program / ".bidmonitor-installed").write_text("installed\n", encoding="utf-8")
+        old = self.application(home=legacy)
+        self.populate(old)
+        old.close()
+        before = {
+            str(path.relative_to(legacy)): hashlib.sha256(path.read_bytes()).hexdigest()
+            for path in legacy.rglob("*") if path.is_file()
+        }
+        environment = {
+            "LOCALAPPDATA": str(local_app_data),
+            "BIDMONITOR_DESKTOP_MODE": "installed",
+        }
+        with patch.dict(os.environ, environment, clear=True), \
+                patch.object(sys, "executable", str(program / "BidMonitorDesktop.exe")), \
+                patch.object(sys, "frozen", True, create=True):
+            upgrading = DesktopApplication(
+                crawler_factory=lambda config: [StaticCrawler()],
+                credential_store=IsolatedCredentialStore(),
+                clock=lambda: "2026-12-29T14:00:00+00:00",
+            )
+            self.applications.append(upgrading)
+            target_home = local_app_data / "BidMonitor" / "Desktop"
+            real_replace = os.replace
+
+            def fail_database_replace(source, destination):
+                if Path(destination) == target_home / "data" / "bids.db":
+                    raise OSError("确定性升级迁移失败")
+                return real_replace(source, destination)
+
+            with patch(
+                    "apps.desktop.bidmonitor_desktop.data_protection.os.replace",
+                    side_effect=fail_database_replace):
+                with self.assertRaisesRegex(Exception, "已回滚"):
+                    upgrading.prepare_upgrade()
+
+            backups = list((target_home / "backups" / "upgrades").glob("*.zip"))
+            self.assertEqual(1, len(backups))
+            self.assertEqual("valid", upgrading.verify_backup(backups[0])["status"])
+            self.assertFalse((target_home / "user_config.json").exists())
+            self.assertFalse((target_home / "data" / "bids.db").exists())
+            self.assertFalse((target_home / "legacy-migration.json").exists())
+            self.assertEqual(before, {
+                str(path.relative_to(legacy)): hashlib.sha256(path.read_bytes()).hexdigest()
+                for path in legacy.rglob("*") if path.is_file()
+            })
+
+            retried = upgrading.prepare_upgrade()
+            self.assertEqual("migrated", retried["migration"])
+            upgrading.close()
+            restarted = DesktopApplication(
+                crawler_factory=lambda config: [StaticCrawler()],
+                credential_store=IsolatedCredentialStore(),
+            )
+            self.applications.append(restarted)
+            self.assertEqual(1, restarted.query_history()[0])
+
+
+    def test_public_prepare_upgrade_command_returns_machine_readable_verified_backup(self):
+        application = self.application()
+        self.populate(application)
+        output = io.StringIO()
+        receipt = self.root / "upgrade-receipt.ini"
+
+        with contextlib.redirect_stdout(output):
+            status = main(
+                ["--prepare-upgrade", "--upgrade-receipt", str(receipt)],
+                application=application,
+            )
+
+        self.assertEqual(0, status)
+        result = json.loads(output.getvalue())
+        self.assertEqual("backed_up", result["status"])
+        self.assertTrue(result["verified"])
+        self.assertEqual("valid", application.verify_backup(result["backup_file"])["status"])
+        receipt_text = receipt.read_text(encoding="utf-8")
+        self.assertIn("status=backed_up", receipt_text)
+        self.assertIn("verified=1", receipt_text)
+        self.assertIn("backup_file=" + result["backup_file"], receipt_text)
+        errors = io.StringIO()
+        with contextlib.redirect_stderr(errors):
+            rejected = main(
+                ["--prepare-upgrade", "--crawl-once"], application=application)
+        self.assertNotEqual(0, rejected)
+        self.assertIn("单独", errors.getvalue())
+
+
+    def test_missing_credentials_do_not_block_a_secret_free_upgrade_backup(self):
+        store = IsolatedCredentialStore()
+        application = DesktopApplication(
+            home=self.home, credential_store=store,
+            crawler_factory=lambda config: [StaticCrawler()],
+            clock=lambda: "2026-12-29T14:00:00+00:00",
+        )
+        self.applications.append(application)
+        config = self.config()
+        secret = "issue-14-missing-at-upgrade"
+        config["ai"] = {
+            "enable": False, "base_url": "https://ai.example.test/v1",
+            "api_key": secret, "prompt": "保留普通筛选标准",
+        }
+        self.populate(application)
+        application.save_config(config)
+        store.values.clear()
+        before = application.config_file.read_bytes()
+
+        result = application.prepare_upgrade()
+
+        self.assertEqual("backed_up", result["status"])
+        self.assertFalse(result["credentials_available"])
+        with zipfile.ZipFile(result["backup_file"]) as archive:
+            ordinary = json.loads(archive.read("config.json"))
+            self.assertNotIn("api_key", ordinary["ai"])
+            self.assertNotIn("_credential_refs", ordinary)
+            self.assertNotIn(secret.encode("utf-8"), archive.read("config.json"))
+        self.assertEqual(before, application.config_file.read_bytes())
+        self.assertEqual("valid", application.verify_backup(result["backup_file"])["status"])
+
+
+    def test_upgrade_backup_requires_the_shared_gui_operation_lock(self):
+        class OccupiedLock:
+            @contextlib.contextmanager
+            def guard(self):
+                raise RuntimeError("另一个桌面实例仍在运行")
+                yield
+
+        application = DesktopApplication(
+            home=self.home, credential_store=IsolatedCredentialStore(),
+            crawler_factory=lambda config: [StaticCrawler()],
+            operation_lock=OccupiedLock(),
+        )
+        self.applications.append(application)
+        self.populate(application)
+        before = application.config_file.read_bytes()
+
+        with self.assertRaisesRegex(RuntimeError, "另一个桌面实例"):
+            application.prepare_upgrade()
+
+        self.assertEqual(before, application.config_file.read_bytes())
+        self.assertFalse((self.home / "backups" / "upgrades").exists())
+
+
+    def test_public_target_installed_command_migrates_a_portable_legacy_tree(self):
+        program = self.root / "portable-program"
+        legacy = program / "runtime" / "desktop"
+        local_app_data = self.root / "target-local"
+        old = self.application(home=legacy)
+        self.populate(old)
+        old.close()
+        output = io.StringIO()
+        receipt = self.root / "portable-upgrade.ini"
+
+        with patch.dict(os.environ, {"LOCALAPPDATA": str(local_app_data)}, clear=True), \
+                patch.object(sys, "executable", str(program / "BidMonitorDesktop.exe")), \
+                patch.object(sys, "frozen", True, create=True), \
+                contextlib.redirect_stdout(output):
+            status = main([
+                "--prepare-upgrade", "--target-installed",
+                "--upgrade-receipt", str(receipt),
+            ])
+
+        self.assertEqual(0, status)
+        result = json.loads(output.getvalue())
+        self.assertEqual("migrated", result["migration"])
+        self.assertEqual("valid", DesktopApplication(
+            home=local_app_data / "BidMonitor" / "Desktop",
+            credential_store=IsolatedCredentialStore(),
+        ).verify_backup(result["backup_file"])["status"])
+        self.assertTrue((local_app_data / "BidMonitor" / "Desktop" / "data" / "bids.db").is_file())
+        self.assertTrue((legacy / "data" / "bids.db").is_file())
+
+
+    def test_receipt_publish_failure_withdraws_new_target_and_preserves_retry(self):
+        program = self.root / "receipt-program"
+        legacy = program / "original_desktop"
+        local_app_data = self.root / "receipt-local"
+        program.mkdir()
+        (program / ".bidmonitor-installed").write_text("installed\n", encoding="utf-8")
+        old = self.application(home=legacy)
+        self.populate(old)
+        old.close()
+        environment = {
+            "LOCALAPPDATA": str(local_app_data),
+            "BIDMONITOR_DESKTOP_MODE": "installed",
+        }
+        with patch.dict(os.environ, environment, clear=True), \
+                patch.object(sys, "executable", str(program / "BidMonitorDesktop.exe")), \
+                patch.object(sys, "frozen", True, create=True):
+            upgrading = DesktopApplication(
+                crawler_factory=lambda config: [StaticCrawler()],
+                credential_store=IsolatedCredentialStore(),
+                clock=lambda: "2026-12-29T14:00:00+00:00",
+            )
+            self.applications.append(upgrading)
+            target_home = local_app_data / "BidMonitor" / "Desktop"
+            real_replace = os.replace
+
+            def fail_receipt(source, destination):
+                if Path(destination) == target_home / "legacy-migration.json":
+                    raise OSError("确定性回执发布失败")
+                return real_replace(source, destination)
+
+            with patch(
+                    "apps.desktop.bidmonitor_desktop.application.os.replace",
+                    side_effect=fail_receipt):
+                with self.assertRaisesRegex(Exception, "回执发布失败"):
+                    upgrading.prepare_upgrade()
+
+            self.assertFalse((target_home / "user_config.json").exists())
+            self.assertFalse((target_home / "data" / "bids.db").exists())
+            backups = list((target_home / "backups" / "upgrades").glob("*.zip"))
+            self.assertEqual(1, len(backups))
+            self.assertEqual("valid", upgrading.verify_backup(backups[0])["status"])
+            self.assertTrue((legacy / "data" / "bids.db").is_file())
+            self.assertEqual("migrated", upgrading.prepare_upgrade()["migration"])
+
+
+if __name__ == "__main__":
+    unittest.main()

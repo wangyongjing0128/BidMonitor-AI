@@ -1,0 +1,110 @@
+name: Desktop Windows per-user installer
+
+on:
+  push:
+    branches:
+      - desktop
+      - integration/desktop-1.8.0
+      - issue/14-per-user-installer
+  pull_request: {}
+  workflow_dispatch: {}
+
+permissions:
+  contents: read
+
+env:
+  PYTHONUTF8: "1"
+  PYTHONIOENCODING: "utf-8"
+
+jobs:
+  installer:
+    name: "Windows x64 · real Inno Setup + native install/upgrade/uninstall"
+    runs-on: windows-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1
+        with:
+          python-version: "3.12"
+      - name: Install pinned desktop build dependencies and Inno Setup
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          python -m pip install -r requirements.txt "pyinstaller==6.16.0"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          choco install innosetup --version=6.4.3 --yes --no-progress
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" /?
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Run deterministic desktop tests
+        id: desktop_tests
+        run: python -m unittest discover -s apps/desktop/tests -v
+      - name: Build the real PyInstaller onedir used by both portable and installer delivery
+        id: onedir_build
+        shell: pwsh
+        env:
+          COMMIT: ${{ github.sha }}
+          RUN_ID: ${{ github.run_id }}
+          RUN_ATTEMPT: ${{ github.run_attempt }}
+        run: |
+          $ErrorActionPreference = "Stop"
+          $epoch = git log -1 --format=%ct $env:COMMIT
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python apps/desktop/packaging/build_portable.py `
+            --output-dir dist/issue-14/portable `
+            --work-dir build/issue-14 `
+            --commit $env:COMMIT `
+            --run-id $env:RUN_ID `
+            --run-attempt $env:RUN_ATTEMPT `
+            --source-date-epoch $epoch
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Compile and verify the real current-user Inno Setup installer
+        id: installer_build
+        shell: pwsh
+        env:
+          COMMIT: ${{ github.sha }}
+          RUN_ID: ${{ github.run_id }}
+          RUN_ATTEMPT: ${{ github.run_attempt }}
+        run: |
+          $ErrorActionPreference = "Stop"
+          python apps/desktop/packaging/installer_package.py build `
+            --onedir build/issue-14/dist/BidMonitorDesktop `
+            --output-dir dist/issue-14/delivery `
+            --iscc "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" `
+            --commit $env:COMMIT --run-id $env:RUN_ID --run-attempt $env:RUN_ATTEMPT
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Run native installer/application black-box acceptance
+        id: installer_acceptance
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $installers = @(Get-ChildItem -LiteralPath "dist/issue-14/delivery" -Filter "*.exe" -File)
+          if ($installers.Count -ne 1) { throw "Expected exactly one real installer, found $($installers.Count)" }
+          $installer = $installers[0].FullName
+          python apps/desktop/packaging/check_installer.py `
+            --installer $installer --checksum "$installer.sha256" --manifest "$installer.manifest.json" `
+            --evidence-dir dist/issue-14/evidence
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Upload only the verified installer, SHA-256 and manifest
+        if: success()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: desktop-windows-installer-development-${{ github.run_id }}-${{ github.run_attempt }}
+          if-no-files-found: error
+          retention-days: 14
+          path: |
+            dist/issue-14/delivery/*.exe
+            dist/issue-14/delivery/*.exe.sha256
+            dist/issue-14/delivery/*.exe.manifest.json
+      - name: Upload native black-box evidence, including actual failures
+        if: ${{ always() && steps.desktop_tests.conclusion == 'success' && steps.installer_acceptance.outcome != 'skipped' }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: desktop-windows-installer-blackbox-evidence-${{ github.run_id }}-${{ github.run_attempt }}
+          if-no-files-found: error
+          retention-days: 14
+          path: |
+            dist/issue-14/evidence/installer-blackbox.json
+            dist/issue-14/evidence/*.log

@@ -1,4 +1,6 @@
 """Desktop resource and private runtime locations, independent of process CWD."""
+import hashlib
+import json
 import os
 import sys
 from dataclasses import dataclass, replace
@@ -115,6 +117,42 @@ def installed_home() -> Path:
     return Path(local_app_data).expanduser().resolve() / 'BidMonitor' / 'Desktop'
 
 
+def completed_legacy_migration(home, legacy_home) -> bool:
+    """Only a verified, current migration receipt can retire a legacy source."""
+    home = Path(home).expanduser().resolve()
+    receipt = home / "legacy-migration.json"
+    try:
+        value = json.loads(receipt.read_text(encoding="utf-8"))
+        if (set(value) != {
+                "format", "format_version", "legacy_home", "config_file", "database_file",
+                "backup_file", "backup_sha256", "contains_credentials"}
+                or value["format"] != "bidmonitor-desktop-legacy-migration"
+                or value["format_version"] != 1
+                or Path(value["legacy_home"]).resolve() != Path(legacy_home).resolve()
+                or value["contains_credentials"] is not False
+                or not isinstance(value["backup_sha256"], str)
+                or len(value["backup_sha256"]) != 64
+                or any(c not in "0123456789abcdef" for c in value["backup_sha256"])):
+            return False
+        backup = Path(value["backup_file"]).expanduser().resolve()
+        config = Path(value["config_file"]).expanduser().resolve()
+        database = Path(value["database_file"]).expanduser().resolve()
+        allowed_configs = {
+            home / "user_config.json", home / "config" / "config.yaml",
+        }
+        if (backup.parent != home / "backups" / "upgrades"
+                or config not in allowed_configs or database != home / "data" / "bids.db"
+                or not backup.is_file() or not config.is_file() or not database.is_file()):
+            return False
+        digest = hashlib.sha256()
+        with backup.open("rb") as stream:
+            for block in iter(lambda: stream.read(1024 * 1024), b""):
+                digest.update(block)
+        return digest.hexdigest() == value["backup_sha256"]
+    except (OSError, ValueError, TypeError, AttributeError):
+        return False
+
+
 def select_data_paths(config_format='json') -> DataPaths:
     root = project_root()
     mode = runtime_mode(root)
@@ -128,6 +166,14 @@ def select_data_paths(config_format='json') -> DataPaths:
         if any((previous_default / name).is_file() for name in legacy_names):
             legacy = previous_default
     if any((legacy / name).is_file() for name in legacy_names):
+        if mode == 'installed':
+            installed = installed_home()
+            if completed_legacy_migration(installed, legacy):
+                selected = paths_for_home(installed, selection='installed', config_format=config_format)
+                return replace(
+                    selected,
+                    config_file=prefer_existing_config_file(selected.config_file),
+                )
         selected = paths_for_home(legacy, selection='legacy', config_format=config_format)
         if mode == 'portable':
             return replace(selected, mode=mode, legacy_home=legacy)

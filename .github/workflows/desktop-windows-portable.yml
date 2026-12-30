@@ -11,6 +11,7 @@ on:
       - issue/8-backup-restore
       - issue/9-ai-transparency
       - issue/13-tray-lifecycle
+      - issue/14-per-user-installer
   pull_request: {}
   workflow_dispatch:
     inputs:

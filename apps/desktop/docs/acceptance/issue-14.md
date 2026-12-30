@@ -1,0 +1,98 @@
+# Issue #14 验证记录
+
+验证日期：2026-12-29。分支 `issue/14-per-user-installer`，基线 `aa224b6cd152e44923dad539a034204d0883ae83`（已集成 #2–#9/#13）。本票只提交本地实现，不推送、不合并、不关闭 Issue，也不创建正式 Release。
+
+**当前结论：安装器、升级准备、手动下载/校验/启动、卸载数据规则及独立 Windows 黑盒入口已经实现；确定性测试通过不等于真实 Windows 验收。当前 HEAD 尚未推送，真实 ISCC 编译、真实安装器/应用黑盒和 GitHub Actions 均未运行。**
+
+## 验收项逐项证据
+
+| # | 验收项 | 实现与当前证据边界 |
+| --- | --- | --- |
+| 1 | 当前用户安装，不要求管理员；Inno 只有满足全部验收才采用 | **实现及静态/公开命令测试完成；真实 Windows 待主代理运行。** `installer.iss` 使用固定有效 AppId、`PrivilegesRequired=lowest`，没有管理员覆盖选项，默认程序目录为 `%LOCALAPPDATA%\Programs\BidMonitor\Desktop`，卸载信息写入 HKCU。Inno 官方 `PrivilegesRequired` 文档明确：`lowest` 即使对 Administrators 组成员也不请求 UAC 提升，并始终进入非管理员安装模式。黑盒另记录真实 `IsUserAnAdmin()`；若 hosted runner 是管理员，则只声明该官方契约和 HKCU 实测，`standard_user_acceptance=not_run_admin_runner`，不冒充标准用户 token 实测。`installer_package.py build` 必须调用 ISCC；单元测试只用明确标注的编译器命令夹具检查参数，不把它当成安装验收。最终只有真实安装、升级、失败恢复和卸载全部通过才能确认采用 Inno。 |
+| 2 | 普通配置、数据库和日志使用安装数据目录，不写程序目录 | **主 Interface 已有及新增测试通过；真实安装黑盒待运行。** 安装标记使默认数据根为 `%LOCALAPPDATA%\BidMonitor\Desktop`，显式 `BIDMONITOR_DESKTOP_HOME` 继续优先。`check_installer.py` 要求打包 exe 的 `--data-paths` 返回隔离 LOCALAPPDATA 下的目录，真实登记来源、采集、历史与日志完成后逐文件比较程序树哈希。 |
+| 3 | 升级前自动创建并验证普通配置和数据库备份，失败可恢复 | **主 Interface 与 CLI 红绿测试通过；真实安装器路径待运行。** Inno `PrepareToInstall` 在替换任何程序文件前运行旧安装版 `--prepare-upgrade --target-installed --upgrade-receipt <临时 INI>`。真实 GUI 整个运行期与升级准备共用 Windows Local mutex；旧实例未退出时有界等待，随后明确失败，不会只检查新 CLI 自己的状态。安装器必须取得原子回执中报告的确切备份文件，非零退出、缺回执、路径不存在或 `verified` 不为 1 都中止；不再猜测 LOCALAPPDATA/便携目录。`DesktopApplication.prepare_upgrade()` 复用 #8 的 SQLite 一致性快照、无秘密普通配置、SHA-256 和 SQLite 完整性验证。Windows 凭据缺失不会阻塞升级安全备份：只容错 `CredentialStoreError`，原始配置仍经固定秘密剥离和已知秘密扫描，不回退明文；JSON/文件系统错误继续失败。旧安装或便携旧数据先备份再受控迁移到安装数据目录；迁移回执原子发布并绑定目标文件及实际备份 SHA-256。迁移或回执失败回滚本次目标文件、保留旧目录和有效备份，可在故障解除后重试；篡改/陈旧回执不会被接受。普通旧/新数据冲突仍拒绝自动合并。恢复使用真实应用既有 `--restore-backup <ZIP> --yes`。 |
+| 4 | 手动更新从检查、确认、下载到运行安装器连贯，不静默 | **主 Interface 与 GUI 接线完成；未请求真实 Releases。** 只有主动检查后才读取发布方 Fork 的 Release。存在唯一合规安装器资产时，GUI 依次提供“下载并校验安装器”和“确认运行安装器”；下载目录由用户选择，两次确认相互独立。资产必须属于固定 Fork/标签、文件名版本与 Release 一致，并携带 GitHub `digest=sha256:...` 和大小。下载使用临时文件，核验后才发布；启动前再次校验，生产 Adapter 只执行安装器路径，不添加 `/SILENT`、提升权限或自动安装参数。没有合规资产时保留原“打开下载页面”手动入口。 |
+| 5 | 卸载默认保留，独立明确确认才删除选定桌面目录 | **脚本边界和既有 Module 删除测试通过；真实卸载待运行。** 静默/默认卸载不传删除参数时保留数据；交互卸载先默认“否”说明保留，再进行第二次明确确认。自动黑盒必须提供独立精确参数 `/DELETEDATA=彻底删除桌面数据`；错误短语中止且不能删除。实际删除不由 Pascal 自行递归执行，而是运行真实应用 `--delete-all-data`，沿用 #8 的目录限定、部分失败报告和其他上下文保护。 |
+| 6 | 安装器、关于、便携产物和 Release 同源，开发版与 RC 可区分 | **同源及 RC 公开打包测试通过；没有创建 Release。** 唯一来源仍为 `version.py` 的 `VERSION`、`RELEASE_CHANNEL`、`RELEASE_CANDIDATE`；`BuildVersion` 派生 `1.8.0-dev`、`1.8.0-rc.N` 或 `1.8.0`。关于/窗口、安装器文件名/注册显示版本、便携 ZIP/BUILD-INFO/manifest 都消费该身份。RC 回归验证 `1.8.0-rc.2` 与开发版不同，便携核验不再误当 development/stable。正式 Release 仍须由后续获准流程发布，本票没有 Release 产物。 |
+| 7 | Windows 黑盒覆盖全新安装、升级、失败恢复、卸载保留、明确删除和 SHA-256 | **真实黑盒入口已实现；本环境只验证非 Windows 会拒绝，完整场景未运行。** `check_installer.py` 只直接启动真实安装器、卸载器和打包 exe，没有 Python 应用/安装器替代分支，并在固定 AppId 已存在时拒绝运行以保护本机既有安装。场景包括全新安装、受控真实应用采集、自动覆盖升级备份及独立验证、锁定程序文件造成备份后的真实安装失败、真实应用恢复一个有效但错误的迁移后状态、默认卸载保留、错误删除短语拒绝、精确确认删除及其他上下文哨兵不变。失败注入使用官方 `/NOCLOSEAPPLICATIONS` 防止 Restart Manager 干扰。构建和黑盒均重新核验 SHA-256。**当前黑盒的“升级”是同一安装器的同版本覆盖安装**，记录 `scope=same_version_overinstall`；失败后的真实数据哈希先单独保存，随后明确构造一个有效但错误的可恢复状态，由真实应用恢复。它不冒充两个不同提交之间的版本跃迁。因此脚本成功时只写 `windows_acceptance=passed_native_scenarios`，整票仍为 `pending_main_acceptance_cross_version_boundary`，由主代理判断是否补充两个真实提交安装器。 |
+
+## 最小部署清单
+
+安装包内仅包含：
+
+- 真实 PyInstaller `onedir` 的 `BidMonitorDesktop.exe` 与 `_internal/**` 运行依赖；
+- 应用 `LICENSE.txt`、`BUILD-INFO.json` 和安装模式标记；
+- Inno 自身生成的安装/卸载必要数据。
+
+构建前对实际 onedir 逐项执行既有根目录白名单、名称/后缀和符号链接检查，manifest 记录每个输入文件的大小与 SHA-256。明确排除源码版本库、测试、测试/验收文档、开发缓存、用户配置、数据库、日志、凭据和秘密配置。公开 CA 等运行依赖可以保留。Actions 只上传安装器 `.exe`、对应 `.sha256`、`.manifest.json` 以及不含用户数据库的 JSON/安装日志证据，不上传源码仓库、onedir 测试目录或黑盒临时用户数据。
+
+真实安装器体积、文件数及最终 SHA-256 **尚未产生**；在真实 workflow 完成前不填写估值或伪造哈希。
+
+## 本地 TDD 与确定性测试
+
+已实际出现的红绿切片包括：
+
+1. RC 构造最初不支持 `channel/candidate`；加入同源通道后，开发版与 RC.1 身份测试通过。
+2. `prepare_upgrade()` 最初不存在；正常安装数据现在可创建、独立验证备份且业务数据哈希/历史不变。
+3. 旧目录首次迁移后重启曾进入 `conflict`；新增受控迁移回执后重启进入安装数据目录，旧树逐文件哈希不变。普通无回执的旧/新并存仍保持冲突。
+4. 注入数据库替换失败后，目标普通配置/数据库和回执不残留，备份仍有效，解除故障后同一 Interface 可重试成功。
+5. `--prepare-upgrade` 最初由 argparse 拒绝；现在公开命令返回可机器读取且经过验证的结果，并禁止与其他动作组合。
+6. 安装器下载/启动最初不存在；现在无确认不下载、无第二次确认不启动，下载和启动均绑定 Release 与 SHA-256，篡改后拒绝启动。
+7. 安装器 build 命令最初不存在；公开 build/verify、最小内容拒绝、哈希篡改拒绝和必要 Inno 指令测试现已通过。AppId 初值非有效 GUID，增加回归后修正为固定有效值。
+8. 便携 RC 核验最初按开发/稳定二元身份处理；现在公开 build 可生成并核验 `1.8.0-rc.2`，与开发里程碑明确不同。
+9. 可选 `SignTool`/`SignedUninstaller` 最初位于 `[Setup]` 外；新增段落断言后移入正确位置。默认不签名、不生成自签名证书，也不读取任何证书秘密。
+10. 安装黑盒最初因脚本语法和非 Windows `winreg` 导入失败；修正后公开命令在非 Windows 如实返回 `not_run_non_windows`、进程列表为空。
+
+提交前完整复跑命令：
+
+```bash
+PYTHONWARNINGS='error::ResourceWarning' xvfb-run -a \
+  python -m unittest discover -s apps/desktop/tests -v
+```
+
+审查修复后的最终实际结果为 **200 tests，OK（18.433s）**。所有网络来源为本机受控 HTTP，更新/AI/通知/凭据均为确定性 Adapter；不访问真实 Release、付费服务、真实用户数据或 Windows 凭据。
+
+既有真实 Tk 功能入口也已在最终代码的 Linux/Xvfb 100%/150% 两档复跑：均返回 `status=passed`、`windows_acceptance=not_run_functional_only`，各 21 个操作、20 张截图、4 次主动更新检查及 1 次经确认的 Release 页面打开。仓库内证据为 `evidence/issue-14-gui-smoke-100.json` 和 `evidence/issue-14-gui-smoke-150.json`。生命周期两档功能入口也均通过且退出后剩余线程为空。它们只证明既有 GUI 接线未回归，**不是 Windows、真实安装器、新增安装器下载按钮或 Windows 缩放验收**。
+
+根目录既有回归首次在桌面 venv 因缺少 `fastapi/json5/httpx` 出现 141 项中的 16 个导入错误，未计为通过；换用具备工作台依赖的 `/tmp/opencode/bidmonitor-issue-4-venv` 后完整执行 **215 tests，OK（233.817s）**。只有 StarletteDeprecationWarning，不修改工作台代码。
+
+另外，四个 workflow 均通过 YAML 解析；actionlint 1.7.7 对全部 workflow 无诊断，命令/退出状态见 `evidence/issue-14-actionlint.txt`；Python `compileall` 和 `git diff --check` 通过。上述本地结果不替代下节云端要求。
+
+## 独立审查与修复闭环
+
+主 reviewer 因 `zai/glm-5.4` 不可用未执行。fallback 初次因外部目录权限且无 shell 未读取改动；提供完整 staged 补丁后，同一 fallback 完成一轮 Spec 审查。没有重复发起整批复审，也没有让未执行或仅读元数据的会话充当通过结论。
+
+| 审查发现 | 本轮处理 |
+| --- | --- |
+| B-1：无扩展名 shebang 编译器夹具在 Windows 必然 WinError 193 | **已修复。** Windows 使用 `.cmd` 启动独立 Python 夹具，POSIX 保留 shebang；公开命令测试仍只验证编排，真实 ISCC 由 workflow 执行。 |
+| H-1：备份目录硬编码，便携/显式路径会误拦 | **已修复。** 精确 INI 回执绑定实际备份；新增 `--target-installed` 真实公共 CLI 测试，便携旧树备份并迁入安装目录，旧库保留。 |
+| H-2：管理员 runner 上的硬编码“不需管理员”字段无证明力 | **已修复证据语义。** 记录实际 token、官方 `lowest` 契约和 HKCU；管理员 runner 明确标标准用户未实测，不再硬编码实测结论。 |
+| H-3：PrepareToInstall 早于 CloseApplications，进程内 busy 不足 | **已修复。** 新增 Windows Local mutex；真实 GUI 全运行期持有，升级准备有界等待同一锁。官方事件顺序文档已核对。 |
+| M-1：缺凭据永远无法升级 | **已修复。** 只对凭据不可读容错，制作不含秘密/引用的有效备份；新增普通配置、归档秘密扫描和重启验证。 |
+| M-2/M-3：回执非原子、形状有效即可退役旧目录 | **已修复。** 原子回执、目标撤回/重试测试；绑定目标 config/DB、限定备份目录并实际重算备份 SHA-256，篡改后重新进入冲突保护。 |
+| M-4：生产下载/启动 Adapter 无测试 | **已修复。** 伪传输覆盖真实流式下载、非字节拒绝、Fork URL 纵深校验；启动改用 `os.startfile(路径)` 并精确 mock 断言，无额外参数或遗留 Popen 句柄。 |
+| M-5：Restart Manager 可能反噬锁文件场景 | **已修复。** 仅失败注入运行加官方 `/NOCLOSEAPPLICATIONS`，新备份和真实非零退出仍必须同时成立。 |
+| M-6：本地证据未入库 | **已修复。** 最终两档 GUI JSON 与 actionlint 记录进入 acceptance/evidence；不含秘密或私人配置。 |
+| M-7：同版本覆盖及合成恢复弱于跨版本升级 | **明确保留边界，不改写成通过。** 记录真实失败后哈希、合成状态和真实恢复各自证据；整票状态等待主代理对跨版本边界的判断/补充。 |
+| L-1/L-3/L-4/L-5/L-6 | 空 RC define 已移除；os.startfile 消除 Popen 句柄；Adapter URL 复核；Optional 类型修正；workflow 改为结构化 `release` 触发器断言。 |
+| L-2：预发布 AppVersion 的真实编译 | 官方文档确认 AppVersion 用于 Add/Remove Programs 显示且可含常量；`VersionInfoTextVersion` 指令存在。**真实 ISCC 编译仍未运行**，不得提前宣称无警告。 |
+
+
+## Windows 云端复播入口（当前未运行）
+
+获准推送后，主代理需要针对**精确提交**运行并查看 `.github/workflows/desktop-windows-installer.yml`，不能用本地编译器夹具或 Linux 结果替代：
+
+```powershell
+python apps/desktop/packaging/installer_package.py verify `
+  --installer <真实安装器.exe> --checksum <安装器.exe.sha256> --manifest <安装器.exe.manifest.json>
+python apps/desktop/packaging/check_installer.py `
+  --installer <真实安装器.exe> --evidence-dir dist\issue-14\evidence
+```
+
+同时重跑既有 portable 与 Windows UI workflow，确认 #3/#6/#13 等既有功能和 100%/150% 操作未回归。只有 installer 黑盒的六个原生场景、全部必要进程、SHA-256 和证据上传成功，才可把这些原生场景标为真实 Windows 通过；第 1 项的标准用户 token 与第 7 项的跨版本边界必须按实际 run 单独判断，不能只读 Actions 绿色。Actions 排队、运行中、失败和未运行必须分别报告。
+
+## 签名与发布边界
+
+当前不购买或要求商业代码签名证书，不使用要求用户信任的自签名证书替代。`installer_package.py build --sign-tool <Inno 已配置的工具名>` 保留未来 Inno `SignTool` 与签名卸载器能力；默认构建不读取证书或秘密。未签名时用户应根据发布方 SHA-256 核验下载，并理解 SmartScreen 可能出现未知发布者警告。
+
+本票没有 `release` 触发器、Release 创建/上传命令或正式版本声明，只有保留 14 天的开发 Actions artifacts。未修改团队工作台部署，也未执行真实外部公告站、AI、通知、凭据或付费签名操作。
