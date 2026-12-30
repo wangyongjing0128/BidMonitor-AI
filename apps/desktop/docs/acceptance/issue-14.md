@@ -1,8 +1,8 @@
 # Issue #14 验证记录
 
-验证日期：2026-12-29；2026-12-30 追加首次云端失败及修复。分支 `issue/14-per-user-installer`，基线 `aa224b6cd152e44923dad539a034204d0883ae83`（已集成 #2–#9/#13）。本票只提交本地实现，不推送、不合并、不关闭 Issue，也不创建正式 Release。
+验证日期：2026-12-29；2026-12-30 追加首次云端失败及修复。分支 `issue/14-per-user-installer`，基线 `aa224b6cd152e44923dad539a034204d0883ae83`（已集成 #2–#9/#13）。本子分支只提交本地实现，并按主代理明确要求合并 integration 修复；不推送、不关闭 Issue，也不创建正式 Release。
 
-**当前结论：安装器、升级准备、手动下载/校验/启动、卸载数据规则及独立 Windows 黑盒入口已经实现；确定性测试通过不等于真实 Windows 验收。首次云端提交 `081753b` 的 installer/UI/portable 已实际运行并失败，见下节；当前修复 HEAD 尚未推送，真实 ISCC 编译和原生安装黑盒仍未进入或复验。**
+**当前结论：安装器、升级准备、手动下载/校验/启动、卸载数据规则及独立 Windows 黑盒入口已经实现；确定性测试通过不等于真实 Windows 验收。`081753b` 首轮 installer/UI/portable 失败；`f528497` 第二轮 portable/UI/Workbench 已成功，installer 仍在准备阶段失败。详见两节云端记录；当前修复 HEAD 尚未推送，真实 ISCC 编译和原生安装黑盒仍未进入。**
 
 ## 2026-12-30 首次云端失败与修复
 
@@ -18,6 +18,23 @@
 修复后临时根目录和故障比较双方均执行 `expanduser().resolve()`；两个测试分别要求数据库替换/回执原子替换故障**恰好命中一次**。随后仍强制检查：有效备份保留、目标普通配置/数据库不存在或已撤回、旧目录不变、故障解除后重试迁移成功、重启后公告可查询。生产回滚/撤回实现未因这两个夹具失败而删除或弱化；新 HEAD 的 Windows 复跑仍是必要证据。
 
 本次合并后的本地完整桌面套件为 **202 tests，OK（14.762s）**；actionlint 1.7.7、compileall 和 `git diff --check` 再次通过。它没有执行 PowerShell、真实 ISCC 或 Windows 原生安装，因此上述云端失败只能在新的精确 HEAD 上解除。
+
+## 2026-12-30 第二轮结果与 ISCC 帮助探针修复
+
+云端提交为 `f528497`。以下均为用户提供的真实 run 结果：
+
+| 范围 | Run | 实际结果 |
+| --- | --- | --- |
+| Portable | [52651703583](https://github.com/wangyongjing0128/BidMonitor-AI/actions/runs/52651703583) | **Workflow 成功。** 主代理继续收集/判断其主验收证据。 |
+| Windows UI | [52651703589](https://github.com/wangyongjing0128/BidMonitor-AI/actions/runs/52651703589) | **Workflow 成功。** 不据此省略主代理对实际界面证据的检查。 |
+| Workbench | [52651703656](https://github.com/wangyongjing0128/BidMonitor-AI/actions/runs/52651703656) | **成功。** 本修复没有修改工作台。 |
+| Installer | [52651703601](https://github.com/wangyongjing0128/BidMonitor-AI/actions/runs/52651703601) | **仍在准备阶段失败，未编译安装器。** 已选中 `C:\ProgramData\Chocolatey\bin\ISCC.exe` 并成功读取 FileVersion，但 `ISCC /?` 返回非零，旧步骤仅凭退出码 throw。 |
+
+修复不把任何非零退出都视为成功，也不改用未经验证的版本字符串：`/?` 仍真实执行并记录 `help_exit_code`，但其输出必须同时匹配 Inno Setup 产品标识、命令行 usage/options 和 ISCC 标识。零退出而内容错误会失败；非零且内容符合真实 ISCC 帮助契约才通过探针。原始输出不再打印或进入 JSON，只保存 `help_content_validated=true` 和“raw output omitted”的摘要，避免带出 runner 环境。
+
+这只放宽了**帮助探针的退出码判断**。`installer_package.py build` 的真实 ISCC 编译、产物哈希/清单核验以及 `check_installer.py` 的原生安装/升级/卸载黑盒仍为无条件、不可 `continue-on-error` 的必要步骤；探针内容误判也无法代替这些真实门禁。
+
+本轮相关公开命令/workflow 测试为 **8 tests，OK（1.014s）**，actionlint 1.7.7 对全部 workflow 无诊断。没有在本地执行 PowerShell 或真实 ISCC，第二轮 installer 失败仍需在新精确 HEAD 上复验。
 
 ## 验收项逐项证据
 

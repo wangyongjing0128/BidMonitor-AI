@@ -73,11 +73,19 @@ jobs:
           if ([string]::IsNullOrWhiteSpace($version)) {
             throw "Cannot record the selected ISCC.exe file version: $compiler"
           }
+          # ISCC can print valid help yet return a non-zero status. Validate the CLI
+          # contract from its content; the actual compile step remains mandatory.
           $help = @(& $compiler /? 2>&1)
-          if ($LASTEXITCODE -ne 0) {
-            throw "Selected ISCC.exe did not accept the public help command: $compiler"
+          $helpExitCode = $LASTEXITCODE
+          $helpText = $help | Out-String
+          $helpContentValid = (
+            $helpText -match '(?i)Inno Setup' -and
+            $helpText -match '(?i)(usage|命令行|options)' -and
+            $helpText -match '(?i)ISCC'
+          )
+          if (-not $helpContentValid) {
+            throw "Selected ISCC.exe help content was not recognized (exit=$helpExitCode); raw output withheld"
           }
-          $help | Select-Object -First 8 | Write-Host
           $evidence = "dist/issue-14/evidence"
           New-Item -ItemType Directory -Force -Path $evidence | Out-Null
           [ordered]@{
@@ -85,11 +93,13 @@ jobs:
             version = $version
             source = $source
             fixed_fallback_version = $(if ($source -eq "fixed-fallback") { "6.4.3" } else { $null })
-            help_first_line = $(if ($help.Count) { [string]$help[0] } else { "" })
+            help_exit_code = $helpExitCode
+            help_content_validated = $helpContentValid
+            help_output_summary = "recognized Inno Setup command-line usage; raw output omitted"
           } | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $evidence "inno-compiler.json") -Encoding utf8
           Add-Content -Path $env:GITHUB_ENV -Value "ISCC_PATH=$compiler" -Encoding utf8
           Add-Content -Path $env:GITHUB_ENV -Value "ISCC_VERSION=$version" -Encoding utf8
-          Add-Content -Path $env:GITHUB_STEP_SUMMARY -Encoding utf8 -Value "Inno Setup ISCC: $version ($source); $compiler"
+          Add-Content -Path $env:GITHUB_STEP_SUMMARY -Encoding utf8 -Value "Inno Setup ISCC: $version ($source); $compiler; help exit=$helpExitCode, content validated, raw output omitted"
       - name: Run deterministic desktop tests
         id: desktop_tests
         run: python -m unittest discover -s apps/desktop/tests -v

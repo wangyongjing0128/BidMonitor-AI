@@ -11,3 +11,11 @@ Exit status: 0
 Diagnostics: none
 Additional local result: 202 desktop tests, OK, 14.762s.
 Boundary: no PowerShell, real ISCC or native installer was run locally; cloud failures remain open until rerun on the new HEAD.
+
+2026-12-30 ISCC help-content probe fix after runs 52651703583 / 52651703589 / 52651703656 / 52651703601:
+Command: /tmp/opencode/actionlint-1.7.7 .github/workflows/*.yml
+Exit status: 0
+Diagnostics: none
+Related tests: 8 tests, OK, 1.014s (workflow, public installer package commands, non-Windows black-box guard).
+Privacy: ISCC raw help output is omitted; only exit code, content-validation boolean and selected file version are recorded.
+Boundary: real compilation and native black-box acceptance remain mandatory and were not run locally.

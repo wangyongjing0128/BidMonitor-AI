@@ -85,5 +85,33 @@ class InstallerWorkflowTest(unittest.TestCase):
         self.assertIn("dist/issue-14/evidence/inno-compiler.json", uploads)
 
 
+    def test_iscc_help_probe_checks_content_not_blind_exit_code_and_preserves_real_gates(self):
+        workflow = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))
+        steps = workflow["jobs"]["installer"]["steps"]
+        resolve = next(step for step in steps if step.get("id") == "inno_setup")
+        command = resolve["run"]
+
+        self.assertIn("$helpExitCode = $LASTEXITCODE", command)
+        self.assertIn("$helpText = $help | Out-String", command)
+        self.assertIn('(?i)Inno Setup', command)
+        self.assertIn('(?i)(usage|命令行|options)', command)
+        self.assertIn("if (-not $helpContentValid)", command)
+        self.assertIn("help_exit_code = $helpExitCode", command)
+        self.assertIn("help_content_validated = $helpContentValid", command)
+        self.assertIn("raw output omitted", command)
+        self.assertNotIn("help_first_line", command)
+        self.assertNotIn("$help | Select-Object -First 8 | Write-Host", command)
+        self.assertNotIn('throw "Selected ISCC.exe did not accept the public help command', command)
+
+        for step_id in ("installer_build", "installer_acceptance"):
+            step = next(item for item in steps if item.get("id") == step_id)
+            self.assertIsNone(step.get("if"))
+            self.assertIsNot(True, step.get("continue-on-error"))
+        self.assertIn("installer_package.py build", next(
+            item for item in steps if item.get("id") == "installer_build")["run"])
+        self.assertIn("check_installer.py", next(
+            item for item in steps if item.get("id") == "installer_acceptance")["run"])
+
+
 if __name__ == "__main__":
     unittest.main()
