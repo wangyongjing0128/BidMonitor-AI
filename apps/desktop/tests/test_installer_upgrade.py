@@ -418,18 +418,23 @@ class InstallerUpgradeTest(unittest.TestCase):
             self.applications.append(upgrading)
             target_home = Path(upgrading.data_diagnostics()["data_home"])
             target_config = target_home / "user_config.json"
+            target_sidecar = target_home / "data" / "bids.db-wal"
             receipt = target_home / "legacy-migration.json"
             real_replace = os.replace
             real_unlink = Path.unlink
+            receipt_publish_failed = False
 
             def fail_receipt_publish(source, destination):
+                nonlocal receipt_publish_failed
                 if Path(destination).expanduser().resolve() == receipt.resolve():
+                    receipt_publish_failed = True
                     raise OSError("确定性回执发布失败")
                 return real_replace(source, destination)
 
             def fail_target_withdrawal(path, *args, **kwargs):
-                if Path(path).expanduser().resolve() == target_config.resolve():
-                    raise OSError("确定性目标配置撤回失败")
+                if (receipt_publish_failed and Path(path).expanduser().resolve() in (
+                        target_config.resolve(), target_sidecar.resolve())):
+                    raise OSError("确定性目标文件撤回失败")
                 return real_unlink(path, *args, **kwargs)
 
             with patch(
@@ -443,6 +448,7 @@ class InstallerUpgradeTest(unittest.TestCase):
             self.assertIn("迁移回执发布失败且目标撤回不完整", message)
             self.assertIn("未撤回目标文件：", message)
             self.assertIn(str(target_config), message)
+            self.assertIn(str(target_sidecar), message)
             self.assertNotIn("['", message)
             self.assertIn("OSError", message)
             self.assertIn("旧目录和已验证备份仍保留", message)

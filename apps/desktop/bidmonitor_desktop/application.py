@@ -520,7 +520,11 @@ class DesktopApplication:
                     except OSError:
                         withdrawal_failed_paths.append(str(created))
                 for suffix in ("-wal", "-shm"):
-                    target_database.with_name(target_database.name + suffix).unlink(missing_ok=True)
+                    sidecar = target_database.with_name(target_database.name + suffix)
+                    try:
+                        sidecar.unlink(missing_ok=True)
+                    except OSError:
+                        withdrawal_failed_paths.append(str(sidecar))
                 if withdrawal_failed_paths:
                     raise BackupRecoveryError(
                         f"迁移回执发布失败且目标撤回不完整"
