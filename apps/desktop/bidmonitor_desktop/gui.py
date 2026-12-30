@@ -1847,7 +1847,7 @@ class MonitorGUI:
         self.notify_sms = False
         self.notify_wechat = False
         self.notify_voice = False
-        
+
         # 托盘回调切回 Tk 主线程；业务关闭/停止仍由桌面 Module 决策。
         self.tray = tray_adapter or SystemTray(app_name="招标监控")
         self.tray.set_callbacks(
@@ -3890,36 +3890,38 @@ class MonitorGUI:
                 self.log(f"加载配置失败: {e}")
     
     def _save_config(self, ai_update=False):
-        lifecycle = self.application.lifecycle_status()
-        config = {
-            'keywords': self.keywords_var.get(),
-            'exclude': self.exclude_var.get(),
-            'must_contain': self.must_contain_var.get(),
-            'interval': int(self.interval_var.get() or self.DEFAULT_INTERVAL),
-            'email_configs': self.email_configs,
-            'sms_config': self.sms_config,
-            'wechat_config': self.wechat_config,
-            'voice_config': self.voice_config,
-            'close_action': lifecycle['close_action'],
-            'remember_close_action': lifecycle['close_action_remembered'],
-            'enabled_sites': self.enabled_sites,
-            'custom_sites': self.custom_sites,
-            'email_enabled': self.email_enabled.get() if hasattr(self, 'email_enabled') else False,
-            'sms_enabled': self.sms_enabled.get() if hasattr(self, 'sms_enabled') else False,
-            'wechat_enabled': self.wechat_enabled.get() if hasattr(self, 'wechat_enabled') else False,
-            'voice_enabled': self.voice_enabled.get() if hasattr(self, 'voice_enabled') else False,
-            'contacts': self.contacts,
-            'use_selenium': self.use_selenium_var.get() if hasattr(self, 'use_selenium_var') else False,
-            'theme': self.theme_config,
-            'ai': {
-                'enable': self.ai_enable_var.get() if hasattr(self, 'ai_enable_var') else False,
-                'base_url': self.ai_url_var.get() if hasattr(self, 'ai_url_var') else '',
-                'api_key': self.ai_key_var.get() if hasattr(self, 'ai_key_var') else '',
-                'model': self.ai_model_var.get().strip() if hasattr(self, 'ai_model_var') else '',
-                'prompt': self.ai_prompt_text.get('1.0', 'end-1c') if hasattr(self, 'ai_prompt_text') else '',
-            },
-        }
         try:
+            lifecycle = self.application.lifecycle_status()
+            # 从完整有效配置开始，只覆盖用户实际可见的控件；未展示的旧字段和秘密不视为删除。
+            config = self.application.load_config()
+            config.update({
+                'keywords': self.keywords_var.get(),
+                'exclude': self.exclude_var.get(),
+                'must_contain': self.must_contain_var.get(),
+                'interval': int(self.interval_var.get() or self.DEFAULT_INTERVAL),
+                'email_configs': self.email_configs,
+                'sms_config': self.sms_config,
+                'wechat_config': self.wechat_config,
+                'voice_config': self.voice_config,
+                'close_action': lifecycle['close_action'],
+                'remember_close_action': lifecycle['close_action_remembered'],
+                'enabled_sites': self.enabled_sites,
+                'custom_sites': self.custom_sites,
+                'email_enabled': self.email_enabled.get() if hasattr(self, 'email_enabled') else False,
+                'sms_enabled': self.sms_enabled.get() if hasattr(self, 'sms_enabled') else False,
+                'wechat_enabled': self.wechat_enabled.get() if hasattr(self, 'wechat_enabled') else False,
+                'voice_enabled': self.voice_enabled.get() if hasattr(self, 'voice_enabled') else False,
+                'contacts': self.contacts,
+                'use_selenium': self.use_selenium_var.get() if hasattr(self, 'use_selenium_var') else False,
+                'theme': self.theme_config,
+                'ai': {
+                    'enable': self.ai_enable_var.get() if hasattr(self, 'ai_enable_var') else False,
+                    'base_url': self.ai_url_var.get() if hasattr(self, 'ai_url_var') else '',
+                    'api_key': self.ai_key_var.get() if hasattr(self, 'ai_key_var') else '',
+                    'model': self.ai_model_var.get().strip() if hasattr(self, 'ai_model_var') else '',
+                    'prompt': self.ai_prompt_text.get('1.0', 'end-1c') if hasattr(self, 'ai_prompt_text') else '',
+                },
+            })
             ai_consent = False
             if ai_update:
                 disclosure = self.application.ai_disclosure(config)
@@ -4071,10 +4073,10 @@ class MonitorGUI:
         return True
     
     def _capture_run_config(self):
-        """冻结普通 UI 设置和 Module 中实际保存的 AI 配置。"""
-        persisted_ai = copy.deepcopy(
-            self.application.load_config().get('ai', {'enable': False}))
-        self.run_config = self.application.snapshot({
+        """以完整有效配置为基线，冻结普通 UI 设置和 Module 中实际保存的 AI 配置。"""
+        config = self.application.load_config()
+        persisted_ai = copy.deepcopy(config.get('ai', {'enable': False}))
+        config.update({
             'keywords': self.keywords_var.get() or self.DEFAULT_KEYWORDS,
             'exclude': self.exclude_var.get(),
             'must_contain': self.must_contain_var.get(),
@@ -4089,8 +4091,10 @@ class MonitorGUI:
             'wechat_enabled': self.wechat_enabled.get(),
             'voice_enabled': self.voice_enabled.get(),
             'sms_config': self.sms_config,
+            'wechat_config': self.wechat_config,
             'voice_config': self.voice_config,
         })
+        self.run_config = self.application.snapshot(config)
         self.log("本次使用启动时的配置；修改规则、来源或通知设置后，请停止并重新启动。")
 
     def _finish_monitor(self):

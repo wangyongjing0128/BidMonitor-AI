@@ -29,8 +29,8 @@ from .credentials import (
     remove_secret, set_secret, validate_no_embedded_credentials,
 )
 from .data_protection import (
-    BackupError, create_backup_archive, delete_data_directory, restore_backup_archive,
-    verify_backup_archive,
+    BackupError, BackupRecoveryError, create_backup_archive, delete_data_directory,
+    restore_backup_archive, verify_backup_archive,
 )
 from .history import History
 from .monitor_core import MonitorCore, get_default_sites
@@ -513,18 +513,25 @@ class DesktopApplication:
                     "contains_credentials": False,
                 }, ensure_ascii=False, indent=2) + "\n")
             except Exception as error:
-                rollback_errors = []
+                withdrawal_failed_paths = []
                 for created in (target_config, target_database):
                     try:
                         created.unlink(missing_ok=True)
                     except OSError:
-                        rollback_errors.append(str(created))
+                        withdrawal_failed_paths.append(str(created))
                 for suffix in ("-wal", "-shm"):
-                    target_database.with_name(target_database.name + suffix).unlink(missing_ok=True)
-                if rollback_errors:
+                    sidecar = target_database.with_name(target_database.name + suffix)
+                    try:
+                        sidecar.unlink(missing_ok=True)
+                    except OSError:
+                        withdrawal_failed_paths.append(str(sidecar))
+                if withdrawal_failed_paths:
                     raise BackupRecoveryError(
-                        f"迁移回执发布失败且目标撤回不完整：{rollback_errors}；"
-                        f"旧目录和已验证备份仍保留在 {self._legacy_home}、{destination}") from None
+                        f"迁移回执发布失败且目标撤回不完整"
+                        f"（回执异常：{type(error).__name__}）；"
+                        f"未撤回目标文件：{'、'.join(withdrawal_failed_paths)}；"
+                        f"旧目录和已验证备份仍保留在 {self._legacy_home}、{destination}。"
+                        "请记录上述路径并排除文件占用或权限故障后重试升级，切勿手工删除旧目录。") from None
                 raise BackupError(
                     f"迁移回执发布失败（{type(error).__name__}）；本次目标配置和数据库已撤回，"
                     f"旧目录未改动，已验证备份保留在 {destination}") from None
