@@ -9,14 +9,15 @@ import unittest
 from contextlib import closing
 from datetime import datetime, timezone
 from pathlib import Path
-from unittest.mock import patch
 
 import requests
 
 from apps.desktop.bidmonitor_desktop.application import DesktopApplication
 from apps.desktop.bidmonitor_desktop.storage.storage import BidInfo
 from apps.desktop.tests.test_ai_transparency import IsolatedCredentialStore
-from apps.desktop.tests.test_notification_ledger import DeterministicNotificationAdapter
+from apps.desktop.tests.test_notification_ledger import (
+    DeterministicNotificationAdapter, fail_post_publish_database_read,
+)
 
 
 class ScriptedAIResponse:
@@ -101,9 +102,10 @@ class AIReviewStatesTest(unittest.TestCase):
             application.close()
         self.temporary_directory.cleanup()
 
-    def application(self, crawler, ai, notifications=None):
+    def application(self, crawler, ai, notifications=None, database_file=None):
         application = DesktopApplication(
             home=self.home,
+            database_file=database_file,
             crawler_factory=lambda config: [crawler],
             credential_store=self.credentials,
             ai_adapter=ai,
@@ -410,8 +412,8 @@ class AIReviewStatesTest(unittest.TestCase):
             ScriptedAIResponse(True, "旧待复核乙恢复"),
         ])
         notifications = DeterministicNotificationAdapter([True])
-        application = self.application(ReviewCrawler(), ai, notifications)
-        application.database_file = database
+        application = self.application(
+            ReviewCrawler(), ai, notifications, database_file=database)
         self.save_enabled(application, email_enabled=True)
         before_ledger = application.notification_status()["entries"]
         self.assertTrue(application.ai_review_status()["migration_required"])
@@ -440,8 +442,8 @@ class AIReviewStatesTest(unittest.TestCase):
         self.assertEqual([], ai.requests)
         self.assertEqual([], notifications.calls)
 
-        restarted = self.application(ReviewCrawler(), ai, notifications)
-        restarted.database_file = database
+        restarted = self.application(
+            ReviewCrawler(), ai, notifications, database_file=database)
         by_url = {row["url"]: row for row in restarted.query_history()[1]}
         self.assertEqual("旧网络超时", by_url[pending_only.url]["ai_reason"])
         self.assertEqual("旧模型限流", by_url[duplicate.url]["ai_reason"])
@@ -561,8 +563,6 @@ class AIReviewStatesTest(unittest.TestCase):
 
 
     def test_migration_rollback_and_reuse_count_include_only_actual_pending_duplicates(self):
-        from apps.desktop.bidmonitor_desktop import ai_review
-
         unrelated = notice(90, "旧版普通公告")
         pending = notice(91, "旧版唯一待复核")
         database = self.home / "legacy-rollback.db"
@@ -588,19 +588,10 @@ class AIReviewStatesTest(unittest.TestCase):
                 (pending.unique_id, json.dumps(pending.__dict__, ensure_ascii=False),
                  "待迁移原因", "2026-12-29T09:00:00+00:00"),
             )
-        application = self.application(ReviewCrawler(), ScriptedAIAdapter())
-        application.database_file = database
-        real_verify = ai_review._verify
-        calls = [0]
+        application = self.application(
+            ReviewCrawler(), ScriptedAIAdapter(), database_file=database)
 
-        def fail_after_publish(backup, candidate):
-            calls[0] += 1
-            result = real_verify(backup, candidate)
-            if calls[0] == 2:
-                raise RuntimeError("确定性发布后校验失败")
-            return result
-
-        with patch.object(ai_review, "_verify", side_effect=fail_after_publish):
+        with fail_post_publish_database_read(database):
             with self.assertRaisesRegex(RuntimeError, "已从迁移前备份恢复"):
                 application.migrate_ai_review_states(confirmed=True)
         self.assertEqual(1, application.query_history()[0])

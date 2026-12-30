@@ -10,7 +10,6 @@ import tempfile
 import threading
 import time
 import unittest
-from unittest import mock
 from pathlib import Path
 from unittest.mock import patch
 
@@ -46,9 +45,10 @@ class DesktopCliTest(unittest.TestCase):
 
     def test_scheduler_does_not_start_with_empty_sources(self):
         with tempfile.TemporaryDirectory() as directory:
+            crawler = CountingCrawler()
             application = DesktopApplication(
                 home=Path(directory),
-                crawler_factory=lambda config: [StaticCrawler()],
+                crawler_factory=lambda config: [crawler],
             )
             application.save_config({
                 "keywords": "无人机", "enabled_sites": [], "custom_sites": [],
@@ -56,12 +56,12 @@ class DesktopCliTest(unittest.TestCase):
             })
             output = io.StringIO()
             errors = io.StringIO()
-            with mock.patch("apps.desktop.bidmonitor_desktop.main.Scheduler") as scheduler:
-                with contextlib.redirect_stdout(output), contextlib.redirect_stderr(errors):
-                    status = main([], application=application)
+            with contextlib.redirect_stdout(output), contextlib.redirect_stderr(errors):
+                status = main([], application=application)
 
             self.assertEqual(2, status)
-            scheduler.assert_not_called()
+            self.assertEqual(0, crawler.calls)
+            self.assertEqual("idle", application.lifecycle_status()["state"])
             self.assertIn("已登记来源 0 个", output.getvalue())
             self.assertIn("没有有效的采集来源", errors.getvalue())
 
@@ -547,52 +547,45 @@ class DesktopCliContinuousMonitoringTest(unittest.TestCase):
         crawler = CountingCrawler()
         application = self._application(crawler)
 
-        with patch("apps.desktop.bidmonitor_desktop.main.Scheduler") as scheduler_cls, \
-                patch.object(application, "start_monitoring",
-                             wraps=application.start_monitoring) as module_monitor:
-            worker, outcomes, errors = self._start_cli_thread(application)
-            deadline = time.monotonic() + 5
-            while time.monotonic() < deadline:
-                if (crawler.calls >= 1
-                        and application.lifecycle_status()["state"] == "monitoring"
-                        and worker.is_alive()):
-                    break
-                time.sleep(0.01)
+        worker, outcomes, errors = self._start_cli_thread(application)
+        deadline = time.monotonic() + 5
+        while time.monotonic() < deadline:
+            if (crawler.calls >= 1
+                    and application.lifecycle_status()["state"] == "monitoring"
+                    and worker.is_alive()):
+                break
+            time.sleep(0.01)
 
-            self.assertTrue(worker.is_alive(), f"CLI 监控未在等待期间保持运行：{errors.getvalue()}")
-            self.assertEqual("monitoring", application.lifecycle_status()["state"])
-            self.assertEqual(1, crawler.calls)
+        self.assertTrue(worker.is_alive(), f"CLI 监控未在等待期间保持运行：{errors.getvalue()}")
+        self.assertEqual("monitoring", application.lifecycle_status()["state"])
+        self.assertEqual(1, crawler.calls)
 
-            application.stop()
-            worker.join(5)
+        application.stop()
+        worker.join(5)
 
         self.assertFalse(worker.is_alive(), "CLI 持续监控在 Module stop 后仍未退出")
         self.assertEqual([0], outcomes, errors.getvalue())
         self.assertEqual("idle", application.lifecycle_status()["state"])
         self.assertEqual(1, crawler.calls, "停止后仍发生了后续采集处理")
-        module_monitor.assert_called_once()
-        scheduler_cls.assert_not_called()
 
     def test_continuous_monitor_stop_interrupts_active_crawl_via_module(self):
         crawler = BlockingCliCrawler()
         application = self._application(crawler)
 
-        with patch("apps.desktop.bidmonitor_desktop.main.Scheduler") as scheduler_cls:
-            worker, outcomes, errors = self._start_cli_thread(application)
-            self.assertTrue(
-                crawler.started.wait(3),
-                f"CLI 持续监控未通过 Module 启动采集：{errors.getvalue()}")
-            self.assertTrue(application.lifecycle_status()["busy"])
+        worker, outcomes, errors = self._start_cli_thread(application)
+        self.assertTrue(
+            crawler.started.wait(3),
+            f"CLI 持续监控未通过 Module 启动采集：{errors.getvalue()}")
+        self.assertTrue(application.lifecycle_status()["busy"])
 
-            application.stop()
-            worker.join(5)
+        application.stop()
+        worker.join(5)
 
         self.assertFalse(worker.is_alive(), "CLI 监控停止未中断活动采集")
         self.assertTrue(crawler.stop_observed.is_set())
         self.assertEqual("idle", application.lifecycle_status()["state"])
         self.assertEqual(1, crawler.calls)
         self.assertEqual([0], outcomes, errors.getvalue())
-        scheduler_cls.assert_not_called()
 
 
 if __name__ == "__main__":

@@ -11,9 +11,6 @@ from pathlib import Path
 from . import paths
 from .application import DesktopApplication
 from .redaction import SecretRedactionFilter
-# Kept as a module attribute only for legacy patch compatibility; continuous CLI
-# monitoring runs through DesktopApplication's lifecycle Interface, never Scheduler.
-from .scheduler.runner import Scheduler
 from .utils.system import tray_dependency_diagnostics
 
 
@@ -401,7 +398,8 @@ def main(argv=None, application=None):
                 deadline = time.monotonic() + 10
                 while time.monotonic() < deadline and not finished.wait(0.05):
                     pass
-            if run_results and run_results[-1].get("error_code") == "MONITOR_RUNTIME_ERROR":
+            if (run_results and run_results[-1].get("error_code") == "MONITOR_RUNTIME_ERROR"
+                    and not run_results[-1].get("stopped")):
                 return 1
         return 0
     except (OSError, ValueError, TypeError, RuntimeError) as error:

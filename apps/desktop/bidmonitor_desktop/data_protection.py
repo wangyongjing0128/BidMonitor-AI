@@ -19,7 +19,10 @@ from .redaction import redact_structure
 
 BACKUP_FORMAT = "bidmonitor-desktop-backup"
 BACKUP_VERSION = 1
-BACKUP_MEMBERS = {"manifest.json", "config.json", "bids.db"}
+MANIFEST_MEMBER = "manifest.json"
+CONFIG_MEMBER = "config.json"
+DATABASE_MEMBER = "bids.db"
+BACKUP_MEMBERS = {MANIFEST_MEMBER, CONFIG_MEMBER, DATABASE_MEMBER}
 
 
 class BackupError(RuntimeError):
@@ -38,8 +41,7 @@ def _digest(payload):
     return hashlib.sha256(payload).hexdigest()
 
 
-def _ordinary_config(config, secrets=()):
-    """Remove secret fields and credential bookkeeping, then mask copied secret text."""
+def _strip_secret_fields(config, secrets=()):
     def strip(value):
         if isinstance(value, dict):
             return {
@@ -50,7 +52,12 @@ def _ordinary_config(config, secrets=()):
             return [strip(child) for child in value]
         return value
 
-    ordinary = redact_structure(strip(config), secrets)
+    return redact_structure(strip(config), secrets)
+
+
+def _ordinary_config(config, secrets=()):
+    """Remove secret fields and credential bookkeeping, then mask copied secret text."""
+    ordinary = _strip_secret_fields(config, secrets)
     if not isinstance(ordinary, dict) or not ordinary:
         raise BackupValidationError("普通配置为空或移除秘密后无普通设置；备份无效")
     validate_no_embedded_credentials(ordinary)
@@ -82,7 +89,7 @@ def _validate_manifest(manifest):
         raise BackupValidationError("备份清单未明确要求恢复后重新授权")
     files = manifest["files"]
     if (not isinstance(files, dict) or not files
-            or not set(files).issubset({"config.json", "bids.db"})):
+            or not set(files).issubset({CONFIG_MEMBER, DATABASE_MEMBER})):
         raise BackupValidationError("备份清单必须登记普通配置或数据库中的至少一项，且不得包含其他文件")
     for name, item in files.items():
         if (not isinstance(item, dict) or set(item) != {"sha256", "size"}
@@ -194,6 +201,12 @@ def _read_valid_backup(backup_file, secrets=()):
     }, payloads, config
 
 
+def archived_backup_members(backup_file):
+    """Return the archive's member names so callers share backup format ownership."""
+    with zipfile.ZipFile(Path(backup_file).expanduser().resolve(), "r") as archive:
+        return set(archive.namelist())
+
+
 def verify_backup_archive(backup_file, secrets=()):
     result, _payloads, _config = _read_valid_backup(backup_file, secrets)
     return result
@@ -218,7 +231,13 @@ def create_backup_archive(config, database_file, destination, *, created_at,
             raise BackupError("数据库不存在，未创建不完整备份")
         ordinary = _ordinary_config(config, secrets)
     else:
-        ordinary = _ordinary_config(config, secrets) if config else None
+        ordinary = None
+        if config is not None and not isinstance(config, dict):
+            raise BackupValidationError("普通配置不是有效的字典")
+        if isinstance(config, dict) and _strip_secret_fields(config, secrets):
+            # Non-empty ordinary settings go through every strict secret check;
+            # configs that strip to nothing simply omit config.json from the upgrade copy.
+            ordinary = _ordinary_config(config, secrets)
         if ordinary is None and not database_present:
             raise BackupError("普通配置和数据库均不存在或为空；未创建空备份")
     config_bytes = (

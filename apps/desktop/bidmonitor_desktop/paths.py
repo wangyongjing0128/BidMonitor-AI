@@ -145,12 +145,15 @@ def completed_legacy_migration(home, legacy_home) -> bool:
                 or config not in allowed_configs or database != home / "data" / "bids.db"
                 or not backup.is_file()):
             return False
-        with zipfile.ZipFile(backup, "r") as archive:
-            members = set(archive.namelist())
+        from .data_protection import (
+            CONFIG_MEMBER, DATABASE_MEMBER, archived_backup_members,
+        )
+
+        members = archived_backup_members(backup)
         # Partial upgrade backups restore only the members they actually archived.
-        if (("config.json" not in members and "bids.db" not in members)
-                or ("config.json" in members and not config.is_file())
-                or ("bids.db" in members and not database.is_file())):
+        if ((CONFIG_MEMBER not in members and DATABASE_MEMBER not in members)
+                or (CONFIG_MEMBER in members and not config.is_file())
+                or (DATABASE_MEMBER in members and not database.is_file())):
             return False
         digest = hashlib.sha256()
         with backup.open("rb") as stream:

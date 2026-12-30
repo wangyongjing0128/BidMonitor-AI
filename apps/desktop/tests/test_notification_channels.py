@@ -9,8 +9,9 @@ from unittest.mock import patch
 
 import contextlib
 import io
+import os
 
-from apps.desktop.bidmonitor_desktop.application import DesktopApplication
+from apps.desktop.bidmonitor_desktop.application import BackupError, DesktopApplication
 from apps.desktop.bidmonitor_desktop.main import main
 from apps.desktop.tests.test_application import StaticCrawler
 from apps.desktop.tests.test_credentials import IsolatedCredentialStore
@@ -814,6 +815,38 @@ class NotificationChannelEvidenceTest(unittest.TestCase):
             item for item in restarted.notification_channels()["channels"]
             if item["channel"] == "email")
         self.assertEqual("unverified", restarted_email["release_state"])
+
+    def test_restore_aborts_before_replacing_data_when_evidence_file_is_locked(self):
+        adapter = DeterministicNotificationAdapter([True])
+        application = self.application(adapter)
+        backup_b, email_cfg_a = prepare_mismatched_restore_with_verified_email_setup(application)
+        application.test_notification("email", email_cfg_a, consent=True)
+        before_config = application.config_file.read_bytes()
+        evidence_file = (self.home / "notification-channel-evidence.json").resolve()
+
+        real_replace = os.replace
+        real_unlink = Path.unlink
+
+        def locked_replace(source, destination):
+            if (Path(source).resolve() == evidence_file
+                    or Path(destination).resolve() == evidence_file):
+                raise PermissionError("deterministic locked evidence file")
+            return real_replace(source, destination)
+
+        def locked_unlink(path_obj, *args, **kwargs):
+            if path_obj.resolve() == evidence_file:
+                raise PermissionError("deterministic locked evidence file")
+            return real_unlink(path_obj, *args, **kwargs)
+
+        with patch("os.replace", side_effect=locked_replace), patch.object(
+                Path, "unlink", autospec=True, side_effect=locked_unlink):
+            with self.assertRaisesRegex(BackupError, "证据"):
+                application.restore_backup(backup_b, confirmed=True)
+
+        self.assertEqual(before_config, application.config_file.read_bytes())
+        email_record = next(item for item in application.notification_channels()["channels"]
+                            if item["channel"] == "email")
+        self.assertEqual("verified", email_record["release_state"])
 
 
 if __name__ == "__main__":

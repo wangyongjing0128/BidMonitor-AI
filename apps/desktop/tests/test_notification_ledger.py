@@ -1,6 +1,7 @@
+import os
 import sqlite3
 import threading
-from contextlib import closing
+from contextlib import closing, contextmanager
 import tempfile
 import unittest
 
@@ -9,7 +10,6 @@ import yaml
 from pathlib import Path
 from unittest.mock import patch
 
-from apps.desktop.bidmonitor_desktop import notification_ledger
 from apps.desktop.bidmonitor_desktop.application import DesktopApplication
 from apps.desktop.bidmonitor_desktop.history import History
 from apps.desktop.bidmonitor_desktop.storage.storage import BidInfo
@@ -31,6 +31,34 @@ class DeterministicNotificationAdapter:
             "bid_ids": [bid.unique_id for bid in bids],
         })
         return self.outcomes.pop(0) if self.outcomes else False
+
+
+@contextmanager
+def fail_post_publish_database_read(database_file):
+    """在迁移原子发布目标库后，让活动库连接经公共 SQLite/OS seam 失败。"""
+    database_file = Path(database_file).resolve()
+    real_connect = sqlite3.connect
+    real_replace = os.replace
+    published = False
+
+    def tracked_replace(source, destination, *args, **kwargs):
+        nonlocal published
+        result = real_replace(source, destination, *args, **kwargs)
+        if Path(destination).resolve() == database_file:
+            published = True
+        return result
+
+    def connect_after_publish(target, *args, **kwargs):
+        if published and isinstance(target, (str, os.PathLike)):
+            raw_target = os.fspath(target)
+            if (not raw_target.startswith("file:")
+                    and Path(raw_target).resolve() == database_file):
+                raise sqlite3.OperationalError("deterministic post-publish read failure")
+        return real_connect(target, *args, **kwargs)
+
+    with patch.object(os, "replace", tracked_replace), \
+            patch.object(sqlite3, "connect", connect_after_publish):
+        yield
 
 
 class NotificationLedgerTest(unittest.TestCase):
@@ -436,16 +464,8 @@ class NotificationLedgerTest(unittest.TestCase):
                 VALUES ('legacy-rollback', 'email', 'legacy-hash', 1, 4)
             """)
         application = self.application(database_file=database)
-        real_verify = notification_ledger._verify_migration
 
-        def fail_live_verification(backup, candidate):
-            real_verify(backup, candidate)
-            if Path(candidate).resolve() == database.resolve():
-                raise OSError("deterministic post-publish verification failure")
-
-        with patch.object(
-                notification_ledger, "_verify_migration",
-                side_effect=fail_live_verification):
+        with fail_post_publish_database_read(database):
             with self.assertRaisesRegex(RuntimeError, "已从迁移前备份恢复"):
                 application.migrate_notification_ledger(confirmed=True)
 
@@ -667,11 +687,26 @@ class NotificationLedgerTest(unittest.TestCase):
         original = database.read_bytes()
         application = self.application(database_file=database)
 
-        def fail_snapshot(source, destination):
-            Path(destination).write_bytes(b"incomplete-backup")
-            raise OSError("deterministic snapshot failure")
+        real_connect = sqlite3.connect
 
-        with patch.object(notification_ledger, "_snapshot_database", fail_snapshot):
+        # 在公开 sqlite3.connect seam 包装备份连接，避免绑定生产私有函数名。
+        class InterruptedBackupConnection:
+            def __init__(self, connection):
+                self.connection = connection
+
+            def __getattr__(self, name):
+                return getattr(self.connection, name)
+
+            def backup(self, target, *args, **kwargs):
+                target.execute("CREATE TABLE partial_backup (id INTEGER)")
+                target.commit()
+                raise sqlite3.OperationalError("deterministic snapshot failure")
+
+        def connect_with_interrupted_backup(target, *args, **kwargs):
+            return InterruptedBackupConnection(real_connect(target, *args, **kwargs))
+
+        with patch.object(
+                sqlite3, "connect", side_effect=connect_with_interrupted_backup):
             with self.assertRaisesRegex(RuntimeError, "备份失败.*未开始迁移"):
                 application.migrate_notification_ledger(confirmed=True)
 
@@ -714,10 +749,7 @@ class NotificationLedgerTest(unittest.TestCase):
         self.assertEqual(
             "submitted", application.notification_status()["entries"][0]["status"])
 
-    def test_stop_interrupts_production_voice_backoff_and_keeps_ledger_truthful(self):
-        # adapter=None selects the production NotificationService and VoiceNotifier path;
-        # only external HTTP/DNS/sleep boundaries are deterministic, never the Module.
-        application = self.application(None)
+    def _voice_config(self):
         config = self.config(
             voice_enabled=True,
             voice_config={
@@ -729,13 +761,18 @@ class NotificationLedgerTest(unittest.TestCase):
             {"name": "语音目标一", "enabled": True, "phone": "13800000001"},
             {"name": "语音目标二", "enabled": True, "phone": "13800000002"},
         ]
-        application.save_config(config)
+        return config
+
+    def test_stop_interrupts_production_voice_backoff_and_keeps_ledger_truthful(self):
+        # Default notification_factory is production NotificationService -> VoiceNotifier.
+        # Only external network transport boundaries (stdlib DNS and requests.get) are
+        # replaced with deterministic results, never Module or voice internals.
+        application = self.application()
+        application.save_config(self._voice_config())
 
         http_calls = []
-        sleep_calls = []
         fail_mode = {"fail": True}
         first_failed = threading.Event()
-        release_sleep = threading.Event()
         finished = threading.Event()
         results = []
 
@@ -750,29 +787,18 @@ class NotificationLedgerTest(unittest.TestCase):
                 raise requests.exceptions.ConnectionError("deterministic voice connection reset")
             return VoiceResponse()
 
-        def fake_sleep(seconds):
-            sleep_calls.append(seconds)
-            release_sleep.wait(seconds)
-
-        with patch(
-                "apps.desktop.bidmonitor_desktop.notifier.voice._pre_resolve_dns",
-                return_value=True), patch(
-                "apps.desktop.bidmonitor_desktop.notifier.voice.requests.get",
-                side_effect=fake_get), patch(
-                "apps.desktop.bidmonitor_desktop.notifier.voice.time.sleep",
-                side_effect=fake_sleep):
-            try:
-                application.start_single_run(
-                    application.snapshot(), result_callback=results.append,
-                    finished_callback=finished.set,
-                )
-                self.assertTrue(first_failed.wait(5), "首次语音请求未进入确定性失败路径")
-                application.stop()
-                stopped_promptly = finished.wait(1.5)
-            finally:
-                release_sleep.set()
-                application.stop()
-                finished.wait(5)
+        with patch("socket.gethostbyname", return_value="203.0.113.1"), patch(
+                "requests.get", side_effect=fake_get):
+            application.start_single_run(
+                application.snapshot(), result_callback=results.append,
+                finished_callback=finished.set,
+            )
+            self.assertTrue(first_failed.wait(5), "首次语音请求未进入确定性失败路径")
+            application.stop()
+            stopped_promptly = finished.wait(1.5)
+            if not stopped_promptly:
+                # Bounded cleanup if a regression reintroduces real uninterruptible sleeps.
+                finished.wait(25)
 
             self.assertFalse(application.lifecycle_status()["busy"])
             self.assertTrue(stopped_promptly, "停止未能中断生产阿里云语音内部退避")
@@ -787,6 +813,7 @@ class NotificationLedgerTest(unittest.TestCase):
             self.assertEqual("failed", status["entries"][0]["status"])
             self.assertEqual("voice", status["entries"][0]["channel"])
             self.assertIsNone(status["entries"][0]["receipt_id"])
+            self.assertIn("停止", status["entries"][0]["failure_reason"])
 
             # A later non-stopped round retries only the unaccepted targets and never
             # upgrades submission to delivery without a real receipt.
@@ -801,6 +828,36 @@ class NotificationLedgerTest(unittest.TestCase):
             self.assertEqual(2, by_name["语音目标一"]["attempts"])
             self.assertEqual(1, by_name["语音目标二"]["attempts"])
             self.assertTrue(all(entry["status"] == "submitted" for entry in resumed["entries"]))
+
+    def test_stop_before_any_voice_request_records_no_phantom_delivery_failure(self):
+        application = self.application()
+        application.save_config(self._voice_config())
+
+        stop_event = threading.Event()
+        http_calls = []
+
+        def dns_in_progress_then_stop(hostname):
+            # User presses Stop while DNS resolution is in flight; resolver then returns.
+            stop_event.set()
+            return "203.0.113.1"
+
+        def http_forbidden(*args, **kwargs):
+            http_calls.append((args, kwargs))
+            return None
+
+        with patch("socket.gethostbyname", side_effect=dns_in_progress_then_stop), patch(
+                "requests.get", side_effect=http_forbidden):
+            result = application.run_once(application.snapshot(), stop_event=stop_event)
+
+        self.assertTrue(result["stopped"])
+        self.assertEqual([], http_calls, "停止后仍发出了语音 HTTP 请求")
+        status = application.notification_status()
+        self.assertEqual([], status["entries"], "未发出任何请求却把停止记成了渠道失败账本")
+        self.assertEqual({"failed": 0, "submitted": 0, "delivered": 0}, status["summary"])
+        total, rows = application.query_history()
+        self.assertEqual(1, total)
+        self.assertEqual("pending", rows[0]["notification_state"])
+        self.assertIn("待通知", rows[0]["notification_state_label"])
 
 
 if __name__ == "__main__":

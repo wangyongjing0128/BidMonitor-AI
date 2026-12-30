@@ -11,6 +11,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from apps.desktop.bidmonitor_desktop.application import DesktopApplication
+from apps.desktop.bidmonitor_desktop.data_protection import BackupRecoveryError
 from apps.desktop.bidmonitor_desktop.main import main
 from apps.desktop.tests.test_application import StaticCrawler
 from apps.desktop.tests.test_credentials import IsolatedCredentialStore
@@ -476,6 +477,11 @@ class InstallerUpgradeTest(unittest.TestCase):
         self.assertIn("备份有效", verify_output.getvalue())
         self.assertIn("公告 1 条", verify_output.getvalue())
 
+        pending = application.restore_backup(backup)
+        self.assertEqual("confirmation_required", pending["status"])
+        self.assertIn("备份中包含", pending["message"])
+        self.assertEqual(1, application.query_history()[0])
+
         application.clear_history()
         self.assertEqual(0, application.query_history()[0])
 
@@ -558,6 +564,160 @@ class InstallerUpgradeTest(unittest.TestCase):
                     str(path.relative_to(legacy)): hashlib.sha256(path.read_bytes()).hexdigest()
                     for path in legacy.rglob("*") if path.is_file()
                 })
+
+    def test_legacy_migration_failure_preserves_existing_channel_evidence(self):
+        program = self.root / "receipt-evidence-program"
+        legacy = program / "original_desktop"
+        local_app_data = self.root / "receipt-evidence-local"
+        program.mkdir()
+        (program / ".bidmonitor-installed").write_text("installed\n", encoding="utf-8")
+        old = self.application(home=legacy)
+        self.populate(old)
+        old.close()
+
+        target_home = (local_app_data / "BidMonitor" / "Desktop").resolve()
+        target_home.mkdir(parents=True)
+        evidence_file = target_home / "notification-channel-evidence.json"
+        evidence_bytes = b'{"schema_version": 1, "channels": {}}\n'
+        evidence_file.write_bytes(evidence_bytes)
+
+        environment = {
+            "LOCALAPPDATA": str(local_app_data),
+            "BIDMONITOR_DESKTOP_MODE": "installed",
+        }
+        with patch.dict(os.environ, environment, clear=True), \
+                patch.object(sys, "executable", str(program / "BidMonitorDesktop.exe")), \
+                patch.object(sys, "frozen", True, create=True):
+            upgrading = DesktopApplication(
+                crawler_factory=lambda config: [StaticCrawler()],
+                credential_store=IsolatedCredentialStore(),
+                clock=lambda: "2026-12-29T14:00:00+00:00",
+            )
+            self.applications.append(upgrading)
+            self.assertTrue(upgrading.data_diagnostics()["migration_required"])
+            real_replace = os.replace
+
+            def fail_receipt(source, destination):
+                if Path(destination).resolve() == (target_home / "legacy-migration.json").resolve():
+                    raise OSError("确定性回执发布失败")
+                return real_replace(source, destination)
+
+            with patch(
+                    "apps.desktop.bidmonitor_desktop.application.os.replace",
+                    side_effect=fail_receipt):
+                with self.assertRaisesRegex(Exception, "回执发布失败"):
+                    upgrading.prepare_upgrade()
+
+            self.assertTrue(evidence_file.is_file(), "迁移失败回滚后原有渠道证据丢失")
+            self.assertEqual(evidence_bytes, evidence_file.read_bytes())
+            self.assertFalse((target_home / "user_config.json").exists())
+            self.assertFalse((target_home / "data" / "bids.db").exists())
+            self.assertTrue((legacy / "user_config.json").is_file())
+            self.assertTrue((legacy / "data" / "bids.db").is_file())
+
+    def test_upgrade_backup_with_only_secret_config_file_degrades_to_database_backup(self):
+        application = self.application()
+        self.populate(application)
+        secret_only = json.dumps({"password": "top-level-only-secret"}).encode("utf-8")
+        application.config_file.write_bytes(secret_only)
+
+        result = application.prepare_upgrade()
+
+        self.assertEqual("backed_up", result["status"])
+        self.assertTrue(result["verified"])
+        backup = Path(result["backup_file"])
+        verified = application.verify_backup(backup)
+        self.assertEqual("valid", verified["status"])
+        self.assertIsNone(verified["configuration"])
+        self.assertEqual(1, verified["database"]["notice_count"])
+        with zipfile.ZipFile(backup) as archive:
+            names = set(archive.namelist())
+            self.assertIn("bids.db", names)
+            self.assertNotIn("config.json", names)
+            for name in names:
+                self.assertNotIn(b"top-level-only-secret", archive.read(name))
+
+        restored = application.restore_backup(backup, confirmed=True)
+        self.assertEqual("restored", restored["status"])
+        self.assertEqual(secret_only, application.config_file.read_bytes())
+        self.assertEqual(1, application.query_history()[0])
+
+    def test_incomplete_receipt_rollback_has_recovery_diagnostic_and_can_retry(self):
+        program = self.root / "incomplete-receipt-program"
+        legacy = program / "original_desktop"
+        local_app_data = self.root / "incomplete-receipt-local"
+        program.mkdir()
+        (program / ".bidmonitor-installed").write_text("installed\n", encoding="utf-8")
+        old = self.application(home=legacy)
+        self.populate(old)
+        old.close()
+        legacy_before = {
+            str(path.relative_to(legacy)): hashlib.sha256(path.read_bytes()).hexdigest()
+            for path in legacy.rglob("*") if path.is_file()
+        }
+        environment = {
+            "LOCALAPPDATA": str(local_app_data),
+            "BIDMONITOR_DESKTOP_MODE": "installed",
+        }
+        with patch.dict(os.environ, environment, clear=True), \
+                patch.object(sys, "executable", str(program / "BidMonitorDesktop.exe")), \
+                patch.object(sys, "frozen", True, create=True):
+            upgrading = DesktopApplication(
+                crawler_factory=lambda config: [StaticCrawler()],
+                credential_store=IsolatedCredentialStore(),
+                clock=lambda: "2026-12-29T14:00:00+00:00",
+            )
+            self.applications.append(upgrading)
+            target_home = Path(upgrading.data_diagnostics()["data_home"])
+            target_config = target_home / "user_config.json"
+            target_sidecar = target_home / "data" / "bids.db-wal"
+            receipt = target_home / "legacy-migration.json"
+            real_replace = os.replace
+            real_unlink = Path.unlink
+            receipt_publish_failed = False
+
+            def fail_receipt_publish(source, destination):
+                nonlocal receipt_publish_failed
+                if Path(destination).expanduser().resolve() == receipt.resolve():
+                    receipt_publish_failed = True
+                    raise OSError("确定性回执发布失败")
+                return real_replace(source, destination)
+
+            def fail_target_withdrawal(path, *args, **kwargs):
+                if (receipt_publish_failed and Path(path).expanduser().resolve() in (
+                        target_config.resolve(), target_sidecar.resolve())):
+                    raise OSError("确定性目标文件撤回失败")
+                return real_unlink(path, *args, **kwargs)
+
+            with patch(
+                    "apps.desktop.bidmonitor_desktop.application.os.replace",
+                    side_effect=fail_receipt_publish), \
+                    patch.object(Path, "unlink", new=fail_target_withdrawal):
+                with self.assertRaises(BackupRecoveryError) as caught:
+                    upgrading.prepare_upgrade()
+
+            message = str(caught.exception)
+            self.assertIn("迁移回执发布失败且目标撤回不完整", message)
+            self.assertIn("未撤回目标文件：", message)
+            self.assertIn(str(target_config), message)
+            self.assertIn(str(target_sidecar), message)
+            self.assertNotIn("['", message)
+            self.assertIn("OSError", message)
+            self.assertIn("旧目录和已验证备份仍保留", message)
+            self.assertNotIn("NameError", message)
+            self.assertTrue(target_config.is_file())
+            self.assertFalse((target_home / "data" / "bids.db").exists())
+            backups = list((target_home / "backups" / "upgrades").glob("*.zip"))
+            self.assertEqual(1, len(backups))
+            self.assertEqual("valid", upgrading.verify_backup(backups[0])["status"])
+            self.assertEqual(legacy_before, {
+                str(path.relative_to(legacy)): hashlib.sha256(path.read_bytes()).hexdigest()
+                for path in legacy.rglob("*") if path.is_file()
+            })
+
+            self.assertEqual("migrated", upgrading.prepare_upgrade()["migration"])
+            self.assertEqual(1, upgrading.query_history()[0])
+
 
     def test_public_build_info_reports_the_real_running_version_without_other_actions(self):
         application = self.application()

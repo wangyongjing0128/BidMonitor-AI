@@ -85,7 +85,7 @@ class NotificationService:
         summary = {"count": len(bids), "source": "招标网站"}
         if channel == "sms":
             return SMSNotifier(config.get("sms_config", {})).send(address, bids, summary)
-        return VoiceNotifier(config.get("voice_config", {})).call(
+        return VoiceNotifier(config.get("voice_config", {})).call_with_evidence(
             address, stop_event=stop_event, **summary)
 
     @staticmethod
@@ -107,6 +107,13 @@ class NotificationService:
             if status == "delivered":
                 return {"status": "failed", "error": "已送达声明缺少真实回执标识"}
             if status == "failed":
+                if result.get("stopped"):
+                    return {
+                        "status": "failed",
+                        "error": "已停止，呼叫未获提供方受理",
+                        "stopped": True,
+                        "request_sent": result.get("sent") is not False,
+                    }
                 return {"status": "failed", "error": "渠道返回失败"}
         return {"status": "failed"}
 
@@ -178,12 +185,16 @@ class NotificationService:
                     return attempted
                 batch = pending[start:start + batch_size]
                 try:
-                    attempted += 1
                     raw_result = self._send(
                         channel, address, email, config, batch, stop_event=stop_event)
                     outcome = self._outcome(raw_result)
                 except Exception as error:
                     outcome = {"status": "failed", "error": type(error).__name__}
+                if outcome.get("stopped") and not outcome.get("request_sent", True):
+                    # Stop took effect before any request left this process: do not
+                    # fabricate a failed attempt or consume a retry budget for it.
+                    return attempted
+                attempted += 1
                 status = outcome["status"]
                 self.storage.record_delivery_state(
                     batch, channel, recipient, status,
