@@ -123,6 +123,28 @@ jobs:
             --iscc $env:ISCC_PATH `
             --commit $env:COMMIT --run-id $env:RUN_ID --run-attempt $env:RUN_ATTEMPT
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Build a real controlled previous-version installer for cross-version acceptance
+        id: previous_installer_build
+        shell: pwsh
+        env:
+          COMMIT: ${{ github.sha }}
+          RUN_ID: ${{ github.run_id }}
+          RUN_ATTEMPT: ${{ github.run_attempt }}
+        run: |
+          $ErrorActionPreference = "Stop"
+          $epoch = git log -1 --format=%ct $env:COMMIT
+          python apps/desktop/packaging/build_portable.py `
+            --output-dir dist/issue-14/previous-portable `
+            --work-dir build/issue-14-previous `
+            --commit $env:COMMIT --base-version 1.7.9 `
+            --run-id $env:RUN_ID --run-attempt $env:RUN_ATTEMPT --source-date-epoch $epoch
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python apps/desktop/packaging/installer_package.py build `
+            --onedir build/issue-14-previous/dist/BidMonitorDesktop `
+            --output-dir dist/issue-14/previous-delivery `
+            --iscc $env:ISCC_PATH --commit $env:COMMIT --base-version 1.7.9 `
+            --run-id $env:RUN_ID --run-attempt $env:RUN_ATTEMPT
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Run native installer/application black-box acceptance
         id: installer_acceptance
         shell: pwsh
@@ -131,8 +153,11 @@ jobs:
           $installers = @(Get-ChildItem -LiteralPath "dist/issue-14/delivery" -Filter "*.exe" -File)
           if ($installers.Count -ne 1) { throw "Expected exactly one real installer, found $($installers.Count)" }
           $installer = $installers[0].FullName
+          $previous = @(Get-ChildItem -LiteralPath "dist/issue-14/previous-delivery" -Filter "*.exe" -File)
+          if ($previous.Count -ne 1) { throw "Expected exactly one real previous installer, found $($previous.Count)" }
           python apps/desktop/packaging/check_installer.py `
             --installer $installer --checksum "$installer.sha256" --manifest "$installer.manifest.json" `
+            --previous-installer $previous[0].FullName --previous-version 1.7.9-dev `
             --evidence-dir dist/issue-14/evidence
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Upload only the verified installer, SHA-256 and manifest
@@ -156,4 +181,5 @@ jobs:
           path: |
             dist/issue-14/evidence/installer-blackbox.json
             dist/issue-14/evidence/inno-compiler.json
+            dist/issue-14/evidence/standard-user.json
             dist/issue-14/evidence/*.log

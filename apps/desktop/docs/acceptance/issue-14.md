@@ -2,7 +2,7 @@
 
 验证日期：2026-12-29；2026-12-30 追加首次云端失败及修复。分支 `issue/14-per-user-installer`，基线 `aa224b6cd152e44923dad539a034204d0883ae83`（已集成 #2–#9/#13）。本子分支只提交本地实现，并按主代理明确要求合并 integration 修复；不推送、不关闭 Issue，也不创建正式 Release。
 
-**当前结论：真实原生黑盒已覆盖并通过 fresh/data/upgrade/recovery/default retain/reinstall；run 52658019820 进一步证明重装注册的 unins000 稳定存在，但 wrong `/DELETEDATA=错误短语` 因 silent 自定义对话框 timeout，并留下 unins000.dat 占用。当前修复 HEAD 尚未推送，错误确认、明确删除及超时清理仍需云端复验。跨版本升级和标准用户 token 继续标记为未实测。**
+**当前结论：最新 run 52661139415 的 17 个真实进程及既有完整场景均成功，但证据仍正确保留跨版本/标准用户边界。当前 HEAD 已新增真实旧版升级和一次性标准用户原生场景，二者尚未云端执行；`full_issue_14_acceptance` 只有它们与全部既有场景实际成功才会变为 `passed`。**
 
 ## 2026-12-30 首次云端失败与修复
 
@@ -102,6 +102,30 @@ workflow 中不再存在 `ISCC /?`、帮助输出/退出码、帮助内容匹配
 
 正常 wrong 非零退出后、正确短语删除前，也增加同一句柄释放检查，防止复制卸载子进程跨入下一场景。新增产品分支和进程编排回归；本地全套 **209 tests，OK（15.080s）**，actionlint 1.7.7 全部 workflow 无诊断。它们不替代新 HEAD 的真实原生复验。标准用户 token 与跨版本升级仍未实测。
 
+## 2026-12-30 最新原生成功及两个剩余边界的真实补全
+
+最新原生 run [52661139415](https://github.com/wangyongjing0128/BidMonitor-AI/actions/runs/52661139415) **成功**，共 17 个真实进程；fresh/data/upgrade/recovery/default retain/reinstall/wrong confirmation/explicit delete 全部完成。安装器 SHA-256 为 **`0e8022f4e36df76a3a9abd5915a7c28e296429bcffd08770e53bd4086e97ab57`**。原始成功 JSON 已保存为 `evidence/issue-14-native-52661139415.json`（仅 UTF-8/LF 规范化）。
+
+该证据仍为 `full_issue_14_acceptance=pending_main_acceptance_cross_version_boundary`，且 `standard_user=not_run_admin_runner`。本票没有关闭或把这两个边界改写为通过，而是继续实现以下真实场景。
+
+### 一次性标准用户
+
+`standard_user_acceptance.ps1` 在 CI 中创建唯一本地用户，不加入 Administrators，并使用内存生成的随机密码构造 PSCredential；密码不写入命令行、日志、JSON 或 artifact。通过 `Start-Process -Credential -LoadUserProfile` 启动受控子脚本，实际执行真实当前安装器和安装后的 `BidMonitorDesktop.exe --data-paths/--build-info`。
+
+子进程显式隔离 USERPROFILE/HOME/LOCALAPPDATA/APPDATA/TEMP/TMP，移除显式桌面 home/mode 覆盖；必须证明当前 token `IsInRole(Administrator)=False`、HKCU 卸载注册位于该用户、真实数据目录等于该用户 profile 下的 `AppData\Local\BidMonitor\Desktop`。父进程使用有界 `WaitForExit`，超时或失败会终止其拥有的进程树。最后只停止该测试用户的进程，删除本地用户、其 Win32_UserProfile 和独立工作目录；不读取 runner 私人配置或文档。证据只保存非秘密路径、版本、退出码和清理状态。
+
+如果本地用户创建或 profile 被 Windows 安全策略阻止，`standard-user.json` 必须如实记录 `blocked/failed`、错误类型和清理状态，workflow 失败，不能伪造标准用户通过。
+
+### 真实 1.7.9-dev → 当前版本
+
+`BuildVersion` 增加受控 `base_version` 输入，默认仍严格使用 `version.py VERSION=1.8.0`；冻结应用从同一 BUILD-INFO 读回。公开 `--base-version 1.7.9` 同时驱动 onedir ZIP 与 Inno 安装器，产生真实 `1.7.9-dev` 旧构建，而不是篡改产物名称或沿用同版本覆盖。新增只读 `--build-info` 让原生旧/新 exe 分别报告实际版本身份。
+
+workflow 必须分别成功构建当前安装器和 `previous-delivery` 中的真实 1.7.9-dev 安装器。黑盒随后安装旧版，由旧 exe 核验版本、执行受控采集并写入历史；再运行当前安装器，要求恰好一个自动备份、当前应用验证备份、历史保留且当前 exe 报告 `1.8.0-dev`，最后使用真实注册卸载器清理。旧构建仅作验收输入，不作为正式交付 artifact。
+
+`overall_acceptance_status()` 现在要求既有八类场景、错误确认、跨版本升级和标准用户全部 `status=passed` 才返回 `passed`。缺少任何一项、标准用户被策略阻止或跨版本任一步失败都会保留未通过状态。
+
+本轮桌面全套 **216 tests，OK（17.602s）**，actionlint 1.7.7 全部 workflow 无诊断，compileall/diff 通过。新增 PowerShell/标准用户/跨版本原生场景**尚未运行**，不能把本地结果写成它们已通过。
+
 ## 验收项逐项证据
 
 | # | 验收项 | 实现与当前证据边界 |
@@ -112,7 +136,7 @@ workflow 中不再存在 `ISCC /?`、帮助输出/退出码、帮助内容匹配
 | 4 | 手动更新从检查、确认、下载到运行安装器连贯，不静默 | **主 Interface 与 GUI 接线完成；未请求真实 Releases。** 只有主动检查后才读取发布方 Fork 的 Release。存在唯一合规安装器资产时，GUI 依次提供“下载并校验安装器”和“确认运行安装器”；下载目录由用户选择，两次确认相互独立。资产必须属于固定 Fork/标签、文件名版本与 Release 一致，并携带 GitHub `digest=sha256:...` 和大小。下载使用临时文件，核验后才发布；启动前再次校验，生产 Adapter 只执行安装器路径，不添加 `/SILENT`、提升权限或自动安装参数。没有合规资产时保留原“打开下载页面”手动入口。 |
 | 5 | 卸载默认保留，独立明确确认才删除选定桌面目录 | **脚本边界和既有 Module 删除测试通过；真实卸载待运行。** 静默/默认卸载不传删除参数时保留数据；交互卸载先默认“否”说明保留，再进行第二次明确确认。自动黑盒必须提供独立精确参数 `/DELETEDATA=彻底删除桌面数据`；错误短语中止且不能删除。实际删除不由 Pascal 自行递归执行，而是运行真实应用 `--delete-all-data`，沿用 #8 的目录限定、部分失败报告和其他上下文保护。 |
 | 6 | 安装器、关于、便携产物和 Release 同源，开发版与 RC 可区分 | **同源及 RC 公开打包测试通过；没有创建 Release。** 唯一来源仍为 `version.py` 的 `VERSION`、`RELEASE_CHANNEL`、`RELEASE_CANDIDATE`；`BuildVersion` 派生 `1.8.0-dev`、`1.8.0-rc.N` 或 `1.8.0`。关于/窗口、安装器文件名/注册显示版本、便携 ZIP/BUILD-INFO/manifest 都消费该身份。RC 回归验证 `1.8.0-rc.2` 与开发版不同，便携核验不再误当 development/stable。正式 Release 仍须由后续获准流程发布，本票没有 Release 产物。 |
-| 7 | Windows 黑盒覆盖全新安装、升级、失败恢复、卸载保留、明确删除和 SHA-256 | **真实黑盒入口已实现；本环境只验证非 Windows 会拒绝，完整场景未运行。** `check_installer.py` 只直接启动真实安装器、卸载器和打包 exe，没有 Python 应用/安装器替代分支，并在固定 AppId 已存在时拒绝运行以保护本机既有安装。场景包括全新安装、受控真实应用采集、自动覆盖升级备份及独立验证、锁定程序文件造成备份后的真实安装失败、真实应用恢复一个有效但错误的迁移后状态、默认卸载保留、错误删除短语拒绝、精确确认删除及其他上下文哨兵不变。失败注入使用官方 `/NOCLOSEAPPLICATIONS` 防止 Restart Manager 干扰。构建和黑盒均重新核验 SHA-256。**当前黑盒的“升级”是同一安装器的同版本覆盖安装**，记录 `scope=same_version_overinstall`；失败后的真实数据哈希先单独保存，随后明确构造一个有效但错误的可恢复状态，由真实应用恢复。它不冒充两个不同提交之间的版本跃迁。因此脚本成功时只写 `windows_acceptance=passed_native_scenarios`，整票仍为 `pending_main_acceptance_cross_version_boundary`，由主代理判断是否补充两个真实提交安装器。 |
+| 7 | Windows 黑盒覆盖全新安装、升级、失败恢复、卸载保留、明确删除和 SHA-256 | **真实黑盒入口已实现；本环境只验证非 Windows 会拒绝，完整场景未运行。** `check_installer.py` 只直接启动真实安装器、卸载器和打包 exe，没有 Python 应用/安装器替代分支，并在固定 AppId 已存在时拒绝运行以保护本机既有安装。场景包括全新安装、受控真实应用采集、自动覆盖升级备份及独立验证、锁定程序文件造成备份后的真实安装失败、真实应用恢复一个有效但错误的迁移后状态、默认卸载保留、错误删除短语拒绝、精确确认删除及其他上下文哨兵不变。失败注入使用官方 `/NOCLOSEAPPLICATIONS` 防止 Restart Manager 干扰。构建和黑盒均重新核验 SHA-256。历史同版本覆盖场景继续保留并记录 `scope=same_version_overinstall`；当前实现另行安装真实受控 1.7.9-dev 后升级到当前版本，不再以同版本覆盖代替跨版本验收。失败后的真实数据哈希先单独保存，随后明确构造一个有效但错误的可恢复状态，由真实应用恢复。既有原生场景、真实跨版本和一次性标准用户全部成功时才写 `full_issue_14_acceptance=passed`；新增场景在当前 HEAD 尚未运行。 |
 
 ## 最小部署清单
 

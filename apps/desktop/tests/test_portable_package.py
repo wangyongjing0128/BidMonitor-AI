@@ -183,5 +183,23 @@ class PortablePackageCommandTest(unittest.TestCase):
         self.assertNotIn("development", info["milestone"])
 
 
+    def test_public_build_command_accepts_controlled_previous_base_version(self):
+        completed = self.command(
+            "build", "--onedir", self.onedir, "--output-dir", self.output,
+            "--commit", COMMIT, "--source-date-epoch", "1767000000",
+            "--base-version", "1.7.9",
+        )
+
+        self.assertEqual(0, completed.returncode, completed.stderr)
+        archive = self.output / (
+            "BidMonitorDesktop-1.7.9-dev.0123456789ab-windows-x64.zip"
+        )
+        self.assertTrue(archive.is_file())
+        with zipfile.ZipFile(archive) as package:
+            info = json.loads(package.read("BidMonitorDesktop/BUILD-INFO.json"))
+        self.assertEqual("1.7.9", info["base_version"])
+        self.assertEqual("1.7.9-dev", info["version"])
+
+
 if __name__ == "__main__":
     unittest.main()

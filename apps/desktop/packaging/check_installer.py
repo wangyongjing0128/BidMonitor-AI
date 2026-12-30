@@ -409,6 +409,141 @@ def lock_file_without_sharing(path):
     return kernel32, handle
 
 
+def native_build_info(executable, environment, evidence, kind, timeout):
+    output = run_process(
+        executable, ["--build-info"], environment, evidence, kind, timeout)
+    try:
+        result = json.loads(output.strip())
+    except json.JSONDecodeError as error:
+        raise AcceptanceError(f"真实应用 --build-info 没有返回 JSON：{kind}") from error
+    if not isinstance(result, dict) or not result.get("display_version"):
+        raise AcceptanceError(f"真实应用版本诊断缺少 display_version：{kind}")
+    return result
+
+
+def run_cross_version_upgrade(args, evidence):
+    """Install a real controlled 1.7.9 build, then upgrade it with the current installer."""
+    previous = args.previous_installer
+    if previous is None:
+        raise AcceptanceError("完整验收需要 --previous-installer 指向真实受控旧版安装器")
+    previous_verification = verify_delivery(
+        previous, Path(str(previous) + ".sha256"), Path(str(previous) + ".manifest.json"))
+    previous_manifest = json.loads(Path(str(previous) + ".manifest.json").read_text(encoding="utf-8"))
+    if (previous_manifest["version"] != args.previous_version
+            or previous_manifest["version"] == evidence["version"]):
+        raise AcceptanceError("旧版安装器版本身份不符合受控跨版本输入")
+    source = ControlledSource()
+    try:
+        with tempfile.TemporaryDirectory(prefix="cross-version-run-", dir=args.evidence_dir) as directory:
+            root = Path(directory)
+            program = root / "program" / "BidMonitorDesktop"
+            executable = program / f"{PRODUCT}.exe"
+            environment, _variables = isolated_environment(root)
+            expected_home = Path(environment["LOCALAPPDATA"]) / "BidMonitor" / "Desktop"
+            run_process(
+                previous,
+                installer_arguments(previous, program, args.evidence_dir / "05-old-version-install.log"),
+                environment, evidence, "installer-old-1.7.9", args.timeout,
+            )
+            old_info = native_build_info(
+                executable, environment, evidence, "application-old-build-info", args.timeout)
+            if old_info["display_version"] != args.previous_version:
+                raise AcceptanceError(f"旧版真实应用版本不正确：{old_info['display_version']}")
+            expected_home.mkdir(parents=True, exist_ok=True)
+            config_file = expected_home / "user_config.json"
+            config = initial_config("无人机")
+            config_file.write_text(json.dumps(config, ensure_ascii=False), encoding="utf-8")
+            run_process(
+                executable, ["--add-source", "跨版本受控来源", source.url],
+                environment, evidence, "application-old-add-source", args.timeout,
+            )
+            run_process(
+                executable, ["--crawl-once"], environment, evidence,
+                "application-old-crawl", args.timeout,
+            )
+            backup_directory = expected_home / "backups" / "upgrades"
+            before = set(backup_directory.glob("*.zip")) if backup_directory.exists() else set()
+            run_process(
+                args.installer,
+                installer_arguments(args.installer, program, args.evidence_dir / "06-cross-version-upgrade.log"),
+                environment, evidence, "installer-cross-version-upgrade", args.timeout,
+            )
+            created = sorted(set(backup_directory.glob("*.zip")) - before)
+            if len(created) != 1:
+                raise AcceptanceError("真实跨版本升级没有恰好创建一个自动备份")
+            backup_output = run_process(
+                executable, ["--verify-backup", str(created[0])], environment, evidence,
+                "application-cross-version-backup", args.timeout,
+            )
+            if "备份有效" not in backup_output or "公告 1 条" not in backup_output:
+                raise AcceptanceError("跨版本升级备份未被当前真实应用验证")
+            current_info = native_build_info(
+                executable, environment, evidence, "application-current-build-info", args.timeout)
+            if current_info["display_version"] != evidence["version"]:
+                raise AcceptanceError("升级后真实应用版本不是当前构建")
+            history = run_process(
+                executable, ["--history"], environment, evidence,
+                "application-cross-version-history", args.timeout,
+            )
+            if "历史结果共 1 条" not in history or "无人机巡检服务采购公告" not in history:
+                raise AcceptanceError("真实跨版本升级后历史未保留")
+            uninstaller, registration = wait_for_installed_uninstaller(program, timeout=args.timeout)
+            run_process(
+                uninstaller, ["/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART"],
+                environment, evidence, "uninstaller-cross-version-cleanup", args.timeout,
+            )
+            settlement = wait_for_uninstall_to_settle(program, timeout=args.timeout)
+            evidence["scenarios"]["cross_version_upgrade"] = {
+                "status": "passed", "previous_version": old_info["display_version"],
+                "current_version": current_info["display_version"],
+                "actual_version_change": True, "backup_created": True,
+                "backup_verified": True, "history_preserved": True,
+                "previous_delivery": previous_verification,
+                "registered_uninstaller": registration, "cleanup": settlement,
+            }
+    finally:
+        source.close()
+
+
+def run_standard_user_acceptance(args, evidence):
+    """Run real native artifacts under a disposable standard user; never capture its password."""
+    script = Path(__file__).with_name("standard_user_acceptance.ps1")
+    completed = subprocess.run(
+        [
+            "pwsh", "-NoProfile", "-File", str(script),
+            "-InstallerPath", str(args.installer),
+            "-EvidenceDirectory", str(args.evidence_dir),
+            "-TimeoutSeconds", str(args.timeout),
+        ], capture_output=True, text=True, encoding="utf-8", errors="replace",
+        timeout=max(600, args.timeout * 2),
+    )
+    evidence_file = args.evidence_dir / "standard-user.json"
+    try:
+        result = json.loads(evidence_file.read_text(encoding="utf-8-sig"))
+    except (OSError, ValueError) as error:
+        raise AcceptanceError("标准用户原生验收没有生成可核验证据") from error
+    result["orchestrator_exit_code"] = completed.returncode
+    result["orchestrator_output"] = "omitted_to_protect_credentials_and_environment"
+    evidence["scenarios"]["standard_user"] = result
+    if (completed.returncode != 0 or result.get("status") != "passed"
+            or result.get("native_result", {}).get("is_administrator") is not False
+            or result.get("user_deleted") is not True
+            or result.get("owned_data_removed") is not True):
+        raise AcceptanceError(
+            f"一次性标准用户原生验收未通过或被安全策略阻止：{result.get('status')}")
+
+
+def overall_acceptance_status(scenarios):
+    required = {
+        "fresh_install", "installed_data_paths", "upgrade", "failed_upgrade_recovery",
+        "uninstall_retain", "reinstall", "uninstall_wrong_confirmation",
+        "uninstall_explicit_delete", "cross_version_upgrade", "standard_user",
+    }
+    if all(scenarios.get(name, {}).get("status") == "passed" for name in required):
+        return "passed"
+    return "pending_main_acceptance_cross_version_boundary"
+
+
 def run_blackbox(args, evidence):
     if os.name != "nt" or sys.platform != "win32":
         raise AcceptanceError("安装器黑盒只能在真实 Windows 上运行；没有 Python 安装器/应用替代路径")
@@ -664,9 +799,11 @@ def run_blackbox(args, evidence):
         finally:
             source.close()
 
+    run_cross_version_upgrade(args, evidence)
+    run_standard_user_acceptance(args, evidence)
     evidence["status"] = "passed"
     evidence["windows_acceptance"] = "passed_native_scenarios"
-    evidence["full_issue_14_acceptance"] = "pending_main_acceptance_cross_version_boundary"
+    evidence["full_issue_14_acceptance"] = overall_acceptance_status(evidence["scenarios"])
     evidence["real_native_installer_and_application"] = True
     evidence["python_simulated_installer_or_application"] = False
 
@@ -676,6 +813,8 @@ def parser():
     command.add_argument("--installer", type=Path, required=True)
     command.add_argument("--checksum", type=Path)
     command.add_argument("--manifest", type=Path)
+    command.add_argument("--previous-installer", type=Path)
+    command.add_argument("--previous-version", default="1.7.9-dev")
     command.add_argument("--evidence-dir", type=Path, required=True)
     command.add_argument("--timeout", type=int, default=240)
     return command
@@ -686,6 +825,8 @@ def main(argv=None):
     args.installer = args.installer.resolve()
     args.checksum = (args.checksum or Path(str(args.installer) + ".sha256")).resolve()
     args.manifest = (args.manifest or Path(str(args.installer) + ".manifest.json")).resolve()
+    if args.previous_installer is not None:
+        args.previous_installer = args.previous_installer.resolve()
     args.evidence_dir = args.evidence_dir.resolve()
     args.evidence_dir.mkdir(parents=True, exist_ok=True)
     evidence = {

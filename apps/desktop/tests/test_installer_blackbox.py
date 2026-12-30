@@ -150,5 +150,20 @@ class InstallerUninstallOrchestrationTest(unittest.TestCase):
         self.assertEqual("timeout", evidence["processes"][0]["status"])
 
 
+    def test_full_pass_requires_real_standard_user_and_cross_version_scenarios(self):
+        complete = {
+            name: {"status": "passed"} for name in (
+                "fresh_install", "installed_data_paths", "upgrade", "failed_upgrade_recovery",
+                "uninstall_retain", "reinstall", "uninstall_wrong_confirmation",
+                "uninstall_explicit_delete", "cross_version_upgrade", "standard_user",
+            )
+        }
+        self.assertEqual("passed", check_installer.overall_acceptance_status(complete))
+        for missing in ("cross_version_upgrade", "standard_user"):
+            partial = dict(complete)
+            partial.pop(missing)
+            self.assertNotEqual("passed", check_installer.overall_acceptance_status(partial))
+
+
 if __name__ == "__main__":
     unittest.main()

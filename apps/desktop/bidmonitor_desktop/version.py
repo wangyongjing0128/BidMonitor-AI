@@ -69,6 +69,7 @@ class BuildVersion:
     development: Optional[bool] = None
     channel: Optional[str] = None
     candidate: Optional[int] = None
+    base_version: Optional[str] = None
 
     def __post_init__(self):
         if not isinstance(self.commit, str):
@@ -101,14 +102,21 @@ class BuildVersion:
         object.__setattr__(self, "development", expected_development)
         object.__setattr__(self, "channel", channel)
         object.__setattr__(self, "candidate", candidate)
+        base_version = VERSION if self.base_version is None else self.base_version
+        if not isinstance(base_version, str):
+            raise ValueError("受控构建基础版本必须是数字语义化版本")
+        normalized, _core, prerelease = _version_parts(base_version)
+        if prerelease is not None or normalized != base_version:
+            raise ValueError("基础版本只允许 x.y.z；开发/RC 通道由 RELEASE_CHANNEL 单独派生")
+        object.__setattr__(self, "base_version", normalized)
 
     @property
     def display_version(self):
         if self.channel == "development":
-            return VERSION + "-dev"
+            return self.base_version + "-dev"
         if self.channel == "release-candidate":
-            return f"{VERSION}-rc.{self.candidate}"
-        return VERSION
+            return f"{self.base_version}-rc.{self.candidate}"
+        return self.base_version
 
     @property
     def release_channel(self):
@@ -121,7 +129,7 @@ class BuildVersion:
         elif self.channel == "release-candidate":
             window_title += f" · Release Candidate {self.candidate}"
         return {
-            "version": VERSION,
+            "version": self.base_version,
             "display_version": self.display_version,
             "release_channel": self.release_channel,
             "release_candidate": self.candidate,
@@ -142,6 +150,7 @@ class BuildVersion:
                     commit=metadata.get("commit", ""),
                     channel=metadata.get("release_channel"),
                     candidate=metadata.get("release_candidate"),
+                    base_version=metadata.get("base_version", VERSION),
                 )
             except (OSError, ValueError, TypeError):
                 # 损坏或缺失的旁置元数据不能伪造提交；包核验会拒绝这种产物。

@@ -389,5 +389,19 @@ class InstallerUpgradeTest(unittest.TestCase):
             self.assertEqual(1, restarted.query_history()[0])
 
 
+    def test_public_build_info_reports_the_real_running_version_without_other_actions(self):
+        application = self.application()
+        output = io.StringIO()
+
+        with contextlib.redirect_stdout(output):
+            status = main(["--build-info"], application=application)
+
+        self.assertEqual(0, status)
+        self.assertEqual(application.version_info(), json.loads(output.getvalue()))
+        with contextlib.redirect_stderr(io.StringIO()):
+            rejected = main(["--build-info", "--history"], application=application)
+        self.assertNotEqual(0, rejected)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -118,5 +118,35 @@ class InstallerWorkflowTest(unittest.TestCase):
         self.assertNotIn("/?", command)
 
 
+    def test_standard_user_uses_real_credentials_without_recording_password_and_cleans_owned_data(self):
+        script = (ROOT / "apps/desktop/packaging/standard_user_acceptance.ps1").read_text(encoding="utf-8")
+        for required in (
+                "New-LocalUser", "Start-Process", "-Credential $credential", "-LoadUserProfile",
+                "RandomNumberGenerator", "IsInRole", "--data-paths", "--build-info",
+                "Remove-LocalUser", "Win32_UserProfile", "password_recorded = $false"):
+            self.assertIn(required, script)
+        self.assertNotIn("Write-Host $plainPassword", script)
+        self.assertNotIn("Write-Host $securePassword", script)
+        self.assertNotIn("ConvertTo-Json", script.split("$credential =", 1)[0])
+
+
+    def test_ci_builds_real_previous_installer_and_collects_standard_user_evidence(self):
+        workflow = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))
+        steps = workflow["jobs"]["installer"]["steps"]
+        previous = next(step for step in steps if step.get("id") == "previous_installer_build")
+        acceptance = next(step for step in steps if step.get("id") == "installer_acceptance")
+
+        self.assertIn("--base-version 1.7.9", previous["run"])
+        self.assertIn("build/issue-14-previous", previous["run"])
+        self.assertIn("dist/issue-14/previous-delivery", previous["run"])
+        self.assertIn("installer_package.py build", previous["run"])
+        self.assertIn("--previous-installer", acceptance["run"])
+        self.assertIn("--previous-version 1.7.9-dev", acceptance["run"])
+        upload = next(
+            step for step in steps
+            if step.get("name") == "Upload native black-box evidence, including actual failures")
+        self.assertIn("standard-user.json", upload["with"]["path"])
+
+
 if __name__ == "__main__":
     unittest.main()

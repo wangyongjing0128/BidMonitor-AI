@@ -358,6 +358,7 @@ def run_core_flow(args, evidence):
                 commit=build_info["commit"],
                 channel=build_info["release_channel"],
                 candidate=build_info.get("release_candidate"),
+                base_version=build_info.get("base_version"),
             )
             expected_window_title = packaged_version.as_dict()["window_title"]
             evidence["package_version_identity"] = {

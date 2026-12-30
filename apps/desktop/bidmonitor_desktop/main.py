@@ -56,6 +56,7 @@ def _parser():
     parser.add_argument("--add-source", nargs=2, metavar=("名称", "URL"), help="登记一个自定义公开来源")
     parser.add_argument("--history", action="store_true", help="查看本机历史结果")
     parser.add_argument("--data-paths", action="store_true", help="显示实际数据目录、配置、数据库和日志路径")
+    parser.add_argument("--build-info", action="store_true", help="只读输出当前真实运行版本、通道和提交的 JSON")
     parser.add_argument("--migrate-credentials", action="store_true", help="备份无秘密普通配置并迁移旧版明文凭据")
     parser.add_argument("--export-diagnostics", metavar="JSON", help="导出遮蔽秘密的诊断；不清理历史公告")
     parser.add_argument("--backup", metavar="ZIP", help="创建并验证不含 Windows 凭据的普通配置和数据库备份")
@@ -127,7 +128,7 @@ def main(argv=None, application=None):
         ]
         if any(data_protection_actions) and (
                 sum(data_protection_actions) != 1 or any((
-                    args.data_paths, args.add_source, args.test_email, args.crawl_once,
+                    args.data_paths, args.build_info, args.add_source, args.test_email, args.crawl_once,
                     args.history, args.migrate_credentials, args.tray_dependencies,
                 ))):
             raise ValueError("诊断、备份、升级准备、验证、恢复和彻底删除必须分别单独执行，不能与其他操作组合")
@@ -135,6 +136,11 @@ def main(argv=None, application=None):
                 args.add_source, args.test_email, args.crawl_once, args.history,
                 args.migrate_credentials, args.tray_dependencies)):
             raise ValueError("--data-paths 是只读诊断，不能与采集、来源、邮件、历史、迁移或托盘诊断同时使用")
+        if args.build_info and any((
+                args.data_paths, args.add_source, args.test_email, args.crawl_once,
+                args.history, args.migrate_credentials, args.tray_dependencies,
+                *data_protection_actions)):
+            raise ValueError("--build-info 是只读版本诊断，不能与任何其他操作组合")
         if args.yes and not (args.migrate_credentials or args.restore_backup):
             raise ValueError("--yes 只能与 --migrate-credentials 或 --restore-backup 合用")
         if args.migrate_credentials and any((
@@ -142,7 +148,7 @@ def main(argv=None, application=None):
                 args.tray_dependencies)):
             raise ValueError("凭据迁移必须单独执行，不能与采集、来源、邮件、历史或托盘诊断组合")
         if args.tray_dependencies:
-            if any((args.add_source, args.test_email, args.crawl_once, args.history,
+            if any((args.build_info, args.add_source, args.test_email, args.crawl_once, args.history,
                     args.migrate_credentials, *data_protection_actions)):
                 raise ValueError("--tray-dependencies 是只读诊断，不能与其他操作同时使用")
             diagnostics = tray_dependency_diagnostics()
@@ -153,6 +159,9 @@ def main(argv=None, application=None):
                 os.environ["BIDMONITOR_DESKTOP_MODE"] = "installed"
             config_file = args.config if args.config is not None else paths.cli_config_path()
             app = DesktopApplication(config_file=config_file)
+        if args.build_info:
+            print(json.dumps(app.version_info(), ensure_ascii=False))
+            return 0
         if args.data_paths:
             _print_data_paths(app)
             return 0

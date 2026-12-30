@@ -22,10 +22,10 @@ PRODUCT = "BidMonitorDesktop"
 
 def milestone_for(build):
     if build.release_channel == "development":
-        return f"{BASE_VERSION}-development-milestone"
+        return f"{build.base_version}-development-milestone"
     if build.release_channel == "release-candidate":
-        return f"{BASE_VERSION}-rc.{build.candidate}-candidate"
-    return f"{BASE_VERSION}-unsigned-development-package"
+        return f"{build.base_version}-rc.{build.candidate}-candidate"
+    return f"{build.base_version}-unsigned-development-package"
 
 
 MILESTONE = milestone_for(BuildVersion())
@@ -120,7 +120,7 @@ def reject_excluded_content(onedir, files):
 def build_archive(args):
     onedir = args.onedir.resolve()
     commit = validate_commit(args.commit)
-    build_version = BuildVersion(commit=commit)
+    build_version = BuildVersion(commit=commit, base_version=args.base_version)
     milestone = milestone_for(build_version)
     output = args.output_dir.resolve()
     output.mkdir(parents=True, exist_ok=True)
@@ -129,7 +129,7 @@ def build_archive(args):
         "schema_version": 1,
         "product": PRODUCT,
         "version": build_version.display_version,
-        "base_version": BASE_VERSION,
+        "base_version": build_version.base_version,
         "milestone": milestone,
         "release_channel": build_version.release_channel,
         "release_candidate": build_version.candidate,
@@ -174,7 +174,7 @@ def build_archive(args):
         "archive_sha256": digest,
         "archive_size_bytes": archive.stat().st_size,
         "version": build_version.display_version,
-        "base_version": BASE_VERSION,
+        "base_version": build_version.base_version,
         "commit": commit,
         "release_channel": build_version.release_channel,
         "release_candidate": build_version.candidate,
@@ -224,6 +224,7 @@ def verify_archive(args):
         commit=manifest_commit,
         channel=manifest.get("release_channel"),
         candidate=manifest.get("release_candidate"),
+        base_version=manifest.get("base_version"),
     )
     milestone = milestone_for(manifest_version)
     if manifest.get("milestone") != milestone:
@@ -234,7 +235,7 @@ def verify_archive(args):
     )
     if (archive.name != expected_archive or
             manifest.get("version") != manifest_version.display_version or
-            manifest.get("base_version") != BASE_VERSION or
+            manifest.get("base_version") != manifest_version.base_version or
             manifest.get("release_channel") != manifest_version.release_channel):
         raise CommandError("清单版本、完整提交与唯一版本来源或 ZIP 文件名不一致")
     with zipfile.ZipFile(archive) as package:
@@ -260,13 +261,14 @@ def verify_archive(args):
             commit=build_commit,
             channel=build_info.get("release_channel"),
             candidate=build_info.get("release_candidate"),
+            base_version=build_info.get("base_version"),
         )
         if (build_info.get("milestone") != milestone or
                 build_info.get("formal_release") is not False):
             raise CommandError("包内 BUILD-INFO.json 不是开发里程碑产物")
         if (build_commit != manifest_commit or
                 build_info.get("version") != expected_build.display_version or
-                build_info.get("base_version") != BASE_VERSION or
+                build_info.get("base_version") != expected_build.base_version or
                 build_info.get("release_channel") != expected_build.release_channel):
             raise CommandError("包内构建版本或完整提交与清单不一致")
     if manifest.get("file_count") != len(manifest["files"]):
@@ -292,6 +294,10 @@ def parser():
     build.add_argument("--onedir", type=Path, required=True)
     build.add_argument("--output-dir", type=Path, required=True)
     build.add_argument("--commit", required=True)
+    build.add_argument(
+        "--base-version", default=BASE_VERSION,
+        help="受控原生验收构建输入；默认取 version.py VERSION，仅允许数字 x.y.z",
+    )
     build.add_argument("--run-id", default="local")
     build.add_argument("--run-attempt", default="1")
     build.add_argument("--source-date-epoch", type=int,

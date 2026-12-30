@@ -178,5 +178,26 @@ class InstallerPackageCommandTest(unittest.TestCase):
         self.assertIn("exit;", branch)
 
 
+    def test_public_build_command_packages_controlled_previous_version(self):
+        info_path = self.onedir / "BUILD-INFO.json"
+        info = json.loads(info_path.read_text(encoding="utf-8"))
+        info.update({"base_version": "1.7.9", "version": "1.7.9-dev"})
+        info_path.write_text(json.dumps(info), encoding="utf-8")
+
+        completed = self.command(
+            "build", "--onedir", self.onedir, "--output-dir", self.output,
+            "--iscc", self.iscc, "--commit", COMMIT, "--base-version", "1.7.9",
+        )
+
+        self.assertEqual(0, completed.returncode, completed.stderr)
+        installer = self.output / (
+            "BidMonitorDesktop-Setup-1.7.9-dev.0123456789ab-windows-x64.exe"
+        )
+        self.assertTrue(installer.is_file())
+        manifest = json.loads(Path(str(installer) + ".manifest.json").read_text(encoding="utf-8"))
+        self.assertEqual("1.7.9-dev", manifest["version"])
+        self.assertEqual("1.7.9", manifest["base_version"])
+
+
 if __name__ == "__main__":
     unittest.main()

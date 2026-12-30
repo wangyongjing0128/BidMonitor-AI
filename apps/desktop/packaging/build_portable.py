@@ -27,6 +27,7 @@ def main(argv=None):
     parser.add_argument("--output-dir", type=Path, required=True)
     parser.add_argument("--work-dir", type=Path, required=True)
     parser.add_argument("--commit", required=True)
+    parser.add_argument("--base-version", default="1.8.0")
     parser.add_argument("--run-id", default="local")
     parser.add_argument("--run-attempt", default="1")
     parser.add_argument("--source-date-epoch", type=int,
@@ -61,6 +62,7 @@ def main(argv=None):
             "--onedir", str(work / "dist" / "BidMonitorDesktop"),
             "--output-dir", str(args.output_dir.resolve()),
             "--commit", args.commit,
+            "--base-version", args.base_version,
             "--run-id", str(args.run_id),
             "--run-attempt", str(args.run_attempt),
         ]

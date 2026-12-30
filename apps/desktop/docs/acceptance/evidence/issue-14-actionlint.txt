@@ -54,3 +54,11 @@ Product fix: no custom MsgBox for silent wrong confirmation; immediate non-zero 
 Cleanup fix: taskkill parent/child tree plus bounded exclusive-reopen checks before any later scenario.
 Tests: 209 desktop tests OK (15.080s); actionlint all workflows exit 0, no diagnostics.
 Remaining boundaries: new native rerun, cross-version upgrade and standard-user token not tested.
+
+2026-12-30 full native acceptance expansion after successful run 52661139415:
+Existing native evidence: 17 real processes, all existing scenarios passed.
+Installer SHA-256: 0e8022f4e36df76a3a9abd5915a7c28e296429bcffd08770e53bd4086e97ab57
+Added controlled real 1.7.9-dev installer to current-version upgrade and disposable standard-user native execution.
+Full acceptance now requires both new scenarios plus every existing scenario; blocked policy is recorded and fails.
+Tests: 216 desktop tests OK (17.602s); actionlint all workflows exit 0, no diagnostics; compileall/diff checks passed.
+Boundary: new standard-user and cross-version native scenarios have not run locally or on the new HEAD.

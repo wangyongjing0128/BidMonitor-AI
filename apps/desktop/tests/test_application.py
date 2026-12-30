@@ -1138,6 +1138,17 @@ if __name__ == "__main__":
 
 
 class InstallerVersionIdentityTest(unittest.TestCase):
+
+    def test_controlled_previous_base_version_uses_the_same_build_identity_module(self):
+        previous = BuildVersion(
+            commit="0123456789abcdef0123456789abcdef01234567",
+            channel="development", base_version="1.7.9",
+        )
+
+        self.assertEqual("1.7.9", previous.as_dict()["version"])
+        self.assertEqual("1.7.9-dev", previous.as_dict()["display_version"])
+        self.assertIn("1.7.9-dev", previous.as_dict()["window_title"])
+
     def test_release_candidate_and_development_identity_share_one_base_version(self):
         candidate = BuildVersion(
             commit="0123456789abcdef0123456789abcdef01234567",

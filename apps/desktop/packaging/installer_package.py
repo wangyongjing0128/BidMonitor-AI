@@ -49,7 +49,7 @@ def find_iscc(explicit=None):
     raise CommandError("未找到 Inno Setup 6 ISCC；请安装后重试或用 --iscc 指定公开编译器")
 
 
-def read_build_version(onedir, commit):
+def read_build_version(onedir, commit, base_version):
     build_info_path = onedir / "BUILD-INFO.json"
     try:
         info = json.loads(build_info_path.read_text(encoding="utf-8"))
@@ -59,10 +59,13 @@ def read_build_version(onedir, commit):
             commit=info.get("commit", ""),
             channel=info.get("release_channel"),
             candidate=info.get("release_candidate"),
+            base_version=info.get("base_version", VERSION),
         )
     except (OSError, ValueError, TypeError) as error:
         raise CommandError(f"onedir 缺少可信 BUILD-INFO.json：{error}") from None
-    if build.commit != commit or info.get("version") != build.display_version or info.get("base_version") != VERSION:
+    if (build.commit != commit or build.base_version != base_version
+            or info.get("version") != build.display_version
+            or info.get("base_version") != build.base_version):
         raise CommandError("onedir 版本身份、完整提交与安装器命令不一致")
     return build
 
@@ -76,14 +79,14 @@ def build_installer(args):
     onedir = args.onedir.resolve()
     files = collect_files(onedir)
     reject_excluded_content(onedir, files)
-    build = read_build_version(onedir, commit)
+    build = read_build_version(onedir, commit, args.base_version)
     if not SCRIPT.is_file() or not MARKER.is_file():
         raise CommandError("缺少 Inno Setup 脚本或安装模式标记")
     iscc = find_iscc(args.iscc)
     output = args.output_dir.resolve()
     output.mkdir(parents=True, exist_ok=True)
     name = installer_name(build)
-    numeric_version = VERSION + ".0"
+    numeric_version = build.base_version + ".0"
     command = [
         str(iscc), "/Qp",
         f"/DSourceDir={onedir}",
@@ -123,7 +126,7 @@ def build_installer(args):
         "installer_sha256": digest,
         "installer_size_bytes": installer.stat().st_size,
         "version": build.display_version,
-        "base_version": VERSION,
+        "base_version": build.base_version,
         "release_channel": build.release_channel,
         "release_candidate": build.candidate,
         "commit": commit,
@@ -181,12 +184,13 @@ def verify_installer(args):
     build = BuildVersion(
         commit=commit, channel=manifest.get("release_channel"),
         candidate=manifest.get("release_candidate"),
+        base_version=manifest.get("base_version"),
     )
     if (installer.name != installer_name(build) or manifest.get("installer") != installer.name
             or manifest.get("installer_sha256") != actual
             or manifest.get("installer_size_bytes") != installer.stat().st_size
             or manifest.get("version") != build.display_version
-            or manifest.get("base_version") != VERSION
+            or manifest.get("base_version") != build.base_version
             or manifest.get("formal_release") is not False
             or manifest.get("packaging") != "inno-setup-pyinstaller-onedir"
             or manifest.get("install_scope") != "current-user"
@@ -222,6 +226,7 @@ def parser():
     build.add_argument("--output-dir", type=Path, required=True)
     build.add_argument("--iscc")
     build.add_argument("--commit", required=True)
+    build.add_argument("--base-version", default=VERSION)
     build.add_argument("--run-id", default="local")
     build.add_argument("--run-attempt", default="1")
     build.add_argument(
