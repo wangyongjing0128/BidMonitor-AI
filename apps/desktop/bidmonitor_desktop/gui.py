@@ -33,6 +33,21 @@ EMAIL_PROVIDERS = {
 }
 
 
+def _run_notification_test(application, channel, config, recipient=None, parent=None):
+    """GUI 只在用户看过披露并同意后，才把 consent=True 交给桌面 Module。"""
+    if recipient is None:
+        pending = application.test_notification(channel, config)
+    else:
+        pending = application.test_notification(channel, config, recipient)
+    if pending.get("status") != "consent_required":
+        return pending
+    if not messagebox.askyesno("确认真实渠道验证", pending["message"], parent=parent):
+        return None
+    if recipient is None:
+        return application.test_notification(channel, config, consent=True)
+    return application.test_notification(channel, config, recipient, consent=True)
+
+
 class ToolTip:
     """悬停提示工具类"""
     
@@ -306,9 +321,11 @@ class CustomSiteDialog:
 class EmailConfigDialog(tk.Toplevel):
     """邮箱配置管理对话框 - 管理多个邮箱"""
     
-    def __init__(self, parent, email_configs: List[Dict] = None, application=None):
+    def __init__(self, parent, email_configs: List[Dict] = None, application=None,
+                 on_tested=None):
         super().__init__(parent)
         self.application = application
+        self.on_tested = on_tested or (lambda: None)
         self.title("📧 邮箱通知配置")
         self.geometry("550x500")
         self.resizable(False, True)
@@ -401,7 +418,11 @@ class EmailConfigDialog(tk.Toplevel):
             messagebox.showerror("未发送", "桌面 Module 未提供，未创建邮件请求")
             return
         try:
-            result = self.application.test_notification("email", cfg)
+            result = _run_notification_test(
+                self.application, "email", cfg, parent=self)
+            if result is None:
+                return
+            self.on_tested()
             if result["ok"]:
                 messagebox.showinfo(result["status_label"], result["message"])
             else:
@@ -416,9 +437,10 @@ class EmailConfigDialog(tk.Toplevel):
 
 class SMSConfigDialog(tk.Toplevel):
     """短信配置对话框 - 仅API配置，手机号在联系人中配置"""
-    def __init__(self, parent, config: Dict[str, Any], application=None):
+    def __init__(self, parent, config: Dict[str, Any], application=None, on_tested=None):
         super().__init__(parent)
         self.application = application
+        self.on_tested = on_tested or (lambda: None)
         self.title("📱 短信API配置")
         self.geometry("500x450")
         self.resizable(False, True)
@@ -587,7 +609,11 @@ class SMSConfigDialog(tk.Toplevel):
             messagebox.showerror("未发送", "桌面 Module 未提供，未创建短信请求")
             return
         try:
-            result = self.application.test_notification("sms", cfg, test_phone)
+            result = _run_notification_test(
+                self.application, "sms", cfg, test_phone, parent=self)
+            if result is None:
+                return
+            self.on_tested()
             if result["ok"]:
                 messagebox.showinfo(result["status_label"], result["message"])
             else:
@@ -600,9 +626,10 @@ class SMSConfigDialog(tk.Toplevel):
 class WeChatConfigDialog(tk.Toplevel):
     """微信配置对话框"""
     
-    def __init__(self, parent, config: Dict[str, Any], application=None):
+    def __init__(self, parent, config: Dict[str, Any], application=None, on_tested=None):
         super().__init__(parent)
         self.application = application
+        self.on_tested = on_tested or (lambda: None)
         self.title("💬 微信通知配置")
         self.geometry("480x380")
         self.resizable(False, False)
@@ -689,7 +716,11 @@ class WeChatConfigDialog(tk.Toplevel):
             messagebox.showerror("未发送", "桌面 Module 未提供，未创建微信请求")
             return
         try:
-            result = self.application.test_notification("wechat", config)
+            result = _run_notification_test(
+                self.application, "wechat", config, parent=self)
+            if result is None:
+                return
+            self.on_tested()
             if result["ok"]:
                 messagebox.showinfo(result["status_label"], result["message"])
             else:
@@ -702,9 +733,10 @@ class WeChatConfigDialog(tk.Toplevel):
 class VoiceConfigDialog(tk.Toplevel):
     """语音电话配置对话框 - 仅API配置，手机号在联系人中配置"""
     
-    def __init__(self, parent, config: Dict[str, Any], application=None):
+    def __init__(self, parent, config: Dict[str, Any], application=None, on_tested=None):
         super().__init__(parent)
         self.application = application
+        self.on_tested = on_tested or (lambda: None)
         self.title("📞 语音API配置")
         self.geometry("500x400")
         self.resizable(False, True)
@@ -813,7 +845,11 @@ class VoiceConfigDialog(tk.Toplevel):
             messagebox.showerror("未发送", "桌面 Module 未提供，未创建语音请求")
             return
         try:
-            result = self.application.test_notification("voice", config, test_phone)
+            result = _run_notification_test(
+                self.application, "voice", config, test_phone, parent=self)
+            if result is None:
+                return
+            self.on_tested()
             if result["ok"]:
                 messagebox.showinfo(result["status_label"], result["message"])
             else:
@@ -1730,6 +1766,7 @@ class MonitorGUI:
         
         # 加载配置
         self._load_config()
+        self._refresh_notification_channel_status()
         self._offer_credential_migration()
         self._offer_notification_ledger_migration()
         self._offer_ai_review_migration()
@@ -2263,6 +2300,11 @@ class MonitorGUI:
         api_frame.pack(fill=tk.X, pady=5)
         ttk.Button(api_frame, text="⚙️ 短信API配置", command=self._configure_sms).pack(side=tk.LEFT, padx=5)
         ttk.Button(api_frame, text="⚙️ 语音API配置", command=self._configure_voice).pack(side=tk.LEFT, padx=5)
+        self.notification_channel_status_var = tk.StringVar(value="正在读取渠道验证状态…")
+        ttk.Label(
+            notify_frame, textvariable=self.notification_channel_status_var,
+            wraplength=650, foreground="#666", justify=tk.LEFT,
+        ).pack(anchor=tk.W, fill=tk.X, pady=(4, 2))
         
         # === 系统设置 ===
         sys_frame = ttk.LabelFrame(main_frame, text="⚙️ 系统设置", padding="15")
@@ -2639,11 +2681,18 @@ class MonitorGUI:
             messagebox.showwarning("提示", "请先选择一个邮箱进行测试")
             return
         cfg = self.email_configs[selection[0]]
-        self.log(f"测试提交邮件到: {cfg['receiver']}")
+        self.log("准备验证邮件渠道；完整收件信息不写入验证记录")
+        pending = self.application.test_notification("email", cfg)
+        if pending.get("status") == "consent_required":
+            if not messagebox.askyesno("确认真实渠道验证", pending["message"], parent=self.root):
+                return
 
         def test_thread():
             try:
-                result = self.application.test_notification("email", cfg)
+                result = self.application.test_notification("email", cfg, consent=True)
+                if result is None:
+                    return
+                self.root.after(0, self._refresh_notification_channel_status)
                 if result["ok"]:
                     self.root.after(0, lambda: self.log(f"📨 {result['message']}"))
                     self.root.after(0, lambda: messagebox.showinfo(
@@ -2903,7 +2952,9 @@ class MonitorGUI:
     def _configure_email(self):
         """打开邮箱配置对话框"""
         previous = copy.deepcopy(self.email_configs)
-        dialog = EmailConfigDialog(self.root, self.email_configs, application=self.application)
+        dialog = EmailConfigDialog(
+            self.root, self.email_configs, application=self.application,
+            on_tested=self._refresh_notification_channel_status)
         self.root.wait_window(dialog)
         if dialog.result is not None:
             self.email_configs = dialog.result
@@ -2917,7 +2968,9 @@ class MonitorGUI:
     def _configure_sms(self):
         """打开短信配置对话框"""
         previous = copy.deepcopy(self.sms_config)
-        dialog = SMSConfigDialog(self.root, self.sms_config, application=self.application)
+        dialog = SMSConfigDialog(
+            self.root, self.sms_config, application=self.application,
+            on_tested=self._refresh_notification_channel_status)
         self.root.wait_window(dialog)
         if dialog.result:
             self.sms_config = dialog.result
@@ -2931,7 +2984,9 @@ class MonitorGUI:
     def _configure_wechat(self):
         """打开微信配置对话框"""
         previous = copy.deepcopy(self.wechat_config)
-        dialog = WeChatConfigDialog(self.root, self.wechat_config, application=self.application)
+        dialog = WeChatConfigDialog(
+            self.root, self.wechat_config, application=self.application,
+            on_tested=self._refresh_notification_channel_status)
         self.root.wait_window(dialog)
         if dialog.result:
             self.wechat_config = dialog.result
@@ -2945,7 +3000,9 @@ class MonitorGUI:
     def _configure_voice(self):
         """打开语音电话配置对话框"""
         previous = copy.deepcopy(self.voice_config)
-        dialog = VoiceConfigDialog(self.root, self.voice_config, application=self.application)
+        dialog = VoiceConfigDialog(
+            self.root, self.voice_config, application=self.application,
+            on_tested=self._refresh_notification_channel_status)
         self.root.wait_window(dialog)
         if dialog.result:
             self.voice_config = dialog.result
@@ -3580,6 +3637,25 @@ class MonitorGUI:
                 pass
         self.log("📝 日志已清除")
     
+    def _refresh_notification_channel_status(self):
+        """界面支持声明只来自桌面 Module，不自行推断真实可用性。"""
+        if not hasattr(self, "notification_channel_status_var"):
+            return
+        try:
+            status = self.application.notification_channels()
+        except Exception as error:
+            safe = self.application.redact_sensitive(str(error))
+            self.notification_channel_status_var.set(f"渠道验证状态读取失败：{safe}")
+            return
+        release_labels = {"verified": "已验证", "unverified": "未验证", "disabled": "禁用"}
+        lines = [status["summary"]]
+        for channel in status["channels"]:
+            lines.append(
+                f"{channel['label']}：{release_labels[channel['release_state']]} / "
+                f"{channel['enabled_label']}；{channel['support_statement']}"
+            )
+        self.notification_channel_status_var.set("\n".join(lines))
+
     def _update_notify_status(self):
         """更新通知配置状态显示"""
         # 邮箱状态
@@ -3759,6 +3835,7 @@ class MonitorGUI:
             self.log(f"保存配置失败: {safe_error}")
             messagebox.showerror("配置未保存", safe_error, parent=self.root)
             return False
+        self._refresh_notification_channel_status()
         return True
 
     def _save_ai_config(self):

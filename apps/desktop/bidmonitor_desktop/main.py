@@ -50,9 +50,13 @@ def _parser():
         help="配置文件路径（默认：实际数据目录下 config/config.yaml）",
     )
     parser.add_argument("--crawl-once", action="store_true", help="使用启动时的配置快照执行一次采集")
-    parser.add_argument("--test-email", action="store_true", help="发送测试邮件")
+    parser.add_argument("--test-email", action="store_true", help="明确验证真实邮件渠道；必须与 --yes 合用")
     parser.add_argument("--add-source", nargs=2, metavar=("名称", "URL"), help="登记一个自定义公开来源")
     parser.add_argument("--history", action="store_true", help="查看本机历史结果及 AI 判定")
+    parser.add_argument(
+        "--notification-channels", action="store_true",
+        help="只读列出通知渠道能力、验证时间、脱敏证据、启用和发布状态",
+    )
     parser.add_argument(
         "--history-ai-state", choices=("relevant", "rejected", "pending", "none"),
         help="与 --history 合用：只查看 AI 相关、已筛除、待复核或无 AI 判定公告",
@@ -71,7 +75,10 @@ def _parser():
         "--delete-all-data", metavar="确认短语",
         help="彻底删除选定桌面数据目录；确认短语必须是：彻底删除桌面数据",
     )
-    parser.add_argument("--yes", action="store_true", help="明确同意 --migrate-notifications、--migrate-ai-review、凭据迁移或 --restore-backup")
+    parser.add_argument(
+        "--yes", action="store_true",
+        help="明确同意：配合 --test-email、 --migrate-credentials、 --migrate-notifications、 --migrate-ai-review 或 --restore-backup 使用",
+    )
     parser.add_argument(
         "--tray-dependencies", action="store_true",
         help="只读报告本进程 pystray/Pillow 实际导入结果，不读取配置或用户数据",
@@ -124,7 +131,7 @@ def main(argv=None, application=None):
                 args.delete_all_data is not None, args.data_paths,
                 args.add_source is not None, args.test_email, args.crawl_once,
                 args.history, args.migrate_credentials, args.migrate_notifications,
-                args.tray_dependencies,
+                args.notification_channels, args.tray_dependencies,
             )
             if sum(ai_actions) != 1 or any(other_actions):
                 raise ValueError("AI 纠正、待复核重试和三态迁移必须分别单独执行")
@@ -133,6 +140,12 @@ def main(argv=None, application=None):
             args.backup is not None, args.verify_backup is not None,
             args.restore_backup is not None, args.delete_all_data is not None,
         ]
+        if args.notification_channels and any((
+                args.data_paths, args.add_source, args.test_email, args.crawl_once,
+                args.history, args.migrate_credentials, args.migrate_notifications,
+                args.correct_ai is not None, args.retry_ai, args.migrate_ai_review,
+                args.tray_dependencies, *data_protection_actions)):
+            raise ValueError("--notification-channels 是只读状态查询，必须单独执行")
         if any(data_protection_actions) and (
                 sum(data_protection_actions) != 1 or any((
                     args.data_paths, args.add_source, args.test_email, args.crawl_once,
@@ -144,9 +157,10 @@ def main(argv=None, application=None):
                 args.migrate_credentials, args.tray_dependencies)):
             raise ValueError("--data-paths 是只读诊断，不能与采集、来源、邮件、历史、迁移或托盘诊断同时使用")
         if args.yes and not (
-                args.migrate_credentials or args.migrate_notifications or
-                args.migrate_ai_review or args.restore_backup):
-            raise ValueError("--yes 只能与凭据迁移、通知账本迁移或 --restore-backup 合用")
+                args.test_email or args.migrate_credentials or args.migrate_notifications
+                or args.migrate_ai_review or args.restore_backup):
+            raise ValueError(
+                "--yes 只能与真实邮件验证、凭据迁移、通知账本迁移、AI 三态迁移或恢复备份合用")
         if args.migrate_notifications and any((
                 args.data_paths, args.add_source, args.test_email, args.crawl_once,
                 args.history, args.migrate_credentials, args.tray_dependencies,
@@ -168,6 +182,18 @@ def main(argv=None, application=None):
             app = DesktopApplication(config_file=config_file)
         if args.data_paths:
             _print_data_paths(app)
+            return 0
+        if args.notification_channels:
+            status = app.notification_channels()
+            print(status["summary"])
+            release_labels = {"verified": "已验证", "unverified": "未验证", "disabled": "禁用"}
+            for channel in status["channels"]:
+                print(
+                    f"{channel['label']} | 发布状态：{release_labels[channel['release_state']]} | "
+                    f"启用状态：{channel['enabled_label']} | "
+                    f"验证时间：{channel['verified_at'] or '无'} | "
+                    f"证据：{channel['evidence']['summary']} | {channel['support_statement']}"
+                )
             return 0
 
         if args.migrate_ai_review:
@@ -260,7 +286,10 @@ def main(argv=None, application=None):
             if not email_config:
                 print("错误：尚未配置邮件参数", file=sys.stderr)
                 return 1
-            result = app.test_notification("email", email_config)
+            result = app.test_notification("email", email_config, consent=args.yes)
+            if result["status"] == "consent_required":
+                print(result["message"] + " 确认后请同时传入 --yes。", file=sys.stderr)
+                return 2
             print(result["message"])
             if not result["ok"]:
                 return 1

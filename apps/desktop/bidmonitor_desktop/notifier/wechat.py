@@ -227,8 +227,8 @@ class WeChatNotifier:
         """发送测试消息"""
         if self.provider == 'pushplus':
             return self.client.send(
-                "✅ 测试成功",
-                "<h3>微信通知测试</h3><p>如果您收到这条消息，说明配置正确！</p>",
+                "Bid Monitor 渠道验证",
+                "<h3>PushPlus 渠道验证</h3><p>用户明确同意的测试请求；服务受理不代表已送达。</p>",
                 "html"
             )
         else:

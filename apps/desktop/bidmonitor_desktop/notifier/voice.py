@@ -62,6 +62,11 @@ class AliyunVoiceNotifier:
         return signature
     
     def call(self, phone: str, tts_param: dict = None) -> bool:
+        """兼容自动通知的布尔接口；True 仍只表示呼叫已受理。"""
+        result = self.call_with_evidence(phone, tts_param)
+        return result["status"] == "submitted"
+
+    def call_with_evidence(self, phone: str, tts_param: dict = None) -> dict:
         """
         发起语音呼叫
         
@@ -70,7 +75,7 @@ class AliyunVoiceNotifier:
             tts_param: TTS参数 (与模板变量对应)
         
         Returns:
-            是否呼叫成功
+            结构化提交/失败结果；OK 不代表接听或送达
         """
         max_retries = 5  # 增加到5次重试
         retry_delay = 5  # 增加间隔到5秒
@@ -86,7 +91,7 @@ class AliyunVoiceNotifier:
                         continue
                     else:
                         logging.error(f"[阿里云语音] DNS解析失败，已重试{max_retries}次")
-                        return False
+                        return {"status": "failed"}
                 
                 # 公共参数 - 每次重试需要重新生成SignatureNonce和Timestamp
                 params = {
@@ -119,13 +124,14 @@ class AliyunVoiceNotifier:
                 result = response.json()
                 
                 if result.get("Code") == "OK":
-                    logging.info(f"[阿里云语音] 呼叫请求已提交（不代表已送达）: {phone}")
-                    return True
+                    logging.info("[阿里云语音] 呼叫请求已提交（不代表已送达）；完整被叫号码不记录")
+                    return {"status": "submitted",
+                            "provider_request_id": str(result.get("CallId") or "")}
                 else:
                     safe_message = redact_text(
                         str(result.get('Message')), [self.access_key_id, self.access_key_secret])
                     logging.error(f"[阿里云语音] 呼叫失败: {safe_message}")
-                    return False
+                    return {"status": "failed"}
                     
             except (requests.exceptions.ConnectionError, requests.exceptions.Timeout) as e:
                 # 网络连接错误或超时，可以重试
@@ -134,12 +140,12 @@ class AliyunVoiceNotifier:
                     time.sleep(retry_delay)
                 else:
                     logging.error(f"[阿里云语音] 网络异常，已重试{max_retries}次仍失败: {redact_text(str(e), [self.access_key_id, self.access_key_secret])}")
-                    return False
+                    return {"status": "failed"}
             except Exception as e:
                 logging.error(f"[阿里云语音] 呼叫异常: {redact_text(str(e), [self.access_key_id, self.access_key_secret])}")
-                return False
+                return {"status": "failed"}
         
-        return False
+        return {"status": "failed"}
 
 
 class VoiceNotifier:
@@ -181,7 +187,7 @@ class VoiceNotifier:
             source: 来源网站
         
         Returns:
-            是否呼叫成功
+            结构化提交/失败结果；OK 不代表接听或送达
         """
         tts_param = {
             "count": str(count),
@@ -189,14 +195,9 @@ class VoiceNotifier:
         }
         return self.client.call(phone, tts_param)
     
-    def send_test(self, phone: str) -> bool:
-        """
-        发送测试呼叫
-        
-        Args:
-            phone: 测试号码
-        
-        Returns:
-            是否成功
-        """
-        return self.call(phone, count=99, source="测试")
+    def send_test(self, phone: str) -> dict:
+        """真实验证保留 CallId 摘要；CallId 只证明受理，不证明接听或送达。"""
+        if not phone:
+            return {"status": "failed"}
+        return self.client.call_with_evidence(
+            phone, {"count": "99", "source": "测试"})

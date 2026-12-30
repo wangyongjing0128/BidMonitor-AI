@@ -95,7 +95,7 @@ class EmailNotifier:
                 return False
 
             # SMTP acceptance is submission evidence only, never delivery evidence.
-            self.logger.info(f"Email submitted: {len(bids)} bids -> {self.receiver}")
+            self.logger.info("Email submitted: %d bid(s); complete recipient not logged", len(bids))
             return True
             
         except smtplib.SMTPAuthenticationError as e:

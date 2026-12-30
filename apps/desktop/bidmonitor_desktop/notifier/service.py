@@ -25,6 +25,17 @@ class NotificationService:
 
     def _targets(self, config):
         seen = set()
+        # Unimplemented or non-automatic providers are disabled, not retryable failures.
+        sms_provider = (config.get("sms_config") or {}).get("provider", "aliyun")
+        wechat_provider = (config.get("wechat_config") or {}).get("provider", "pushplus")
+        voice_provider = (config.get("voice_config") or {}).get("provider", "aliyun")
+        disabled = set()
+        if sms_provider != "aliyun":
+            disabled.add("sms")
+        if wechat_provider != "pushplus":
+            disabled.add("wechat")
+        if voice_provider != "aliyun":
+            disabled.add("voice")
         if config.get("_legacy_email_delivery") and config.get("email_enabled", True):
             email = config.get("email") or {}
             address = email.get("receiver")
@@ -48,7 +59,7 @@ class NotificationService:
                 "wechat": contact.get("wechat_token"),
             }
             for channel, address in destinations.items():
-                if not config.get(channel + "_enabled") or not address:
+                if channel in disabled or not config.get(channel + "_enabled") or not address:
                     continue
                 # Tokens and addresses are never stored in the delivery ledger.
                 recipient = hashlib.sha256(address.strip().encode()).hexdigest()
@@ -87,7 +98,11 @@ class NotificationService:
             if status == "delivered" and receipt_id:
                 return {"status": "delivered", "receipt_id": receipt_id}
             if status == "submitted":
-                return {"status": "submitted"}
+                outcome = {"status": "submitted"}
+                provider_request_id = str(result.get("provider_request_id") or "").strip()
+                if provider_request_id:
+                    outcome["provider_request_id"] = provider_request_id
+                return outcome
             if status == "delivered":
                 return {"status": "failed", "error": "已送达声明缺少真实回执标识"}
             if status == "failed":
@@ -132,7 +147,7 @@ class NotificationService:
             "submitted": "测试通知请求已提交；服务受理不代表已送达。",
             "delivered": "测试通知已送达；已取得真实回执。",
         }
-        return {
+        public_result = {
             "ok": status in ("submitted", "delivered"),
             "status": status,
             "status_label": labels[status],
@@ -140,6 +155,9 @@ class NotificationService:
             "receipt_id": outcome.get("receipt_id"),
             "error": outcome.get("error", ""),
         }
+        if outcome.get("provider_request_id"):
+            public_result["provider_request_id"] = outcome["provider_request_id"]
+        return public_result
 
     def send_pending(self, config, stop_event=None):
         bids = self.storage.get_unnotified()

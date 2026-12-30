@@ -28,6 +28,7 @@ class PortableWorkflowTest(unittest.TestCase):
         self.assertIn("issue/10-notification-ledger", self.triggers["push"]["branches"])
         self.assertIn("issue/11-ai-review-states", self.triggers["push"]["branches"])
         self.assertIn("issue/13-tray-lifecycle", self.triggers["push"]["branches"])
+        self.assertIn("issue/12-channel-evidence", self.triggers["push"]["branches"])
         self.assertIn("pull_request", self.triggers)
         self.assertNotIn("paths", self.triggers["push"])
         self.assertNotIn("paths", self.triggers["pull_request"])

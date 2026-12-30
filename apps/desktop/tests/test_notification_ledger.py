@@ -286,7 +286,7 @@ class NotificationLedgerTest(unittest.TestCase):
         self.assertEqual(0, status["summary"]["delivered"])
 
 
-    def test_simulated_tencent_sms_never_sends_or_records_success(self):
+    def test_simulated_tencent_sms_is_disabled_without_requests_or_ledger_entries(self):
         application = self.application()
         config = self.config(sms_enabled=True)
         config["contacts"] = [{"name": "腾讯模拟目标", "phone": "13800000000"}]
@@ -310,8 +310,8 @@ class NotificationLedgerTest(unittest.TestCase):
 
         request.assert_not_called()
         status = application.notification_status()
-        self.assertEqual(1, len(status["entries"]))
-        self.assertEqual("failed", status["entries"][0]["status"])
+        self.assertEqual([], status["entries"])
+        self.assertEqual(0, status["summary"]["failed"])
         self.assertEqual(0, status["summary"]["submitted"])
         self.assertEqual(0, status["summary"]["delivered"])
 
