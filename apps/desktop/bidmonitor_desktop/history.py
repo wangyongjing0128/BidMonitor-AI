@@ -44,6 +44,60 @@ class History:
         with closing(self.connect()) as db:
             return [r[0] for r in db.execute("SELECT DISTINCT source FROM bids WHERE source<>'' AND NOT notice_noise(title,url) ORDER BY source")]
 
+    @staticmethod
+    def _add_notification_states(connection, rows):
+        """Aggregate target evidence without presenting binary notified as delivery."""
+        labels = {
+            "pending": "待通知", "failed": "失败",
+            "submitted": "已提交", "delivered": "已送达",
+        }
+        table = connection.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='deliveries'"
+        ).fetchone()
+        by_url = {}
+        if table and rows:
+            columns = {
+                row[1] for row in connection.execute("PRAGMA table_info(deliveries)")
+            }
+            state_sql = "d.status" if "status" in columns else (
+                "CASE WHEN d.success = 1 THEN 'submitted' ELSE 'failed' END")
+            variable_limit = connection.getlimit(sqlite3.SQLITE_LIMIT_VARIABLE_NUMBER)
+            chunk_size = min(500, variable_limit) if variable_limit > 0 else 500
+            for start in range(0, len(rows), chunk_size):
+                chunk = rows[start:start + chunk_size]
+                placeholders = ",".join("?" for _row in chunk)
+                targets = connection.execute(f"""
+                    SELECT b.url, {state_sql} FROM deliveries d
+                    JOIN bids b ON b.unique_id = d.bid_id WHERE b.url IN ({placeholders})
+                """, [row["url"] for row in chunk]).fetchall()
+                for url, state in targets:
+                    if state not in ("failed", "submitted", "delivered"):
+                        raise ValueError("未知通知账本状态")
+                    by_url.setdefault(url, []).append(state)
+        for row in rows:
+            states = by_url.get(row["url"], [])
+            if any(state == "failed" for state in states):
+                state = "failed"
+                label = labels[state]
+            elif not row["notified"]:
+                # A submitted subset must not hide targets never attempted after stop.
+                state = "pending"
+                if states and all(state == "delivered" for state in states):
+                    label = "部分目标已送达，其余待通知"
+                elif states:
+                    label = "部分目标已提交，其余待通知"
+                else:
+                    label = labels[state]
+            elif states and all(state == "delivered" for state in states):
+                state = "delivered"
+                label = labels[state]
+            else:
+                # Old notified=1 and old success=1 prove at most submission.
+                state = "submitted"
+                label = labels[state]
+            row["notification_state"] = state
+            row["notification_state_label"] = label
+
     def query(self, keyword='', source='', notified='', start='', end='', limit=100, offset=0):
         for value in (start, end):
             if value:
@@ -80,7 +134,9 @@ class History:
             if limit is not None:
                 sql += ' LIMIT ? OFFSET ?'
                 args.extend([max(1, int(limit)), max(0, int(offset))])
-            return total, [dict(r) for r in db.execute(sql, args)]
+            rows = [dict(r) for r in db.execute(sql, args)]
+            self._add_notification_states(db, rows)
+            return total, rows
 
     def export(self, path, **filters):
         total, rows = self.query(**filters, limit=None)
@@ -93,6 +149,6 @@ class History:
             writer = csv.writer(stream)
             writer.writerow(['标题', '发布日期', '来源', '采购单位', '通知状态', '原文链接', '入库时间'])
             for row in rows:
-                row['notified'] = '已完成通知' if row['notified'] else '待通知'
+                row['notified'] = row['notification_state_label']
                 writer.writerow([safe(row[k]) for k in ('title', 'publish_date', 'source', 'purchaser', 'notified', 'url', 'created_at')])
         return total

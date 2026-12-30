@@ -7,7 +7,6 @@ from pathlib import Path
 
 from . import paths
 from .application import DesktopApplication
-from .notifier.email import EmailNotifier
 from .redaction import SecretRedactionFilter
 from .scheduler.runner import Scheduler
 from .utils.system import tray_dependency_diagnostics
@@ -56,6 +55,7 @@ def _parser():
     parser.add_argument("--history", action="store_true", help="查看本机历史结果")
     parser.add_argument("--data-paths", action="store_true", help="显示实际数据目录、配置、数据库和日志路径")
     parser.add_argument("--migrate-credentials", action="store_true", help="备份无秘密普通配置并迁移旧版明文凭据")
+    parser.add_argument("--migrate-notifications", action="store_true", help="备份并迁移旧通知账本；历史成功最多成为已提交")
     parser.add_argument("--export-diagnostics", metavar="JSON", help="导出遮蔽秘密的诊断；不清理历史公告")
     parser.add_argument("--backup", metavar="ZIP", help="创建并验证不含 Windows 凭据的普通配置和数据库备份")
     parser.add_argument("--verify-backup", metavar="ZIP", help="独立验证备份清单、SHA-256、普通配置和 SQLite 完整性")
@@ -64,7 +64,7 @@ def _parser():
         "--delete-all-data", metavar="确认短语",
         help="彻底删除选定桌面数据目录；确认短语必须是：彻底删除桌面数据",
     )
-    parser.add_argument("--yes", action="store_true", help="与 --migrate-credentials 或 --restore-backup 合用，表示明确同意")
+    parser.add_argument("--yes", action="store_true", help="与 --migrate-credentials、--migrate-notifications 或 --restore-backup 合用，表示明确同意")
     parser.add_argument(
         "--tray-dependencies", action="store_true",
         help="只读报告本进程 pystray/Pillow 实际导入结果，不读取配置或用户数据",
@@ -118,8 +118,14 @@ def main(argv=None, application=None):
                 args.add_source, args.test_email, args.crawl_once, args.history,
                 args.migrate_credentials, args.tray_dependencies)):
             raise ValueError("--data-paths 是只读诊断，不能与采集、来源、邮件、历史、迁移或托盘诊断同时使用")
-        if args.yes and not (args.migrate_credentials or args.restore_backup):
-            raise ValueError("--yes 只能与 --migrate-credentials 或 --restore-backup 合用")
+        if args.yes and not (
+                args.migrate_credentials or args.migrate_notifications or args.restore_backup):
+            raise ValueError("--yes 只能与凭据迁移、通知账本迁移或 --restore-backup 合用")
+        if args.migrate_notifications and any((
+                args.data_paths, args.add_source, args.test_email, args.crawl_once,
+                args.history, args.migrate_credentials, args.tray_dependencies,
+                *data_protection_actions)):
+            raise ValueError("通知账本迁移必须单独执行，不能与其他操作组合")
         if args.migrate_credentials and any((
                 args.add_source, args.test_email, args.crawl_once, args.history,
                 args.tray_dependencies)):
@@ -183,6 +189,16 @@ def main(argv=None, application=None):
                 print(f"无秘密普通配置备份：{result['backup_file']}")
             return 0
 
+        if args.migrate_notifications:
+            result = app.migrate_notification_ledger(confirmed=args.yes)
+            if result["status"] == "confirmation_required":
+                print(result["message"] + " 确认后请同时传入 --yes。", file=sys.stderr)
+                return 2
+            print(result.get("message", "当前通知账本无需迁移"))
+            if result.get("backup_file"):
+                print(f"迁移前 SQLite 备份：{result['backup_file']}")
+            return 0
+
         if args.add_source:
             name, url = args.add_source
             app.register_source(name, url)
@@ -195,9 +211,9 @@ def main(argv=None, application=None):
             if not email_config:
                 print("错误：尚未配置邮件参数", file=sys.stderr)
                 return 1
-            success = EmailNotifier(email_config).send_test()
-            print("测试邮件请求已完成" if success else "测试邮件发送失败")
-            if not success:
+            result = app.test_notification("email", email_config)
+            print(result["message"])
+            if not result["ok"]:
                 return 1
 
         if args.crawl_once:

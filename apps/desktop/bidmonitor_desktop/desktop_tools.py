@@ -40,7 +40,7 @@ def show_history(gui):
         ttk.Label(box, text=label).pack(anchor='w')
         variables[key] = tk.StringVar()
         if key in ('source', 'notified'):
-            values = ['全部来源'] + sources if key == 'source' else ['全部状态','待通知','已完成通知']
+            values = ['全部来源'] + sources if key == 'source' else ['全部状态','待通知/失败','已有提交或送达']
             variables[key].set(values[0])
             widget = ttk.Combobox(box, textvariable=variables[key], values=values, state='readonly', width=width)
         else:
@@ -69,7 +69,7 @@ def show_history(gui):
     def filters():
         values = {key: var.get().strip() for key,var in variables.items()}
         if values['source'] == '全部来源': values['source'] = ''
-        values['notified'] = {'全部状态':'','待通知':'0','已完成通知':'1'}[values['notified']]
+        values['notified'] = {'全部状态':'','待通知/失败':'0','已有提交或送达':'1'}[values['notified']]
         return values
     def load(reset=False):
         try:
@@ -82,7 +82,7 @@ def show_history(gui):
             offset[0], active[0] = position, values
             for item in tree.get_children(): tree.delete(item)
             for row in rows:
-                tree.insert('', 'end', values=[row['title'],row['publish_date'] or '未知',row['source'],row['purchaser'],'已完成通知' if row['notified'] else '待通知',row['url']])
+                tree.insert('', 'end', values=[row['title'],row['publish_date'] or '未知',row['source'],row['purchaser'],row['notification_state_label'],row['url']])
             status.set(f'共 {total} 条 · 第 {position // 100 + 1 if total else 0}/{(total + 99) // 100} 页 · 每页100条；已隐藏导航和平台服务信息，日期筛选不含未知发布日期。')
             previous.configure(state='normal' if position else 'disabled')
             following.configure(state='normal' if position + 100 < total else 'disabled')

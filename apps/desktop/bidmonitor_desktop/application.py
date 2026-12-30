@@ -34,6 +34,7 @@ from .data_protection import (
 from .history import History
 from .monitor_core import MonitorCore, get_default_sites
 from .notifier.service import NotificationService
+from . import notification_ledger
 from .redaction import redact_structure, redact_text
 from .storage.storage import Storage
 from .updates import (
@@ -69,7 +70,8 @@ class DesktopApplication:
     def __init__(self, home=None, config_file=None, database_file=None,
                  crawler_factory=None, notification_factory=NotificationService, clock=None,
                  browser_adapter=None, build_version=None, update_adapter=None,
-                 credential_store=None, autostart_adapter=None, ai_adapter=None):
+                 credential_store=None, autostart_adapter=None, ai_adapter=None,
+                 notification_adapter=None):
         paths.configured_mode()  # 即使显式 home 优先，也不能静默忽略非法模式配置。
         selected = paths.paths_for_home(home) if home is not None else paths.select_data_paths()
         self.home = selected.home
@@ -89,6 +91,7 @@ class DesktopApplication:
         self._crawler_factory = crawler_factory
         self._ai_adapter = ai_adapter if ai_adapter is not None else RequestsAIAdapter()
         self._notification_factory = notification_factory
+        self._notification_adapter = notification_adapter
         self._clock = clock or (lambda: datetime.now(timezone.utc).isoformat())
         self._browser_adapter = browser_adapter or SystemChromeAdapter()
         self._build_version = build_version or BuildVersion.current()
@@ -838,7 +841,10 @@ class DesktopApplication:
     def snapshot(self, config=None):
         config = copy.deepcopy(self.load_config() if config is None else config)
         keyword_config = config.get("keywords", {})
-        legacy_email_enabled = isinstance(keyword_config, dict) and isinstance(config.get("email"), dict)
+        legacy_email_enabled = (
+            isinstance(keyword_config, dict) and isinstance(config.get("email"), dict)
+            and bool(config.get("email_enabled", True))
+        )
         if isinstance(keyword_config, dict):
             config["keywords"] = keyword_config.get("include", [])
             config["exclude"] = config.get("exclude", keyword_config.get("exclude", []))
@@ -849,6 +855,9 @@ class DesktopApplication:
             "enabled_sites", crawler_config.get("enabled_sites", []))
         config["use_selenium"] = config.get(
             "use_selenium", crawler_config.get("use_selenium", False))
+        if legacy_email_enabled:
+            # Internal snapshot marker: the shared service handles legacy email too.
+            config["_legacy_email_delivery"] = True
         return RunSnapshot.capture(config, legacy_email_enabled)
 
     def validate_run(self, snapshot):
@@ -939,14 +948,16 @@ class DesktopApplication:
             crawler_config["enabled_sites"] = list(config.get("enabled_sites", []))
             crawler_config["use_selenium"] = bool(config.get("use_selenium", False))
             core_config["crawler"] = crawler_config
-            legacy_email = config.get("email") if snapshot.legacy_email_enabled else None
+            # Legacy notification blocks belong to NotificationService, not MonitorCore.
+            core_config.pop("email", None)
+            core_config.pop("sms", None)
             core = MonitorCore(
                 keywords=keywords,
                 exclude_keywords=exclude,
                 must_contain_keywords=must_contain,
-                notify_method="email" if legacy_email else None,
-                email=legacy_email.get("receiver", "") if legacy_email else "",
-                email_config=legacy_email,
+                notify_method=None,
+                email="",
+                email_config=None,
                 log_callback=log_callback,
                 ai_config=config.get("ai"),
                 storage=storage,
@@ -993,8 +1004,13 @@ class DesktopApplication:
                 })
                 states.append(state)
             storage.record_source_states(states)
-            if not stop_event.is_set() and not legacy_email:
-                self._notification_factory(storage, log_callback).send_pending(config, stop_event)
+            if not stop_event.is_set():
+                if self._notification_adapter is None:
+                    notifications = self._notification_factory(storage, log_callback)
+                else:
+                    notifications = self._notification_factory(
+                        storage, log_callback, adapter=self._notification_adapter)
+                notifications.send_pending(config, stop_event)
             result["stopped"] = stop_event.is_set()
             return result
         finally:
@@ -1002,6 +1018,55 @@ class DesktopApplication:
                 storage.close()
             with self._state_lock:
                 self._running = False
+
+    @staticmethod
+    def _public_notification_status(required, entries):
+        labels = {"failed": "失败", "submitted": "已提交", "delivered": "已送达"}
+        summary = {status: 0 for status in labels}
+        for entry in entries:
+            entry["status_label"] = labels[entry["status"]]
+            summary[entry["status"]] += 1
+        return {"migration_required": required, "entries": entries, "summary": summary}
+
+    def notification_status(self):
+        """Read the per-target ledger without creating or migrating a database."""
+        if not self.database_file.exists():
+            return self._public_notification_status(False, [])
+        with closing(self._history().connect()) as connection:
+            required = notification_ledger.migration_required(connection)
+            entries = notification_ledger.read_ledger(connection)
+        return self._public_notification_status(required, entries)
+
+    def migrate_notification_ledger(self, confirmed=False):
+        """Explicitly back up and migrate boolean success without inventing receipts."""
+        if not self.database_file.exists():
+            return {"status": "not_required", "backup_file": None, "entry_count": 0}
+        with closing(self._history().connect()) as connection:
+            required = notification_ledger.migration_required(connection)
+            count = len(notification_ledger.read_ledger(connection))
+        if not required:
+            return {"status": "not_required", "backup_file": None, "entry_count": count}
+        if confirmed is not True:
+            return {
+                "status": "confirmation_required",
+                "backup_file": None,
+                "entry_count": count,
+                "message": "迁移会先备份真实 SQLite；历史成功最多成为已提交，明确确认后执行。",
+            }
+        self._require_writable_data()
+        with self._state_lock:
+            if self._running or self._monitoring or self._single_pending is not None:
+                raise RuntimeError("请先停止采集或监控，再迁移通知账本")
+            return notification_ledger.migrate(self.database_file)
+
+    def test_notification(self, channel, config, recipient=None):
+        """GUI and CLI share this explicit test path; no announcement ledger is written."""
+        if self._notification_adapter is None:
+            notifications = self._notification_factory(None, None)
+        else:
+            notifications = self._notification_factory(
+                None, None, adapter=self._notification_adapter)
+        return notifications.send_test(channel, config, recipient)
 
     def autostart_status(self):
         """读取当前用户的真实专用设置；普通配置中的旧布尔值不是事实源。"""
